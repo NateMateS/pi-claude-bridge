@@ -24,8 +24,8 @@ import { extractUserPrompt } from "../src/user-prompt.js";
 const user = (text) => ({ role: "user", content: text });
 const assistant = () => ({ role: "assistant", content: [] });
 const assistantText = (text) => ({ role: "assistant", content: [{ type: "text", text }] });
-// Pi Durable's record of a system prompt or tool-set change, written where it happens.
-const system = () => ({ role: "system", content: "", sections: { base: "Pi Durable prompt" }, timestamp: 0 });
+// A record of a system prompt or tool-set change, written where it happens.
+const system = () => ({ role: "system", content: "", sections: { base: "changed prompt" }, timestamp: 0 });
 const CWD = "/repo";
 
 // Runs `fn` with CLAUDE_CONFIG_DIR pointed at a throwaway dir so any REBUILD
@@ -97,10 +97,10 @@ describe("syncSharedSession REUSE path", () => {
 		assert.equal(__testGetBridgeIntegrityState().sharedSession.cursor, 2);
 	});
 
-	it("resumes past Pi Durable system messages around Claude's reply and prompts the new input", () => {
+	it("resumes past system messages around Claude's reply and prompts the new input", () => {
 		const messages = [user("u1"), system(), assistantText("hi"), user("u2"), system()];
 		setSharedSession({
-			sessionId: "sess-durable",
+			sessionId: "sess-system",
 			cursor: 1,
 			cwd: CWD,
 			historyDigest: historyDigest(messages.slice(0, 1)),
@@ -109,7 +109,7 @@ describe("syncSharedSession REUSE path", () => {
 
 		const result = syncSharedSession(messages, CWD);
 
-		assert.equal(result.sessionId, "sess-durable");
+		assert.equal(result.sessionId, "sess-system");
 		assert.equal(extractUserPrompt(messages.slice(result.promptStart)), "u2");
 	});
 });
@@ -125,7 +125,7 @@ describe("syncSharedSession clean start", () => {
 		assert.deepEqual(promptContents(messages, result.promptStart), ["hello"]);
 	});
 
-	it("prompts the user message Pi Durable's system message follows", () => {
+	it("prompts the user message a system message follows", () => {
 		const messages = [user("hello"), system()];
 
 		const result = syncSharedSession(messages, CWD);

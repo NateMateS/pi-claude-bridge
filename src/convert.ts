@@ -132,10 +132,10 @@ export function isSkippedAssistant(msg: PiMessage): boolean {
 }
 
 /** The index of the conversation's last message, past the system messages
- *  after it. Pi Durable records each change of the system prompt or tool set
- *  as a system message where it happens: after the input that starts a turn,
- *  or after a tool result. Such a message is no input, so whatever the
- *  request answers ends before it. */
+ *  after it. Pi records a change of the system prompt or tool set mid-run as
+ *  a system message after the turn's tool results (pi-agent-core
+ *  prepareNextTurn). Such a message is no input, so whatever the request
+ *  answers ends before it. */
 export function lastConversationIndex(messages: readonly PiMessage[]): number {
 	let index = messages.length - 1;
 	while (index >= 0 && messages[index].role === "system") index--;

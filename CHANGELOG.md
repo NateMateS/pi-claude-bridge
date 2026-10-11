@@ -4,6 +4,10 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ## 2026-10-11
 
+### Removed
+
+- **Host-resumed turns.** The option let an app that runs the bridge in its own host, not Pi, continue a turn after that host restarted mid-turn. Pi never set it, and this fork runs only under Pi, so the extra request path, its rebuild mark, and the marker on the extension's API object are gone. The 2026-10-09 entry's claim that Pi writes no system messages after a turn's input was wrong: Pi records a mid-run prompt or tool change after the turn's tool results. So that fix stays, and its comments and tests now describe Pi's case.
+
 ### Fixed
 
 - **A conversation that Claude Code can't answer in time no longer rebuilds itself over and over.**
