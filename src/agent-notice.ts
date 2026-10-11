@@ -56,6 +56,7 @@ const TOLD = {
 	tool_results_unmatched: { sentence: "Pi returned tool results for calls this query did not make.", errorShown: true },
 	claude_account_not_connected: { sentence: "A request was made with no Claude account connected.", errorShown: true },
 	stream_idle_timeout: { sentence: "Claude's response stream went silent past the idle timeout and the request was ended.", errorShown: true },
+	stream_idle_repeated: { sentence: "Claude Code gave no response twice in a row on this conversation, so the bridge ended the request without a retry; compacting the conversation can help when it is very large.", errorShown: true },
 	tool_calls_interrupted: { sentence: "Pi tool calls Claude was waiting on were interrupted.", errorShown: true },
 	// --- the bridge recovered ---
 	tool_result_delivery_mismatch: { sentence: "Tool results Pi returned did not match the tool calls the query was waiting on.", errorShown: false },

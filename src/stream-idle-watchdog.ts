@@ -69,6 +69,13 @@ export function buildStreamIdleTimeoutErrorMessage(timeoutMs: number): string {
 	return `Claude Code stream idle timeout after ${formatDurationShort(timeoutMs)} with no output from Claude Code; treating stalled stream as retryable 529 overloaded/rate limit condition. Retry after ${formatDurationShort(STREAM_IDLE_BACKOFF_HINT_MS)}.`;
 }
 
+/** The error for a query that got no response from the API, started right
+ *  after the previous one stalled the same way. Retrying would repeat the same
+ *  rebuild and the same wait, so its wording must stay outside Pi's
+ *  auto-retry patterns (pi-ai isRetryableAssistantError), which take
+ *  "timeout" and any "500"-like number: it names no duration. */
+export const REPEATED_STALL_ERROR_MESSAGE = "Claude Code sent no response for the second attempt in a row on this conversation, so the bridge stopped here instead of trying again. A very large conversation, for example one with many images, can do this: run /compact, then send your message again.";
+
 /** How long an idle check waits before looking again while the silence is
  *  the bridge's own (see `waitingOnBridge`). Bounds how much of that wait can
  *  be miscounted as child silence once it ends. */

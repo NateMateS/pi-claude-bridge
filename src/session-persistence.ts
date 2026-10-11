@@ -10,6 +10,7 @@ import { debug, diagDump, diagGuidance, parseErrorShape } from "./debug.ts";
 import { noteAnomaly } from "./agent-notice.ts";
 import { UNVERIFIED_HISTORY_DIGEST, historyDigest, sharedHistoryMatches } from "./history-digest.ts";
 import { forkNativePrefix, planNativePrefix, type ForkedPrefix, type NativePrefix } from "./native-fork.ts";
+import { retireSession } from "./session-retirement.ts";
 import { stepEnd, stepStart, type SyncTiming } from "./request-timing.ts";
 import { verifyWrittenSession as _verifyWrittenSession } from "./session-verify.ts";
 import { INTERRUPTED_MARKER, promptRunStart } from "./user-prompt.ts";
@@ -757,6 +758,7 @@ export function syncSharedSession(
 	session.save();
 	verifyWrittenSession(session.jsonlPath, session.sessionId, session.messages.length, cwd, claudeDir);
 	stepEnd("rebuildWrite", writeStarted);
+	if (previousSessionId !== undefined && !preserveId) retireSession(previousSessionId, cwd, claudeDir);
 	setSharedSession({
 		sessionId: session.sessionId,
 		cursor: priorMessages.length,
@@ -778,7 +780,7 @@ export function syncSharedSession(
 		const missedCount = priorMessages.length - previousCursor;
 		debug(`Case 4: ${missedCount} missed messages, ${priorMessages.length} total → rewrote session ${session.sessionId.slice(0, 8)} (same id), ${session.messages.length} records`);
 	} else {
-		debug(`Case 4 post-abort: ${priorMessages.length} total → new session ${session.sessionId.slice(0, 8)} (was ${previousSessionId!.slice(0, 8)}, rotated to avoid race with orphan writer), ${session.messages.length} records`);
+		debug(`Case 4 post-abort: ${priorMessages.length} total → new session ${session.sessionId.slice(0, 8)} (was ${previousSessionId!.slice(0, 8)}, rotated to avoid race with orphan writer, deleted once it exits), ${session.messages.length} records`);
 	}
 	debugSessionPaths(`${session.sessionId.slice(0, 8)}`, cwd, session.jsonlPath, claudeDir);
 	const missed = priorMessages.length - previousCursor;
@@ -911,8 +913,9 @@ async function rebuildFromNativePrefix(prefix: NativePrefix, c: ForkRebuildConte
 	}
 	stepEnd("rebuildWrite", writeStarted);
 	// The old file goes only now that its replacement is written and verified.
-	// After an abort it stays: the killed child may still be writing to it.
+	// After an abort it stays until the killed child has exited.
 	if (c.preserveId) deleteSession(prefix.oldSessionId, c.cwd, c.claudeDir);
+	else retireSession(prefix.oldSessionId, c.cwd, c.claudeDir);
 	const accountProfileId = c.account?.accountProfileId;
 	const scopeConfigDir = c.account?.claudeConfigDir;
 	setSharedSession({
@@ -933,7 +936,7 @@ async function rebuildFromNativePrefix(prefix: NativePrefix, c: ForkRebuildConte
 	if (c.preserveId) {
 		debug(`Case 4: ${missed} missed messages, ${forkedLine} → new session ${newId} (deleted ${oldId}), ${records}`);
 	} else {
-		debug(`Case 4 post-abort: ${forkedLine} → new session ${newId} (old file left to its orphan writer), ${records}`);
+		debug(`Case 4 post-abort: ${forkedLine} → new session ${newId} (old file left to its orphan writer, deleted once it exits), ${records}`);
 	}
 	debugSessionPaths(newId, c.cwd, session.jsonlPath, c.claudeDir);
 	debug(`syncResult: path=rebuild sessionId=${forked.sessionId} priors=${priorMessages.length} ${c.preserveId ? "preserved" : "rotated-post-abort"} cause=${c.cause}${c.mark ? ` mark=${c.mark}` : ""} missed=${missed} forked=${prefix.piCount} from=${oldId} forkedRecords=${forked.entries.length} appended=${appended}`);

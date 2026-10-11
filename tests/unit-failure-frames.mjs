@@ -18,10 +18,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { isRetryableAssistantError } from "@earendil-works/pi-ai";
+import { isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi-ai";
 
 import { __testGetBridgeIntegrityState, __testSetBridgeIntegrityState, __testSetSdkQueryFactory, streamClaudeAgentSdk } from "../src/index.ts";
-import { setExtensionApi } from "../src/bridge-state.ts";
+import { setExtensionApi, setSharedSession } from "../src/bridge-state.ts";
 import { notePromptSource, takeAgentNotice } from "../src/agent-notice.ts";
 import { resetStack } from "../src/query-state.ts";
 import { runInRequestLane } from "../src/request-lane.ts";
@@ -206,5 +206,39 @@ describe("the user is told what follows a stream idle timeout", () => {
 		assert.deepEqual(notifications, [], "no bridge warning: Pi shows the turn's error");
 		notePromptSource("frames-idle-notice", true);
 		assert.ok(takeAgentNotice("frames-idle-notice")?.message.details.kinds.includes("stream_idle_timeout"), "the agent notice tells the agent");
+	}));
+
+	it("a second stall in a row with no response from the API: an error Pi does not retry", { timeout: 10_000 }, () => withAgentNotices(async () => {
+		process.env.CLAUDE_BRIDGE_STREAM_IDLE_TIMEOUT = "200ms";
+		// Claude Code starts, then the API never answers.
+		__testSetSdkQueryFactory(() => {
+			let wake;
+			return {
+				async *[Symbol.asyncIterator]() {
+					yield { type: "system", subtype: "init", session_id: "repeat-stall" };
+					await new Promise((resolve) => { wake = resolve; });
+				},
+				close() { wake?.(); },
+				async interrupt() { wake?.(); },
+			};
+		});
+		const lane = "frames-repeat-stall";
+		runInRequestLane(lane, () => setSharedSession({ sessionId: "earlier-session", cursor: 3, cwd: process.cwd() }));
+		// A conversation with history, so the retry rebuilds it.
+		const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+		const reply = { role: "assistant", content: [{ type: "text", text: "The log is clean." }], api: model.api, provider: model.provider, model: model.id, usage, stopReason: "stop", timestamp: 1 };
+		const conversation = () => ({ messages: [...context().messages, reply, { role: "user", content: "and now?", timestamp: 2 }] });
+
+		const first = (await consumeLikePi(streamClaudeAgentSdk(model, conversation(), { sessionId: lane }))).events.at(-1).error;
+		assert.equal(isRetryableAssistantError(first), true, "the first stall is retried");
+
+		// Pi's retry sends the same context.
+		const second = (await consumeLikePi(streamClaudeAgentSdk(model, conversation(), { sessionId: lane }))).events.at(-1).error;
+		assert.equal(second.stopReason, "error");
+		assert.equal(isRetryableAssistantError(second), false, "Pi's auto-retry does not take the second");
+		assert.equal(isContextOverflow(second, model.contextWindow), false, "nor does Pi's overflow compaction");
+		assert.match(second.errorMessage, /\/compact/, "the error says what to do");
+		notePromptSource(lane, true);
+		assert.ok(takeAgentNotice(lane)?.message.details.kinds.includes("stream_idle_repeated"), "the agent notice tells the agent");
 	}));
 });

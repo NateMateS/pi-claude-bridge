@@ -36,7 +36,8 @@ import { appendIntegrityEntry, argKeyCount, argKeys, deleteSharedSessionLane, ge
 import { primeConnectorServers } from "./connector-runtime.ts";
 import { cancelScheduledSessionPersistence, conversationFingerprint, isForeignConversation, restoreSharedSessionFromPi, schedulePersistSharedSession, syncSharedSession, type SyncResult } from "./session-persistence.ts";
 import { UNVERIFIED_HISTORY_DIGEST, deliveredAssistantDigest, deliveredSuffix, historyDigest } from "./history-digest.ts";
-import { STREAM_IDLE_BACKOFF_HINT_MS, activeStreamIdleWatchdogs, buildStreamIdleTimeoutErrorMessage, createStreamIdleWatchdog, formatDurationShort, streamIdleTimeoutMsFromEnv } from "./stream-idle-watchdog.ts";
+import { REPEATED_STALL_ERROR_MESSAGE, STREAM_IDLE_BACKOFF_HINT_MS, activeStreamIdleWatchdogs, buildStreamIdleTimeoutErrorMessage, createStreamIdleWatchdog, formatDurationShort, streamIdleTimeoutMsFromEnv } from "./stream-idle-watchdog.ts";
+import { noteQueryRunning } from "./session-retirement.ts";
 import { RATE_LIMIT_TOKEN, formatResetTimestamp } from "./rate-limit.ts";
 import { mapToolArgs, markAuthoritativeManifest, mcpToolAliases } from "./tool-mapping.ts";
 import { ABORTED_MESSAGE, endStreamForFailure, finalizeCurrentStream, finalizeToolUseTurnFromMcpInvocation, markContinuationStart, scheduleToolUseTurnEnd, terminalMessage, updateTurnResponseModel, withdrawCancelledToolCall } from "./assistant-stream.ts";
@@ -1147,6 +1148,7 @@ function streamRequestInLane(
 	ctx().acknowledgedToolResultIds.clear();
 	ctx().userInputNeedsRebuild = false;
 	ctx().committedOutput = false;
+	ctx().apiResponded = false;
 	ctx().piHistoryReplaced = false;
 	ctx().historyReplacedAfterQuery = false;
 	ctx().reportedHistoryRestartDecline = false;
@@ -1479,6 +1481,7 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 	let retryFailure: ClaudeAttemptFailure | undefined;
 	const sdkQuery = startSdkQuery({ prompt, options: queryOptions });
 	ctx().activeQuery = sdkQuery;
+	const queryClosed = noteQueryRunning();
 	timing?.noteQuery();
 
 	// 4. Capture context for abort handling
@@ -1632,6 +1635,22 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 				quarantine("idle-timeout");
 				const errorMessage = buildStreamIdleTimeoutErrorMessage(timeoutMs);
 				debug("provider: stream idle timeout", `model=${queryModel.id}`, `timeout=${timeoutMs}`, `idle=${idleMs}`);
+				// This query's rebuild was owed to the previous query's stall, and
+				// the API has not responded to it either: a retry would rebuild the
+				// same history into another session and wait the same way. No
+				// account rotation and no rate-limit event either, since both retry.
+				if (syncResult.sync.path === "rebuild" && syncResult.sync.mark === "idle-timeout" && !abortCtx.apiResponded) {
+					debug("provider: second stream idle timeout in a row with no API response; ending the request without a retryable error");
+					abortCtx.handledTerminalError = true;
+					noteAnomaly("stream_idle_repeated");
+					endStreamForFailure(abortCtx, {
+						errorMessage: REPEATED_STALL_ERROR_MESSAGE,
+						notice: `stream idle timeout after ${formatDurationShort(timeoutMs)}, twice in a row`,
+						fields: { streamIdleTimeoutMs: timeoutMs },
+					});
+					requestAbort();
+					return;
+				}
 				const idleFailure: ClaudeAttemptFailure = { kind: "network", message: errorMessage };
 				// A managed attempt that went idle before ANY visible output can move
 				// to the next profile instead of surfacing the timeout. The idle
@@ -1919,6 +1938,7 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 			const cause = toolCallDrainCause({ wasAborted, signalAborted, historyRestart: Boolean(abortCtx.restartRequest), streamIdleTimedOut });
 			teardownQuery(abortCtx, sdkQuery, cause, cwd);
 			closeSdkQuery(sdkQuery);
+			queryClosed();
 		})
 		.then(async () => {
 			const restart = abortCtx.restartRequest;

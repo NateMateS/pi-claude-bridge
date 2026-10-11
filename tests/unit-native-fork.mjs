@@ -22,6 +22,7 @@ import { __testSetForkSession } from "../src/native-fork.ts";
 import { __testForkLaneCount, deleteQueryLane, laneInUse, resetStack } from "../src/query-state.ts";
 import { runInRequestLane } from "../src/request-lane.ts";
 import { syncSharedSession } from "../src/session-persistence.ts";
+import { __testRetirementsSettled, __testSetChildExitMs, noteQueryRunning } from "../src/session-retirement.ts";
 import { BASH_TOOL, PI_TOOL_NAMES, READ_TOOL, TOOL_NAMES, mainChain, nativeTranscript, piPriors, rendered, shape, user } from "./fixtures/native-transcript.mjs";
 
 const OLD = "11111111-2222-4333-8444-555555555555";
@@ -80,9 +81,13 @@ beforeEach(() => {
 	previousEnv = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
 	Object.assign(process.env, env);
 	resetStack();
+	// No Claude Code child runs in these tests.
+	__testSetChildExitMs(0);
 });
 
-afterEach(() => {
+afterEach(async () => {
+	await __testRetirementsSettled();
+	__testSetChildExitMs();
 	__testSetForkSession();
 	__testSetSdkQueryFactory();
 	__testSetBridgeIntegrityState({ sharedSession: null, ui: null });
@@ -538,6 +543,38 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 	});
 });
 
+describe("the transcript a rotated rebuild replaced", () => {
+	for (const [path, fork] of [["forked", true], ["fully imported", false]]) {
+		it(`is deleted once its writer had time to exit (${path} rebuild)`, async () => {
+			const old = writeOldTranscript();
+			setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "idle-timeout", forceRotate: true });
+
+			const result = await syncSharedSession([...piPriors(), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES, fork });
+			assert.equal(Boolean(result.sync.forked), fork);
+			assert.equal(existsSync(old.path), true, "its writer may still be running");
+			await __testRetirementsSettled();
+
+			assert.equal(existsSync(old.path), false);
+			assert.equal(existsSync(getSessionPath(result.sessionId, cwd, claudeDir)), true, "the session that replaced it stays");
+		});
+	}
+
+	it("is kept while a query of its lane still runs", async () => {
+		const old = writeOldTranscript();
+		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
+		const queryClosed = noteQueryRunning();
+
+		await syncSharedSession([...piPriors(), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const retired = __testRetirementsSettled();
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		assert.equal(existsSync(old.path), true, "the query's child may still write it");
+
+		queryClosed();
+		await retired;
+		assert.equal(existsSync(old.path), false);
+	});
+});
+
 describe("a request waiting for its forked rebuild", () => {
 	const system = { role: "system", content: "Pi instructions", toolsAdded: [BASH_TOOL, READ_TOOL], timestamp: 0 };
 	const collect = async (stream) => { const events = []; for await (const event of stream) events.push(event); return events; };
@@ -649,7 +686,8 @@ describe("a request waiting for its forked rebuild", () => {
 		assert.equal(events.at(-1).type, "error", "the request ends");
 		assert.equal(laneInUse(undefined), false);
 		assert.equal(__testGetBridgeIntegrityState().sharedSession, null, "the ended lane gets no record back");
-		assert.equal(readFileSync(old.path, "utf8"), old.text, "the old transcript is untouched");
+		await __testRetirementsSettled();
+		assert.equal(existsSync(old.path), false, "the fork replaced the old transcript, so it goes once its writer has exited");
 	});
 
 	it("routes another fresh request on the same lane to a lane of its own while the fork runs", async () => {

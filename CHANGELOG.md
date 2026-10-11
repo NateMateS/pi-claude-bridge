@@ -2,6 +2,14 @@
 
 Notable changes to this fork, newest first. The fork has no version numbers yet, so changes are grouped by the date they landed on main (Pacific time). A change that took several days to finish sits under the day it was finished. Each entry says what was wrong or missing, and what the bridge does now. Most entries list the commits behind them.
 
+## 2026-10-11
+
+### Fixed
+
+- **A conversation that Claude Code can't answer in time no longer rebuilds itself over and over.**
+  - **Before:** when Claude Code sent nothing back within the 90-second idle limit, the bridge ended the request with a retryable error and copied the whole conversation into a new Claude Code session for the next attempt. A very large conversation (one report: 247 MB of Pi history with 147 screenshots) stalled the same way every time, so each prompt cost four full rebuilds: Pi's three auto-retries plus the original. Each rebuild also left the replaced session file on disk for good, because the stopped Claude Code process might still be writing it. One user ended up with 1.8 GB of copies of the same 133 MB session.
+  - **Now:** when a request rebuilt after a stall gets no response from the API either, the bridge ends it with an error Pi does not retry, telling you to `/compact` first. A replaced session file is deleted once every Claude Code process that could still write it has exited.
+
 ## 2026-10-10
 
 ### Added

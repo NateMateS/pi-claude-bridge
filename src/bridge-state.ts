@@ -65,8 +65,8 @@ export interface SessionState {
 	// a late "[Request interrupted by user]" record to the session JSONL.
 	// Reusing the same sessionId/path would race that orphan write into our
 	// fresh file and break CC's parent-uuid chain on the next resume. When
-	// this flag is set, REBUILD takes a fresh UUID and skips deleteSession
-	// so the orphan writes land on a dead inode. Compact/tree do NOT set
+	// this flag is set, REBUILD takes a fresh UUID and leaves the old file to
+	// the orphan writer until it has exited (session-retirement.ts). Compact/tree do NOT set
 	// this — there's no concurrent CC writer during those events, so
 	// in-place rebuild (preserve UUID, deleteSession + createSession) is safe.
 	forceRotate?: boolean;
@@ -116,6 +116,12 @@ export function getSharedSession(): SessionState | null {
 	return sessionId === undefined
 		? store.defaultSession
 		: (store.sessions.get(sessionId) ?? null);
+}
+
+/** Whether any lane's record names Claude session `sessionId`. */
+export function sessionIdHeld(sessionId: string): boolean {
+	const store = sharedSessionLaneStore();
+	return store.defaultSession?.sessionId === sessionId || [...store.sessions.values()].some((record) => record?.sessionId === sessionId);
 }
 
 export function setSharedSession(next: SessionState | null): void {

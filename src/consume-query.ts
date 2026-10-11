@@ -211,6 +211,7 @@ export async function consumeQuery(
 		switch (message.type) {
 			case "stream_event":
 				queryCtx.timing?.phase("firstStreamEvent");
+				queryCtx.apiResponded = true;
 				if (!streamLive) break;
 				processStreamEvent(message, customToolNameToPi, model, queryCtx);
 				break;
