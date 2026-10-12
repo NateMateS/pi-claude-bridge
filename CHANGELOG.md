@@ -10,6 +10,10 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ### Fixed
 
+- **A rebuild no longer keeps an old image after Pi replaced it in a tool result.**
+  - **Before:** when a rebuild copied Claude Code's transcript, it matched each tool result's images by position only, so an image Pi had since replaced with another one stayed as Claude saw it first.
+  - **Now:** an image must match Pi's in data and media type, or the rebuild imports Pi's. An image that Claude Code scaled still matches by position: its stored bytes were never Pi's, and its note says it scaled them, so the cache read after Esc stays.
+
 - **A conversation that Claude Code can't answer in time no longer rebuilds itself over and over.**
   - **Before:** when Claude Code sent nothing back within the 90-second idle limit, the bridge ended the request with a retryable error and copied the whole conversation into a new Claude Code session for the next attempt. A very large conversation (one report: 247 MB of Pi history with 147 screenshots) stalled the same way every time, so each prompt cost four full rebuilds: Pi's three auto-retries plus the original. Each rebuild also left the replaced session file on disk for good, because the stopped Claude Code process might still be writing it. One user ended up with 1.8 GB of copies of the same 133 MB session.
   - **Now:** when a request rebuilt after a stall gets no response from the API either, the bridge ends it with an error Pi does not retry, telling you to `/compact` first. A replaced session file is deleted once every Claude Code process that could still write it has exited.

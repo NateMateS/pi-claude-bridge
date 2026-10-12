@@ -160,23 +160,33 @@ function deliveredResultForm(message: PiMessage, toolName: string | undefined): 
 			: { type: "image", source: { type: "base64", media_type: block.mimeType, data: block.data } });
 }
 
-/** A tool result's content with each image reduced to its place. Claude Code
- *  stores an MCP image it received re-encoded when large, and follows every
- *  one with a text block naming the file it saved, which Pi never sees: "[Image:
- *  source: <path>]", plus the original and displayed size when it scaled it.
- *  The call id ties the result to Pi's, so the image is the one Pi sent. */
-function imagesByPlace(content: unknown): unknown {
-	const blocks = typeof content === "string" ? [{ type: "text", text: content }] : content;
-	if (!Array.isArray(blocks)) return content;
+/** A stored tool result without the note Claude Code adds after each MCP
+ *  image it receives: "[Image: source: <file>]". An image it scaled carries
+ *  bytes Pi never sent, and its note adds "original WxH, displayed at wxh"
+ *  (claude 2.1.296), so that image is reduced to its place. Every other image
+ *  keeps its bytes and media type: one Pi has since replaced does not match. */
+function storedResultForm(content: unknown): unknown {
+	if (!Array.isArray(content)) return content;
 	const placed: unknown[] = [];
-	for (const block of blocks) {
+	for (const block of content) {
 		if (!isObject(block)) return content;
 		const previous = placed.at(-1);
-		if (block.type === "image") placed.push({ type: "image" });
-		else if (isObject(previous) && previous.type === "image" && block.type === "text" && typeof block.text === "string" && block.text.startsWith("[Image: source: ") && block.text.endsWith("]")) continue;
-		else placed.push(block);
+		if (isObject(previous) && previous.type === "image" && block.type === "text" && typeof block.text === "string" && block.text.startsWith("[Image: source: ") && block.text.endsWith("]")) {
+			if (block.text.includes(", displayed at ")) placed[placed.length - 1] = { type: "image" };
+			continue;
+		}
+		placed.push(block);
 	}
 	return placed;
+}
+
+/** `form` with each image reduced to its place where `stored` holds a scaled one. */
+function placedLike(stored: unknown, form: unknown): unknown {
+	if (!Array.isArray(stored) || !Array.isArray(form)) return form;
+	return form.map((block, index) => {
+		const at = stored[index];
+		return isObject(block) && block.type === "image" && isObject(at) && at.type === "image" && at.source === undefined ? { type: "image" } : block;
+	});
 }
 
 // A prompt either came from Claude Code's query (the prompt form) or from an
@@ -187,13 +197,14 @@ function promptMatches(record: TranscriptRecord, message: PiMessage): boolean {
 
 // Claude Code stores a successful MCP result as its content blocks and a
 // failed one as its text; sameContent reads a string as one text block, and
-// images compare by place. `toolName` is the name of the call the result
-// answers, in Claude Code's transcript.
+// images compare by content unless Claude Code scaled them. `toolName` is the
+// name of the call the result answers, in Claude Code's transcript.
 function toolResultMatches(block: Record<string, unknown>, message: PiMessage, toolName: string | undefined): boolean {
 	if ((block.is_error === true) !== ((message as { isError?: boolean }).isError === true)) return false;
 	const content = message.content as Parameters<typeof toolResultContentToAnthropic>[0];
+	const stored = storedResultForm(block.content);
 	const expected = [deliveredResultForm(message, toolName), toolResultContentToAnthropic(content) || ""];
-	return sameContent(imagesByPlace(block.content), expected.map(imagesByPlace));
+	return sameContent(stored, expected.map((form) => placedLike(stored, form)));
 }
 
 /** The block the bridge's stream records in Pi for a block of Claude Code's

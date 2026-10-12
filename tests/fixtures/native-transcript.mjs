@@ -80,10 +80,11 @@ export function piPriors({ prompt1 = PROMPT_1, result1 = "one\n", signature1 = "
  *  thinking block's signature. `emptyResult1` makes the first tool's output
  *  that text of only whitespace, which Claude Code stores as its note that
  *  the call had no output; `imageResult1` adds that base64 PNG to its output
- *  with the note Claude Code writes after an image it received. `prompt2`
+ *  with the note Claude Code writes after an image it received, which says
+ *  it scaled the image when `scaledImage1` is set. `prompt2`
  *  replaces the second prompt's text, as when the bridge joined several of
  *  Pi's user messages into it. */
-export function nativeTranscript(sessionId, cwd, { offChainText, parallel = false, steer, tiedResult = false, thinkingTail = "", signature1 = "sig-a1", emptyResult1, imageResult1, prompt2 = PROMPT_2 } = {}) {
+export function nativeTranscript(sessionId, cwd, { offChainText, parallel = false, steer, tiedResult = false, thinkingTail = "", signature1 = "sig-a1", emptyResult1, imageResult1, scaledImage1 = false, prompt2 = PROMPT_2 } = {}) {
 	const records = [];
 	let next = 0;
 	let parent = null;
@@ -129,7 +130,7 @@ export function nativeTranscript(sessionId, cwd, { offChainText, parallel = fals
 	const output1 = imageResult1 === undefined ? [{ type: "text", text: "one\n" }] : [
 		{ type: "text", text: "one\n" },
 		{ type: "image", source: { type: "base64", media_type: "image/png", data: imageResult1 } },
-		{ type: "text", text: "[Image: source: /fixture/tool-results/mcp-custom-tools-blob-1.png]" },
+		{ type: "text", text: `[Image: source: /fixture/tool-results/mcp-custom-tools-blob-1.png${scaledImage1 ? ", original 3000x2000, displayed at 1500x1000. Multiply coordinates by 2.00 to map to original image." : ""}]` },
 	];
 	toolResult(
 		{ tool_use_id: "toolu_fixture_1", type: "tool_result", content: emptyResult1 === undefined ? output1 : "(mcp__custom-tools__bash completed with no output)" },
