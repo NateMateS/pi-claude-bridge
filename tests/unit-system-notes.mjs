@@ -10,6 +10,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, it } from "node:test";
 import { getSessionPath, parseJsonlFile } from "cc-session-io";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 // Not in the package's exports map: Pi's session prompt builder and section diff.
 import { buildSystemPromptSections, diffSystemPromptSections } from "../node_modules/@earendil-works/pi-coding-agent/dist/core/system-prompt.js";
@@ -114,4 +116,54 @@ it("imports a later system message's note as a record of its own where Pi holds 
 	assert.match(texts[2][1], /Use spaces\./);
 	assert.equal(getSharedSession().systemNotes, true);
 	assert.equal(query.prompt, "three");
+});
+
+// Pi rebuilds its system prompt before each call of a run, so a tool that
+// changes the active tools records a system message after its results.
+it("sends a system prompt change that arrives with tool results as a note after the last result", { timeout: 10_000 }, async () => {
+	const delivered = [];
+	__testSetSdkQueryFactory(({ prompt, options }) => {
+		queries.push({ system: options.systemPrompt.prompt, prompt: String(prompt) });
+		const first = queries.length === 1;
+		return {
+			async *[Symbol.asyncIterator]() {
+				yield { type: "system", subtype: "init", session_id: options.resume ?? "22222222-2222-4222-8222-222222222222" };
+				if (first) {
+					const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+					await options.mcpServers["custom-tools"].instance.connect(serverTransport);
+					const client = new Client({ name: "offline-claude", version: "1.0.0" });
+					await client.connect(clientTransport);
+					yield { type: "assistant", message: { id: "tool-message", content: [{ type: "tool_use", id: "t1", name: "mcp__custom-tools__echo", input: {} }] } };
+					const result = await client.callTool({ name: "echo", arguments: {}, _meta: { "claudecode/toolUseId": "t1" } });
+					delivered.push(result.content);
+					yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: result.content }] } };
+					await client.close();
+				}
+				yield { type: "assistant", message: { content: [{ type: "text", text: "ok" }] } };
+				yield { type: "result", subtype: "success", result: "ok" };
+			},
+			close() {},
+			async interrupt() {},
+		};
+	});
+	resetStack();
+	__testSetBridgeIntegrityState({ sharedSession: null, ui: { notify() {} } });
+	const drain = async (messages) => {
+		const stream = streamClaudeAgentSdk(model, { messages }, { cwd });
+		for await (const _event of stream) { /* drain */ }
+		return stream.result();
+	};
+	const echo = { name: "echo", description: "Echo", parameters: { type: "object", properties: {} } };
+	const start = [{ ...leading, toolsAdded: [echo] }, user("run echo", 1)];
+	const calling = await drain(start);
+	assert.equal(calling.stopReason, "toolUse");
+	const updated = [...start, calling, { role: "toolResult", toolCallId: "t1", toolName: "echo", content: [{ type: "text", text: "result" }], isError: false, timestamp: 2 }, change(AGENTS, 3)];
+	const answer = await drain(updated);
+	await drain([...updated, answer, user("next", 4)]);
+
+	assert.equal(delivered[0][0].text, "result");
+	assert.match(delivered[0].at(-1).text, /^<system-reminder>\n[\s\S]*Updated system prompt section "project_context":[\s\S]*Use spaces\./);
+	assert.equal(queries.length, 2);
+	assert.equal(queries[1].system, queries[0].system, "the session keeps its system prompt");
+	assert.equal(queries[1].prompt, "next", "the note is not sent again");
 });

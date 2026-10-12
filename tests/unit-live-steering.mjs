@@ -356,6 +356,21 @@ it("does not write a steer live when every result is for a call Claude Code gave
 	assert.deepEqual(observed.prompts, ["STEER"], "the steer reaches Claude as a continuation");
 });
 
+// No result carries a system prompt change's note to Claude here, so the
+// record the completed query leaves must still owe the rebuild that imports it.
+it("leaves the record owing a rebuild when a system prompt change arrives with only results Claude Code gave up on", async () => {
+	const observed = installFakeClaudeCode([["t1"]], { abandon: true });
+	const start = [system, user("start")];
+	const first = await startToolTurn(start);
+	await observed.abandoned.promise;
+	const change = { role: "system", content: "A rule added mid-run.", timestamp: clock++ };
+	await collect(streamClaudeAgentSdk(model, { messages: [...start, first, toolResult("t1"), change] }, { sessionId: LANE }));
+	await waitFor(() => runInRequestLane(LANE, () => !ctx().activeQuery), "the query to end");
+
+	assert.equal(record().needsRebuild, true);
+	assert.equal(record().rebuildReason, "system-note-undelivered");
+});
+
 // --- A query that ends while its steering write is still pending ---
 // The lane is not kept in use for the write, so the next prompt may claim
 // the lane's record before the old write completes.

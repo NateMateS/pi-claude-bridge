@@ -293,6 +293,33 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		assert.equal(getSharedSession().systemNotes, true, "the fork still holds notes");
 	});
 
+	it("forks past a tool result that carried a system message's note, and does not import the note again", async () => {
+		const system = { role: "system", content: "", sections: { rules: "<rules>Changed.</rules>" }, timestamp: 0 };
+		const note = "<system-reminder>\nThe rules changed.\n</system-reminder>";
+		writeOldTranscript(claudeDir, { noteResult1: note });
+		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true, systemNotes: true });
+
+		// Pi's second result differs, so the prefix ends right after the note.
+		const result = await syncSharedSession([...piPriors({ afterResult1: [system], failure2: "changed" }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES, systemNotes: new Map([[system, note]]) });
+
+		assert.equal(result.sync.forked, 4, "Claude Code's result record covers the result and the system message");
+		const texts = sessionRecords(result.sessionId).flatMap((record) => JSON.stringify(record.message?.content ?? "").split("The rules changed.").length - 1);
+		assert.equal(texts.reduce((sum, count) => sum + count, 0), 1, "Claude holds the note once");
+	});
+
+	it("ends the prefix before a system message whose note Claude never got, so the import writes it", async () => {
+		const system = { role: "system", content: "", sections: { rules: "<rules>Changed.</rules>" }, timestamp: 0 };
+		const note = "<system-reminder>\nThe rules changed.\n</system-reminder>";
+		writeOldTranscript(claudeDir, {});
+		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "system-note-undelivered", systemNotes: true });
+
+		const result = await syncSharedSession([...piPriors({ afterResult1: [system] }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES, systemNotes: new Map([[system, note]]) });
+
+		assert.equal(result.sync.forked, 3, "the prefix ends after the first result");
+		const texts = sessionRecords(result.sessionId).flatMap((record) => JSON.stringify(record.message?.content ?? "").split("The rules changed.").length - 1);
+		assert.equal(texts.reduce((sum, count) => sum + count, 0), 1, "the import writes the note");
+	});
+
 	for (const [what, priors] of [
 		["in another order", piPriors({ prompt2: [NOTICE_2, NOTICE_1] })],
 		["without one of them", piPriors({ prompt2: [NOTICE_1] })],

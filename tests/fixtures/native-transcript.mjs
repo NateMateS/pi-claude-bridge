@@ -38,7 +38,7 @@ const result = (toolCallId, toolName, text, isError = false) => ({ role: "toolRe
  *  texts of the user messages in a row that Pi holds for the second prompt,
  *  each a text block as Pi's convertToLlm makes of an extension's message,
  *  or a message Pi holds among them as it is. */
-export function piPriors({ prompt1 = PROMPT_1, result1 = "one\n", signature1 = "sig-a1", image1, failure2 = "File not found: notes.md", labelThinking = false, parallel = false, result4 = "two\n", steer, prompt2 } = {}) {
+export function piPriors({ prompt1 = PROMPT_1, result1 = "one\n", signature1 = "sig-a1", image1, afterResult1 = [], failure2 = "File not found: notes.md", labelThinking = false, parallel = false, result4 = "two\n", steer, prompt2 } = {}) {
 	const think = (text, signature) => thinking(labelThinking ? `\x1b[38;2;254;188;56mThinking:\x1b[39m \x1b[38;2;119;125;136m${text}\x1b[39m` : text, signature);
 	const first = result("toolu_fixture_1", "bash", result1);
 	if (image1) first.content.push({ type: "image", data: image1, mimeType: "image/png" });
@@ -46,6 +46,7 @@ export function piPriors({ prompt1 = PROMPT_1, result1 = "one\n", signature1 = "
 		user(prompt1),
 		claude("toolUse", [think("Run it.", signature1), bash("toolu_fixture_1", "echo one")]),
 		first,
+		...afterResult1,
 		claude("toolUse", [read("toolu_fixture_2", "notes.md")]),
 		result("toolu_fixture_2", "read", failure2, true),
 		...(parallel ? [
@@ -81,10 +82,11 @@ export function piPriors({ prompt1 = PROMPT_1, result1 = "one\n", signature1 = "
  *  that text of only whitespace, which Claude Code stores as its note that
  *  the call had no output; `imageResult1` adds that base64 PNG to its output
  *  with the note Claude Code writes after an image it received, which says
- *  it scaled the image when `scaledImage1` is set. `prompt2`
+ *  it scaled the image when `scaledImage1` is set. `noteResult1` adds that
+ *  text after the first tool's output, as a note the bridge sent with it. `prompt2`
  *  replaces the second prompt's text, as when the bridge joined several of
  *  Pi's user messages into it. */
-export function nativeTranscript(sessionId, cwd, { offChainText, parallel = false, steer, tiedResult = false, thinkingTail = "", signature1 = "sig-a1", emptyResult1, imageResult1, scaledImage1 = false, prompt2 = PROMPT_2 } = {}) {
+export function nativeTranscript(sessionId, cwd, { offChainText, parallel = false, steer, tiedResult = false, thinkingTail = "", signature1 = "sig-a1", emptyResult1, imageResult1, scaledImage1 = false, noteResult1, prompt2 = PROMPT_2 } = {}) {
 	const records = [];
 	let next = 0;
 	let parent = null;
@@ -127,11 +129,11 @@ export function nativeTranscript(sessionId, cwd, { offChainText, parallel = fals
 	}
 	assistant("msg_fixture_a1", think("Run it.", signature1), "tool_use");
 	const a1 = assistant("msg_fixture_a1", { type: "tool_use", id: "toolu_fixture_1", name: "mcp__custom-tools__bash", input: { command: "echo one" }, caller: { type: "direct" } }, "tool_use");
-	const output1 = imageResult1 === undefined ? [{ type: "text", text: "one\n" }] : [
+	const output1 = (imageResult1 === undefined ? [{ type: "text", text: "one\n" }] : [
 		{ type: "text", text: "one\n" },
 		{ type: "image", source: { type: "base64", media_type: "image/png", data: imageResult1 } },
 		{ type: "text", text: `[Image: source: /fixture/tool-results/mcp-custom-tools-blob-1.png${scaledImage1 ? ", original 3000x2000, displayed at 1500x1000. Multiply coordinates by 2.00 to map to original image." : ""}]` },
-	];
+	]).concat(noteResult1 === undefined ? [] : [{ type: "text", text: noteResult1 }]);
 	toolResult(
 		{ tool_use_id: "toolu_fixture_1", type: "tool_result", content: emptyResult1 === undefined ? output1 : "(mcp__custom-tools__bash completed with no output)" },
 		{ toolUseResult: [{ type: "text", text: emptyResult1 ?? "one\n" }], sourceToolAssistantUUID: a1 },

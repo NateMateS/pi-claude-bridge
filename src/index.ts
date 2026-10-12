@@ -776,6 +776,31 @@ function streamRequestInLane(
 		// Results THIS callback delivers: new input, never an anchor for the
 		// user-message split below. Acknowledged once that split is done.
 		const deliveredResultIds = allResults.flatMap((result) => answersKnownCall(queryCtx, result.toolCallId) ? [result.toolCallId] : []);
+		// Pi rebuilds its system prompt before every call of a run, so a tool
+		// that changes the active tools adds a system message after its results.
+		// The running query keeps the prompt it started with, and the next
+		// query's prompt run starts after this turn's reply, so this callback is
+		// the one chance to tell Claude: the note rides on the last result
+		// Claude still waits for, as Claude Code itself attaches reminders to
+		// tool results. With no such result, a rebuild imports it.
+		if (queryCtx.systemNotesFor) {
+			const added = context.messages.filter((message) => message.role === "system" && !queryCtx.heldSystemMessages.has(JSON.stringify(message)));
+			const notes = added.length > 0 ? queryCtx.systemNotesFor(context.messages) : undefined;
+			const texts = added.flatMap((message) => notes?.get(message) ?? []);
+			for (const message of added) queryCtx.heldSystemMessages.add(JSON.stringify(message));
+			const carrier = allResults.filter((result) => deliveredResultIds.includes(result.toolCallId!) && !queryCtx.abandonedToolCalls.has(result.toolCallId!)).at(-1);
+			if (texts.length > 0 && carrier) {
+				// Without the empty-text placeholder a result with no output gets,
+				// as native-fork.ts toolResultMatches rebuilds this form.
+				carrier.content = [...carrier.content.filter((block) => block.type !== "text" || block.text !== ""), ...texts.map((text) => ({ type: "text" as const, text }))];
+				debug(`provider: ${texts.length} system prompt change(s) sent as a note with tool result [${carrier.toolCallId}]`);
+			} else if (texts.length > 0) {
+				debug(`provider: ${texts.length} system prompt change(s) arrived with no result Claude waits for; the next turn rebuilds from Pi history`);
+				diagDump("system_note_undelivered", { contextLength: context.messages.length, notes: texts.length, results: allResults.length });
+				queryCtx.systemNoteUndelivered = true;
+				if (!queryCtx.detachedFromSharedSession) markSessionForRebuild({ reason: "system-note-undelivered" });
+			}
+		}
 		const releaseResults = (): void => resolveToolResults(queryCtx, allResults, toolsSettling, cwd);
 
 		// Detect user messages (steer/followUp) that pi injected into context
@@ -1109,7 +1134,10 @@ function streamRequestInLane(
 	// earlier history, wherever a context transform moves them.
 	ctx().ownedUserMessages = UserMessageLedger.fromHistory(context.messages);
 	ctx().acknowledgedToolResultIds.clear();
+	ctx().systemNotesFor = null;
+	ctx().heldSystemMessages = new Set(context.messages.flatMap((message) => message.role === "system" ? [JSON.stringify(message)] : []));
 	ctx().userInputNeedsRebuild = false;
+	ctx().systemNoteUndelivered = false;
 	ctx().committedOutput = false;
 	ctx().apiResponded = false;
 	ctx().piHistoryReplaced = false;
@@ -1223,13 +1251,14 @@ function streamRequestInLane(
 	const cursorBeforeSync = getSharedSession()?.cursor ?? null;
 	// The system prompt this request would send for a history, for the notes
 	// that carry Pi's later system messages (system-notes.ts).
-	const systemNotes = systemPromptNotes(context.messages, (messages) => outboundSystemPrompt({
+	const renderSystemPrompt = (messages: Context["messages"]): string => outboundSystemPrompt({
 		queryModel, bridgeConfig, systemPrompt: getCurrentSystemPrompt(messages), systemPromptOrigin: systemPromptOrigin(messages, options),
-	}).prompt);
+	}).prompt;
+	const systemNotes = systemPromptNotes(context.messages, renderSystemPrompt);
 	const fresh: FreshQuery = {
 		model, context, options, laneId, releaseEphemeralLane, stream, timing, cwd, lastMsg, router, rotationState, account,
 		queryModel, attemptCtx, attemptBuffer, mcpTools, customToolNameToPi, bridgeConfig, providerSettings, claudeExecutable,
-		claudeExecutablePreflight, accountScope, cursorBeforeSync, systemNotes,
+		claudeExecutablePreflight, accountScope, cursorBeforeSync, systemNotes, renderSystemPrompt,
 	};
 	// A forked rebuild awaits the SDK: by then the request may be cancelled, or
 	// a session shutdown may have ended its lane (a new context replaced this
@@ -1278,6 +1307,7 @@ interface FreshQuery {
 	accountScope: ReturnType<typeof accountSessionScope>;
 	cursorBeforeSync: number | null;
 	systemNotes: SystemNotes;
+	renderSystemPrompt: (messages: Context["messages"]) => string;
 }
 
 /**
@@ -1334,7 +1364,7 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 	const {
 		model, context, options, laneId, releaseEphemeralLane, stream, timing, cwd, lastMsg, router, rotationState, account,
 		queryModel, attemptCtx, attemptBuffer, mcpTools, customToolNameToPi, bridgeConfig, providerSettings, claudeExecutable,
-		claudeExecutablePreflight, accountScope, cursorBeforeSync, systemNotes,
+		claudeExecutablePreflight, accountScope, cursorBeforeSync, systemNotes, renderSystemPrompt,
 	} = fresh;
 	const { sessionId: resumeSessionId, promptStart } = syncResult;
 	timing?.noteSync(syncResult.sync, Boolean(resumeSessionId));
@@ -1358,6 +1388,7 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 	// notes gets Pi's current prompt and no notes (SessionState.systemNotes).
 	// A foreign one-shot imports no history, so it has nowhere to hold notes.
 	const noted = !foreignContext && (!resumeSessionId || getSharedSession()?.systemNotes === true);
+	if (noted) attemptCtx.systemNotesFor = (messages) => systemPromptNotes(messages, renderSystemPrompt);
 	const promptNotes = noted ? systemNotes : undefined;
 	const promptBlocks = extractUserPromptBlocks(promptMessages, promptNotes);
 	let promptText = extractUserPrompt(promptMessages, promptNotes) ?? "";
@@ -1473,9 +1504,10 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 		// A mid-query user message the ledger could not identify is owned by
 		// the rebuild, as is history rewritten under Claude mid-query; a
 		// completed query's fresh record must not erase either mark.
-		if (Boolean(next) && (abortCtx.piHistoryReplaced || restartPending || abortCtx.userInputNeedsRebuild || abortCtx.priorHistoryRewritten)) {
+		if (Boolean(next) && (abortCtx.piHistoryReplaced || restartPending || abortCtx.userInputNeedsRebuild || abortCtx.priorHistoryRewritten || abortCtx.systemNoteUndelivered)) {
 			const rebuildReason: RebuildMark = (next?.needsRebuild && next.rebuildReason) ||
-				(abortCtx.piHistoryReplaced || restartPending ? "history-replaced" : abortCtx.userInputNeedsRebuild ? "user-unresolved" : "history-rewritten");
+				(abortCtx.piHistoryReplaced || restartPending ? "history-replaced" : abortCtx.userInputNeedsRebuild ? "user-unresolved"
+					: abortCtx.priorHistoryRewritten ? "history-rewritten" : "system-note-undelivered");
 			replaced = { ...next, needsRebuild: true, rebuildReason };
 			if (restartPending) replaced.forceRotate = true;
 		}

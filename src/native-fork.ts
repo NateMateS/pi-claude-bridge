@@ -198,12 +198,18 @@ function promptMatches(record: TranscriptRecord, message: PiMessage): boolean {
 // Claude Code stores a successful MCP result as its content blocks and a
 // failed one as its text; sameContent reads a string as one text block, and
 // images compare by content unless Claude Code scaled them. `toolName` is the
-// name of the call the result answers, in Claude Code's transcript.
-function toolResultMatches(block: Record<string, unknown>, message: PiMessage, toolName: string | undefined): boolean {
+// name of the call the result answers, in Claude Code's transcript. With
+// `notes`, it matches only Pi's content followed by those notes: a running
+// query sends the notes for system messages after a turn's results with one
+// of them.
+function toolResultMatches(block: Record<string, unknown>, message: PiMessage, toolName: string | undefined, notes: string[] = []): boolean {
 	if ((block.is_error === true) !== ((message as { isError?: boolean }).isError === true)) return false;
 	const content = message.content as Parameters<typeof toolResultContentToAnthropic>[0];
 	const stored = storedResultForm(block.content);
-	const expected = [deliveredResultForm(message, toolName), toolResultContentToAnthropic(content) || ""];
+	const own = typeof content === "string" ? [{ type: "text", text: content }] : content;
+	const expected = notes.length > 0
+		? [deliveredResultForm({ ...message, content: [...own, ...notes.map((text) => ({ type: "text", text }))] } as PiMessage, toolName)]
+		: [deliveredResultForm(message, toolName), toolResultContentToAnthropic(content) || ""];
 	return sameContent(stored, expected.map((form) => placedLike(stored, form)));
 }
 
@@ -500,6 +506,16 @@ export function planNativePrefix(
 				next++;
 			}
 			if (next - (index + 1) !== callIds.length || new Set(callIds.map((id) => results.get(id))).size !== callIds.length || callIds.some((id) => !results.has(id))) return undefined;
+			// The notes a running query sent with one of these results: Pi's
+			// system messages right after them (index.ts tool-result callback).
+			// Carried there, they are covered and the import must not repeat them.
+			const resultNotes: string[] = [];
+			let afterNotes = next;
+			for (; afterNotes < priors.length && priors[afterNotes].role === "system"; afterNotes++) {
+				const note = notes?.get(priors[afterNotes]);
+				if (note) resultNotes.push(note);
+			}
+			let notesCarried = false;
 			const answered = new Set<string>();
 			// A user record that holds only tool results, each equal to Pi's
 			// result for its call and the call's first.
@@ -509,7 +525,11 @@ export function planNativePrefix(
 				for (const block of content as Array<Record<string, unknown>>) {
 					const id = block.tool_use_id;
 					const result = typeof id === "string" ? results.get(id) : undefined;
-					if (!result || answered.has(id as string) || !toolResultMatches(block, result, callNames.get(id as string))) return false;
+					if (!result || answered.has(id as string)) return false;
+					if (!toolResultMatches(block, result, callNames.get(id as string))) {
+						if (notesCarried || resultNotes.length === 0 || !toolResultMatches(block, result, callNames.get(id as string), resultNotes)) return false;
+						notesCarried = true;
+					}
 					answered.add(id as string);
 				}
 				return true;
@@ -537,6 +557,7 @@ export function planNativePrefix(
 				last = position;
 				position++;
 			}
+			if (notesCarried) next = afterNotes;
 		}
 		return trailing(position, last, next, verified);
 	};
@@ -559,12 +580,9 @@ export function planNativePrefix(
 			: message.role === "user" || isSkippedAssistant(message) ? matchPrompt(start, index)
 			: message.role === "assistant" ? matchTurn(start, index)
 			: undefined;
-		// A note that matched nothing may be one a session from before notes
-		// never got: the prompt after it is compared without it.
-		if (!group && message.role === "system") {
-			index++;
-			continue;
-		}
+		// A noted system message that matched nothing is a note Claude never got
+		// (`notes` is set only for a session that holds them): the prefix ends
+		// before it, so the import writes it.
 		// What the import writes nothing for otherwise: a failed or aborted
 		// reply with its results. It counts as covered only once a group after
 		// it matches.

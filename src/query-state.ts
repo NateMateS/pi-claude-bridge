@@ -18,6 +18,7 @@ import { debug, diagDump } from "./debug.ts";
 import { noteAnomaly } from "./agent-notice.ts";
 import type { RequestTiming, StepTotals } from "./request-timing.ts";
 import type { ServedToolServer, ServedToolUpdate } from "./served-tools.ts";
+import type { SystemNotes } from "./system-notes.ts";
 import { UserMessageLedger } from "./user-message-ledger.ts";
 
 /** A mid-query user run captured for replay after the active query ends.
@@ -344,10 +345,20 @@ export class QueryContext {
 	 *  are classified, so that callback's own results are never anchors.
 	 *  Query-scoped, cleared at fresh-query setup. */
 	acknowledgedToolResultIds = new Set<string>();
+	/** The notes for a callback context's system messages (system-notes.ts),
+	 *  when this query's session holds notes. Query-scoped. */
+	systemNotesFor: ((messages: Context["messages"]) => SystemNotes) | null = null;
+	/** Pi's system messages Claude already holds, by their JSON: the starting
+	 *  context's, then each one a callback handled. Query-scoped. */
+	heldSystemMessages = new Set<string>();
 	/** A mid-query user message could not be identified (see
 	 *  UserMessageLedger.classify), so a rebuild owns it: the record this query
 	 *  persists must carry needsRebuild. */
 	userInputNeedsRebuild = false;
+	/** A system prompt change arrived with no result Claude still waits for,
+	 *  so its note never reached Claude: the record this query persists must
+	 *  carry needsRebuild, whose import writes the note. */
+	systemNoteUndelivered = false;
 	pendingToolCalls = new Map<string, PendingToolCall>();
 	pendingResults = new Map<string, McpResult>();
 	/** Results a message-boundary reap moved OUT of pendingResults so they stop

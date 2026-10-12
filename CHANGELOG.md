@@ -10,6 +10,10 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ### Fixed
 
+- **A system prompt change made during a tool call now reaches Claude.**
+  - **Before:** Pi rebuilds its system prompt before every model call, so a tool that turns tools on or off changes the prompt in the middle of a run. The bridge sent such a change as a note only with the next prompt, but that prompt starts after the turn's reply, so the note was never sent and the Claude Code session kept its old instructions.
+  - **Now:** the note goes to Claude with the tool results it arrives with, right where Pi holds the change, and the system prompt stays the same so the prompt cache still reads. A rebuild after Esc keeps that result as Claude Code stored it and does not send the note twice.
+
 - **A rebuild no longer keeps an old image after Pi replaced it in a tool result.**
   - **Before:** when a rebuild copied Claude Code's transcript, it matched each tool result's images by position only, so an image Pi had since replaced with another one stayed as Claude saw it first.
   - **Now:** an image must match Pi's in data and media type, or the rebuild imports Pi's. An image that Claude Code scaled still matches by position: its stored bytes were never Pi's, and its note says it scaled them, so the cache read after Esc stays.
