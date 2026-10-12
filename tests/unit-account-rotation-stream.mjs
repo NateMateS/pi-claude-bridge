@@ -627,6 +627,26 @@ describe("managed account stream rotation", () => {
 		assert.equal(events.some((event) => event.type === "error"), false);
 	});
 
+	// A replay on the next account may be charged to usage credits too.
+	it("stops at a request charged to usage credits without replaying it on another account", async () => {
+		const observed = observedState();
+		globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL] = makeRouter(observed);
+		let calls = 0;
+		__testSetSdkQueryFactory(() => {
+			calls += 1;
+			return fakeSdkQuery([
+				{ type: "system", subtype: "init", session_id: `session-${calls}` },
+				{ type: "rate_limit_event", rate_limit_info: { status: "allowed", isUsingOverage: true } },
+				{ type: "result", subtype: "success", result: "charged" },
+			], calls === 1 ? "a" : "b", observed);
+		});
+
+		const events = await collect(streamClaudeAgentSdk(model, context, { sessionId: "usage-credits-session" }));
+		assert.equal(calls, 1, "no other account was tried");
+		assert.deepEqual(observed.failures, [], "no account was marked failed");
+		assert.match(events.find((event) => event.type === "error").error.errorMessage, /billing stop/);
+	});
+
 	it("surfaces Anthropic's third-party-app rejection on the first profile instead of rotating", async () => {
 		// The SDK 0.3.284 sequence: Claude Code's synthetic error message, a
 		// success-labelled error result, then the iterator throws with its text.

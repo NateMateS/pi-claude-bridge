@@ -84,6 +84,12 @@ export interface ClaudeAttemptFailure {
 	rateLimitInfo?: Record<string, unknown>;
 }
 
+// Fixed text: "billing" makes Pi's retry classifier treat it as final (pi-ai
+// utils/retry.ts), and it matches no retryable or context-overflow pattern.
+export const USAGE_CREDITS_STOP_MESSAGE = "Claude bridge billing stop: Claude Code charged this request to your Claude usage credits "
+	+ "instead of your plan, so the bridge ended it before Claude Code could send more. To stay on your plan, turn off usage "
+	+ "credits at claude.ai/settings/usage. To allow them, set provider.allowUsageCredits to true in the user claude-bridge.json.";
+
 export interface ConsumeQueryResult {
 	capturedSessionId?: string;
 	failure?: ClaudeAttemptFailure;
@@ -190,6 +196,7 @@ export async function consumeQuery(
 	// against the query's abandonment and teardown proceeds regardless.
 	const iterator = sdkQuery[Symbol.asyncIterator]();
 	const abandoned = sdkQueryAbandoned(sdkQuery).then((): typeof ABANDONED => ABANDONED);
+	let usageCreditsStop = false;
 	for (;;) {
 		const next = await Promise.race([iterator.next(), abandoned]);
 		if (next === ABANDONED) {
@@ -371,8 +378,20 @@ export async function consumeQuery(
 				settleReportedToolCalls(message, queryCtx);
 				break;
 			case "rate_limit_event": {
-				if (!streamLive) break;
 				const info = (message as any).rate_limit_info as Record<string, unknown> | undefined;
+				// This request was charged to usage credits, not the plan. Claude
+				// Code may send more within this query (after each tool result), so
+				// the query ends here, whether or not a Pi stream is live. A rejected
+				// request was never charged; the rate-limit handling below owns it.
+				// No failure kind: account rotation would replay the request on the
+				// next account, which may charge credits too.
+				if (info?.isUsingOverage === true && info.status !== "rejected" && bridgeConfig.provider?.allowUsageCredits !== true) {
+					debug("consumeQuery: request charged to usage credits; ending the query", JSON.stringify(info).slice(0, 300));
+					holdFailure({ message: USAGE_CREDITS_STOP_MESSAGE });
+					usageCreditsStop = true;
+					break;
+				}
+				if (!streamLive) break;
 				debug("consumeQuery: rate_limit_event", JSON.stringify(info).slice(0, 300));
 				if (info?.status === "rejected") {
 					const rateLimitType = rateLimitTypeFromInfo(info);
@@ -413,6 +432,10 @@ export async function consumeQuery(
 			default:
 				debug("consumeQuery: unhandled SDK message type", message.type);
 				break;
+		}
+		if (usageCreditsStop) {
+			await Promise.race([iterator.return?.(undefined), abandoned]);
+			break;
 		}
 	}
 

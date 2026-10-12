@@ -6,6 +6,9 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ### Added
 
+- **The bridge stops a run once Claude Code charges usage credits instead of your plan.**
+  - **Before:** when the plan limit ran out and usage credits were on, Claude Code kept going on credits, and the bridge only passed on rate-limit warnings, so a long tool-calling run could spend credits on every request without saying so.
+  - **Now:** the first request Claude Code reports as charged to usage credits ends its query with a billing error Pi does not retry. That request is already paid; no further ones are sent. `provider.allowUsageCredits: true` in the user `claude-bridge.json` turns this off.
 - **A model Claude Code offers but the bridge doesn't list is reported.** Once per Pi process, the bridge asks Claude Code which models the account can use and shows a notice naming any Claude model missing from the bridge's list, the way Haiku 5.5 was missing until it was added by hand.
 
 ### Removed

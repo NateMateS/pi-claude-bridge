@@ -81,6 +81,13 @@ export interface Config {
 		 * (see USER_SCOPE_ONLY_PROVIDER_KEYS).
 		 */
 		inheritAnthropicEnv?: boolean;
+		/**
+		 * Keep going when Claude Code reports a request was charged to usage
+		 * credits instead of the plan. Off by default: the bridge ends that
+		 * query with an error Pi does not retry. Resolved from USER-scope config
+		 * only (see USER_SCOPE_ONLY_PROVIDER_KEYS).
+		 */
+		allowUsageCredits?: boolean;
 	};
 }
 
@@ -302,14 +309,15 @@ export function tryParseJson(path: string): Partial<Config> {
 // Connector enablement and write mode decide whether the child claude gains
 // access to the account's live connectors (mail, calendar, files) and whether
 // their WRITE tools are exposed; inheritAnthropicEnv decides whether the
-// child's traffic and credentials may follow an exported gateway. A
+// child's traffic and credentials may follow an exported gateway;
+// allowUsageCredits decides whether requests may keep spending money. A
 // repo-controlled channel (a checkout's
 // `.pi/settings.json` or `.pi/claude-bridge.json`, even when the project is
 // trusted for ordinary options) must not be able to flip them: these keys
 // resolve from USER scope and the env vars only, mirroring the
 // settingSourcesForQuery rationale — whoever writes user scope already owns
 // the process.
-const USER_SCOPE_ONLY_PROVIDER_KEYS = ["enableConnectors", "connectorWriteMode", "inheritAnthropicEnv"] as const;
+const USER_SCOPE_ONLY_PROVIDER_KEYS = ["enableConnectors", "connectorWriteMode", "inheritAnthropicEnv", "allowUsageCredits"] as const;
 
 function stripUserScopeOnlyProviderKeys(config: Partial<Config>): Partial<Config> {
 	if (!config.provider) return config;
