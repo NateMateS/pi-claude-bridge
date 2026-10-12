@@ -52,6 +52,8 @@ interface RecordMessage {
 /** The verified prefix of the old transcript. */
 export interface NativePrefix {
 	oldSessionId: string;
+	/** Where the old transcript is. */
+	transcriptPath: string;
 	/** Every record of the old transcript, as read once by planNativePrefix. */
 	records: TranscriptRecord[];
 	/** Uuid of the last chain record the prefix keeps. */
@@ -393,7 +395,10 @@ function readTranscript(path: string): { records: TranscriptRecord[] } | { reaso
 		return { reason: (error as NodeJS.ErrnoException).code === "ENOENT" ? "old-session-missing" : "old-session-unreadable" };
 	}
 	const records: TranscriptRecord[] = [];
-	for (const line of text.split("\n")) {
+	// Every record ends with a newline. Text after the last one is a record
+	// another Claude Code is still writing (an inherited transcript's own
+	// session runs on), and the prefix ends before it.
+	for (const line of text.slice(0, text.lastIndexOf("\n") + 1).split("\n")) {
 		if (!line.trim()) continue;
 		let value: unknown;
 		try {
@@ -746,6 +751,7 @@ export function planNativePrefix(
 	return {
 		prefix: {
 			oldSessionId,
+			transcriptPath,
 			records: read.records,
 			cutUuid: chain[cut].uuid!,
 			piCount,

@@ -11,7 +11,7 @@ import { summarizeMissingToolNames, type MissingToolResult } from "./tool-pairin
  *  timing lines. */
 export const REBUILD_MARKS = [
 	"abort", "idle-timeout", "history-replaced", "history-rewritten", "user-unresolved",
-	"dropped-steers", "steering-write", "steering-failed", "tool-results-outstanding", "orphan-unverified", "system-note-undelivered",
+	"dropped-steers", "steering-write", "steering-failed", "tool-results-outstanding", "orphan-unverified", "system-note-undelivered", "inherited",
 ] as const;
 export type RebuildMark = typeof REBUILD_MARKS[number];
 
@@ -76,6 +76,12 @@ export interface SessionState {
 	// send Pi's current system prompt until a rebuild that imports Pi's whole
 	// history, or a clean start, replaces it.
 	systemNotes?: boolean;
+	// The record of the Pi session this one was copied from (a fork): its
+	// Claude session belongs to that Pi session, whose Claude Code may still
+	// write it. Only the next rebuild reads it, to copy the prefix Pi's history
+	// shares with it into a new session; nothing resumes, persists, rewrites
+	// or removes it. Set with needsRebuild.
+	inherited?: boolean;
 }
 
 // Claude session state is scoped to Pi's provider `sessionId`. Parent and child

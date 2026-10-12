@@ -1,5 +1,5 @@
 import { type AssistantMessage, type Context } from "@earendil-works/pi-ai";
-import { createSession, deleteSession, getSessionPath, openSession, repairToolPairing, serializeRecord, type JsonlRecord } from "cc-session-io";
+import { createSession, deleteSession, openSession, repairToolPairing, serializeRecord, type JsonlRecord } from "cc-session-io";
 import { createHash } from "crypto";
 import { closeSync, mkdirSync, openSync, realpathSync, rmSync, statSync, writeFileSync } from "fs";
 import { dirname, resolve as pathResolve } from "path";
@@ -207,7 +207,11 @@ export function restoreSharedSessionFromPi(ctx: { sessionManager?: unknown; cwd?
 	const currentPiSessionId = typeof (ctx.sessionManager as any)?.getSessionId === "function" ? (ctx.sessionManager as any).getSessionId() : undefined;
 	const currentCwd = typeof (ctx.sessionManager as any)?.getCwd === "function" ? (ctx.sessionManager as any).getCwd() : ctx.cwd;
 	const rejection = shouldRestorePersistedBridgeEntry(persisted, currentPiSessionId, currentCwd);
-	if (rejection) {
+	// A fork copies its parent's markers, and the newest names the parent's
+	// Claude session. It is never this session's to resume, but the first
+	// rebuild may copy from it (SessionState.inherited).
+	const inherited = rejection?.startsWith("piSessionId mismatch") === true;
+	if (rejection && !inherited) {
 		debug(`restoreSharedSession: ${rejection} — forcing rebuild`);
 		return;
 	}
@@ -226,6 +230,22 @@ export function restoreSharedSessionFromPi(ctx: { sessionManager?: unknown; cwd?
 	const claudeConfigDir = accountProfileId
 		? claudeDirForProfile(resolveClaudeAccountRouter()?.resolveProfile?.(accountProfileId) ?? {})
 		: undefined;
+	// Its transcript is read only by the rebuild's plan, which takes a missing
+	// one, and the record that may still be in writing, in its stride.
+	if (inherited) {
+		setSharedSession({
+			sessionId: persisted.sessionId,
+			cursor,
+			cwd: persisted.cwd,
+			needsRebuild: true,
+			rebuildReason: "inherited",
+			inherited: true,
+			...(persisted.systemNotes === true ? { systemNotes: true } : {}),
+			...(accountProfileId ? { accountProfileId, claudeConfigDir } : {}),
+		});
+		debug(`restoreSharedSession: ${rejection} — the first rebuild may copy from ${persisted.sessionId.slice(0, 8)}, which stays the other session's`);
+		return;
+	}
 	if (!claudeSessionExists(persisted.sessionId, persisted.cwd, claudeConfigDir ?? process.env.CLAUDE_CONFIG_DIR)) {
 		debug(`restoreSharedSession: Claude session missing for ${persisted.sessionId.slice(0, 8)}`);
 		return;
@@ -293,7 +313,9 @@ export function __testCancelAllScheduledSessionPersistence(): void {
 export function schedulePersistSharedSession(ctxLike?: { sessionManager?: unknown }): void {
 	const sharedSession = getSharedSession();
 	const extensionApi = getExtensionApi();
-	if (!extensionApi || !sharedSession || !ctxLike?.sessionManager) return;
+	// An inherited record names the other session's transcript: saved as this
+	// session's own, a restore would resume it.
+	if (!extensionApi || !sharedSession || sharedSession.inherited || !ctxLike?.sessionManager) return;
 	// Extension contexts become guarded/stale as soon as shutdown or replacement
 	// starts. Capture the plain SessionManager reference now and cancel the timer
 	// on shutdown rather than dereferencing the ctx proxy from the next tick.
@@ -725,15 +747,21 @@ export function syncSharedSession(
 	// existing UUID), so prompt-cache UUIDs stay stable for log correlation
 	// and for any tools that key off them. Skipped only when there's a
 	// concurrent writer we shouldn't race — see forceRotate docs above.
-	const preserveId = previousSessionId !== undefined && !sharedSession?.forceRotate;
+	// An inherited record's transcript is another session's: never rewritten
+	// in place, and left where it is.
+	const preserveId = previousSessionId !== undefined && !sharedSession?.forceRotate && !sharedSession?.inherited;
 	// The branch the debug lines below name, plus why REUSE did not apply.
 	const cause = replacedSessionId === undefined ? "first-turn-history"
 		: !sameAccount ? "account-rotation"
+		: sharedSession?.inherited ? "inherited"
 		: !preserveId ? "post-abort-rotation"
 		: sharedSession?.needsRebuild ? "needs-rebuild"
 		: digestCause ?? "missed-messages";
 	if (previousSessionId !== undefined && options.fork !== false) {
-		const plan = planNativePrefix(priorMessages, previousSessionId, cwd, claudeDir, customToolNameToSdk, options.customToolNameToPi, sharedSession?.systemNotes ? options.systemNotes : undefined);
+		// The transcript lives under the cwd it was written in; a fork's Pi
+		// session may run in another (a worktree).
+		const oldCwd = sharedSession?.inherited ? sharedSession.cwd : cwd;
+		const plan = planNativePrefix(priorMessages, previousSessionId, oldCwd, claudeDir, customToolNameToSdk, options.customToolNameToPi, sharedSession?.systemNotes ? options.systemNotes : undefined);
 		if ("prefix" in plan) {
 			return rebuildFromNativePrefix(plan.prefix, {
 				messages, cwd, customToolNameToSdk, modelId, account, options,
@@ -758,7 +786,7 @@ export function syncSharedSession(
 	session.save();
 	verifyWrittenSession(session.jsonlPath, session.sessionId, session.messages.length, cwd, claudeDir);
 	stepEnd("rebuildWrite", writeStarted);
-	if (previousSessionId !== undefined && !preserveId) retireSession(previousSessionId, cwd, claudeDir);
+	if (previousSessionId !== undefined && !preserveId && !sharedSession?.inherited) retireSession(previousSessionId, cwd, claudeDir);
 	setSharedSession({
 		sessionId: session.sessionId,
 		cursor: priorMessages.length,
@@ -779,12 +807,14 @@ export function syncSharedSession(
 	} else if (preserveId) {
 		const missedCount = priorMessages.length - previousCursor;
 		debug(`Case 4: ${missedCount} missed messages, ${priorMessages.length} total → rewrote session ${session.sessionId.slice(0, 8)} (same id), ${session.messages.length} records`);
+	} else if (sharedSession?.inherited) {
+		debug(`Case 4 inherited: ${priorMessages.length} total → new session ${session.sessionId.slice(0, 8)} (left ${previousSessionId!.slice(0, 8)} to the session it came from), ${session.messages.length} records`);
 	} else {
 		debug(`Case 4 post-abort: ${priorMessages.length} total → new session ${session.sessionId.slice(0, 8)} (was ${previousSessionId!.slice(0, 8)}, rotated to avoid race with orphan writer, deleted once it exits), ${session.messages.length} records`);
 	}
 	debugSessionPaths(`${session.sessionId.slice(0, 8)}`, cwd, session.jsonlPath, claudeDir);
 	const missed = priorMessages.length - previousCursor;
-	debug(`syncResult: path=rebuild sessionId=${session.sessionId} priors=${priorMessages.length} ${replacedSessionId === undefined ? "first" : !sameAccount ? "account-rotated" : preserveId ? "preserved" : "rotated-post-abort"} cause=${cause}${mark ? ` mark=${mark}` : ""} missed=${missed}`);
+	debug(`syncResult: path=rebuild sessionId=${session.sessionId} priors=${priorMessages.length} ${replacedSessionId === undefined ? "first" : !sameAccount ? "account-rotated" : preserveId ? "preserved" : sharedSession?.inherited ? "inherited" : "rotated-post-abort"} cause=${cause}${mark ? ` mark=${mark}` : ""} missed=${missed}`);
 	return {
 		sessionId: session.sessionId,
 		promptStart,
@@ -914,11 +944,13 @@ async function rebuildFromNativePrefix(prefix: NativePrefix, c: ForkRebuildConte
 	stepEnd("rebuildWrite", writeStarted);
 	// Before the old session can go: deleting it deletes the images Claude
 	// Code saved, which the next rebuild checks the copied notes against.
-	carrySavedImages(forked.entries, getSessionPath(prefix.oldSessionId, c.cwd, c.claudeDir), session.jsonlPath);
+	carrySavedImages(forked.entries, prefix.transcriptPath, session.jsonlPath);
 	// The old file goes only now that its replacement is written and verified.
-	// After an abort it stays until the killed child has exited.
+	// After an abort it stays until the killed child has exited. An inherited
+	// one stays: it is the session's it came from.
+	const inherited = c.sharedSession.inherited === true;
 	if (c.preserveId) deleteSession(prefix.oldSessionId, c.cwd, c.claudeDir);
-	else retireSession(prefix.oldSessionId, c.cwd, c.claudeDir);
+	else if (!inherited) retireSession(prefix.oldSessionId, c.cwd, c.claudeDir);
 	const accountProfileId = c.account?.accountProfileId;
 	const scopeConfigDir = c.account?.claudeConfigDir;
 	setSharedSession({
@@ -938,11 +970,13 @@ async function rebuildFromNativePrefix(prefix: NativePrefix, c: ForkRebuildConte
 	const records = `${forked.entries.length} forked + ${tailRecords.length} imported records`;
 	if (c.preserveId) {
 		debug(`Case 4: ${missed} missed messages, ${forkedLine} → new session ${newId} (deleted ${oldId}), ${records}`);
+	} else if (inherited) {
+		debug(`Case 4 inherited: ${forkedLine} → new session ${newId} (left ${oldId} to the session it came from), ${records}`);
 	} else {
 		debug(`Case 4 post-abort: ${forkedLine} → new session ${newId} (old file left to its orphan writer, deleted once it exits), ${records}`);
 	}
 	debugSessionPaths(newId, c.cwd, session.jsonlPath, c.claudeDir);
-	debug(`syncResult: path=rebuild sessionId=${forked.sessionId} priors=${priorMessages.length} ${c.preserveId ? "preserved" : "rotated-post-abort"} cause=${c.cause}${c.mark ? ` mark=${c.mark}` : ""} missed=${missed} forked=${prefix.piCount} from=${oldId} forkedRecords=${forked.entries.length} appended=${appended}`);
+	debug(`syncResult: path=rebuild sessionId=${forked.sessionId} priors=${priorMessages.length} ${c.preserveId ? "preserved" : inherited ? "inherited" : "rotated-post-abort"} cause=${c.cause}${c.mark ? ` mark=${c.mark}` : ""} missed=${missed} forked=${prefix.piCount} from=${oldId} forkedRecords=${forked.entries.length} appended=${appended}`);
 	return {
 		sessionId: forked.sessionId,
 		promptStart: c.promptStart,

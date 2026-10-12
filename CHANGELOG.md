@@ -4,6 +4,12 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ## 2026-10-12
 
+### Added
+
+- **A forked session copies its parent's Claude Code transcript instead of re-sending the whole history.**
+  - **Before:** a forked subagent, or a Pi `/fork`, started with its parent's history but never with its parent's Claude Code session, so its first request re-sent that history uncached. In the last week that was 105 forks and about 20M tokens.
+  - **Now:** the fork's first turn copies the part of the parent's transcript that matches its history into a session of its own, as the Esc rebuild does, also when the fork runs in another directory such as a worktree. The parent's transcript is only read: the parent may still be writing it. The fork reads the parent's prompt cache only when it sends the same tools, because tools come first in what Claude caches.
+
 ### Fixed
 
 - **The first turn after Esc reads the prompt cache again in sessions with screenshots or a mistyped tool name.**

@@ -7,7 +7,7 @@
  * already holds. Also: what happens while a request waits for that fork.
  */
 import assert from "node:assert/strict";
-import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs, { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -16,12 +16,12 @@ import { forkSession, getSessionMessages } from "@anthropic-ai/claude-agent-sdk"
 import { getProjectDir, getSessionPath, parseJsonlFile } from "cc-session-io";
 
 import { __testGetBridgeIntegrityState, __testSetBridgeIntegrityState, __testSetSdkQueryFactory, streamClaudeAgentSdk } from "../src/index.ts";
-import { deleteSharedSessionLane, getSharedSession, setSharedSession } from "../src/bridge-state.ts";
+import { deleteSharedSessionLane, getSharedSession, setExtensionApi, setSharedSession } from "../src/bridge-state.ts";
 import { historyDigest } from "../src/history-digest.ts";
 import { __testSetForkSession } from "../src/native-fork.ts";
 import { __testForkLaneCount, deleteQueryLane, laneInUse, resetStack } from "../src/query-state.ts";
 import { runInRequestLane } from "../src/request-lane.ts";
-import { syncSharedSession } from "../src/session-persistence.ts";
+import { restoreSharedSessionFromPi, schedulePersistSharedSession, syncSharedSession } from "../src/session-persistence.ts";
 import { __testRetirementsSettled, __testSetChildExitMs, noteQueryRunning } from "../src/session-retirement.ts";
 import { BASH_TOOL, PI_TOOL_NAMES, READ_TOOL, TOOL_NAMES, mainChain, nativeTranscript, piPriors, rendered, shape, user } from "./fixtures/native-transcript.mjs";
 
@@ -651,6 +651,78 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 	});
 });
 
+// A fork's Pi session starts with its parent's history and markers, and the
+// parent's Claude Code may still write the transcript they name.
+describe("a forked Pi session", () => {
+	/** The parent's marker, as the bridge saves it after a reply. */
+	async function parentMarkers(messages) {
+		const entries = [];
+		setExtensionApi({ appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }) });
+		setSharedSession({ sessionId: OLD, cursor: messages.length, cwd });
+		schedulePersistSharedSession({ sessionManager: { buildSessionContext: () => ({ messages }), getSessionId: () => "pi-parent" } });
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		setExtensionApi(undefined);
+		setSharedSession(null);
+		return entries;
+	}
+	const startChild = (entries, messages, childCwd) => restoreSharedSessionFromPi({
+		cwd: childCwd,
+		sessionManager: { getEntries: () => entries, getSessionId: () => "pi-child", getCwd: () => childCwd, buildSessionContext: () => ({ messages }) },
+	});
+
+	it("copies its parent's transcript from the parent's cwd into a session of its own", async () => {
+		const old = writeOldTranscript();
+		const childCwd = join(root, "worktree");
+		mkdirSync(childCwd);
+		startChild(await parentMarkers(piPriors()), piPriors(), childCwd);
+
+		const result = await syncSharedSession([...piPriors(), user("child task")], childCwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		await __testRetirementsSettled();
+		assert.equal(result.sync.forked, 7);
+		assert.notEqual(result.sessionId, OLD);
+		assert.ok(existsSync(getSessionPath(result.sessionId, childCwd, claudeDir)), "the child's session is under its own cwd");
+		assert.equal(readFileSync(old.path, "utf8"), old.text, "the parent's transcript is untouched");
+	});
+
+	it("never removes its parent's transcript, whether it copies from it or imports Pi's history", async () => {
+		const old = writeOldTranscript();
+		startChild(await parentMarkers(piPriors()), piPriors(), cwd);
+		const copied = await syncSharedSession([...piPriors(), user("child task")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		await __testRetirementsSettled();
+		assert.equal(copied.sync.forked, 7);
+		assert.equal(readFileSync(old.path, "utf8"), old.text);
+
+		const other = piPriors({ prompt1: "Run echo two." });
+		startChild(await parentMarkers(other), other, cwd);
+		const imported = await syncSharedSession([...other, user("child task")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		await __testRetirementsSettled();
+		assert.equal(imported.sync.forked, undefined, "nothing to copy: the history differs");
+		assert.equal(readFileSync(old.path, "utf8"), old.text);
+	});
+
+	// Saved as the child's own, a restart would resume the parent's transcript.
+	it("saves no marker for its parent's record before a rebuild replaces it", async () => {
+		writeOldTranscript();
+		startChild(await parentMarkers(piPriors()), piPriors(), cwd);
+		const saved = [];
+		setExtensionApi({ appendEntry: (customType, data) => saved.push(data) });
+		schedulePersistSharedSession({ sessionManager: { buildSessionContext: () => ({ messages: piPriors() }), getSessionId: () => "pi-child" } });
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		setExtensionApi(undefined);
+		assert.equal(getSharedSession().sessionId, OLD);
+		assert.deepEqual(saved, []);
+	});
+
+	it("copies past the parent's record that its Claude Code is still writing", async () => {
+		const old = writeOldTranscript();
+		appendFileSync(old.path, '{"parentUuid":null,"type":"assist');
+		startChild(await parentMarkers(piPriors()), piPriors(), cwd);
+
+		const result = await syncSharedSession([...piPriors(), user("child task")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		assert.equal(result.sync.forked, 7);
+	});
+});
+
 describe("the transcript a rotated rebuild replaced", () => {
 	for (const [path, fork] of [["forked", true], ["fully imported", false]]) {
 		it(`is deleted once its writer had time to exit (${path} rebuild)`, async () => {
@@ -720,6 +792,23 @@ describe("a request waiting for its forked rebuild", () => {
 		const forkedId = calls[0].options.resume;
 		assert.notEqual(forkedId, OLD);
 		assert.ok(sessionRecords(forkedId).some((record) => record.type === "attachment"), "it resumes the forked transcript");
+	});
+
+	// A fork that compacted before its first turn starts clean, and a query
+	// that fails before Claude Code names a session falls back to the record's id.
+	it("keeps a record of the session a fork came from when its first query fails unnamed", async () => {
+		const inherited = { sessionId: OLD, cursor: 9, cwd, needsRebuild: true, rebuildReason: "inherited", inherited: true };
+		__testSetBridgeIntegrityState({ sharedSession: inherited, ui: { notify() {} } });
+		__testSetSdkQueryFactory(() => ({
+			async *[Symbol.asyncIterator]() { yield { type: "result", subtype: "error_during_execution", errors: ["API Error: 500 internal server error"] }; },
+			close() {},
+			async interrupt() {},
+		}));
+
+		const events = await collect(streamClaudeAgentSdk(MODEL, { messages: [system, user("child task")] }, { cwd }));
+
+		assert.equal(events.at(-1).type, "error");
+		assert.deepEqual(__testGetBridgeIntegrityState().sharedSession, inherited);
 	});
 
 	it("cancelled meanwhile, starts no query, writes nothing, and marks the record as an abort does", async () => {

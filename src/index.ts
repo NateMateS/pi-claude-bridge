@@ -1498,6 +1498,12 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 	};
 	const persistSession = (next: SessionState | null): void => {
 		if (foreignContext || abortCtx.detachedFromSharedSession) return;
+		// A query Claude Code never named a session for falls back to the
+		// record's id, which an inherited record has from the session it came
+		// from: as this session's own record, a rebuild would rewrite that
+		// transcript in place. The inherited record stays as it was.
+		const live = getSharedSession();
+		if (next && live?.inherited && next.sessionId === live.sessionId) return;
 		if (next && noted) next = { ...next, systemNotes: true };
 		const restartPending = Boolean(abortCtx.restartRequest);
 		let replaced = next;
@@ -2045,15 +2051,14 @@ export default function (pi: ExtensionAPI) {
 		if (event.reason === "new" || event.reason === "resume" || event.reason === "fork") {
 			clearSession(`session_start:${event.reason}`);
 		}
-		// Note: "fork" intentionally omitted from restoration. createBranchedSession
-		// copies the parent's persisted bridge entries into the fork; restoring from
-		// them would --resume the parent's Claude jsonl and leak conversation past the
-		// fork point. Letting the first fork turn rebuild is the correct path.
+		// A fork restores too: createBranchedSession copies the parent's markers,
+		// and the newest restores as an inherited record, which the first turn's
+		// rebuild only copies from and never resumes (SessionState.inherited).
 		// "reload" restores like "startup": its shutdown dropped the record, and
 		// without it the next prompt rebuilds Claude's session with a cold cache.
 		if (event.reason === "reload" && takeReloadWithLiveWriter(ctx.sessionManager)) {
 			debug("restoreSharedSession: a Claude Code child may still write the session at the reload — forcing rebuild");
-		} else if (event.reason === "startup" || event.reason === "resume" || event.reason === "reload") {
+		} else if (event.reason === "startup" || event.reason === "resume" || event.reason === "reload" || event.reason === "fork") {
 			restoreSharedSessionFromPi(ctx);
 		}
 		// Live availability flip: re-evaluate credential presence every
