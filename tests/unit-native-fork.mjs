@@ -34,6 +34,13 @@ const MODEL = { id: MODEL_ID, api: "claude-bridge", provider: "pi-claude", cost:
 // The record that ends a transcript left on a tool result: Claude Code leaves
 // it out of the request instead of answering with "No response requested.".
 const VIRTUAL = ["assistant", ["text"]];
+// Where the fixtures' Claude Code saved the images it received.
+const SAVED_DIR = mkdtempSync(join(tmpdir(), "bridge-saved-images-"));
+const savedImage = (base64) => {
+	const path = join(SAVED_DIR, `blob-${base64.length}-${Math.random().toString(36).slice(2)}.png`);
+	writeFileSync(path, Buffer.from(base64, "base64"));
+	return path;
+};
 
 let root;
 let cwd;
@@ -222,10 +229,61 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		assert.equal(result.sync.forked, 1, "only the first prompt is Claude Code's own");
 	});
 
+	// Older Pi history recorded a connector call as a Pi tool call; an import
+	// writes it, so in the import form it is Pi's call, not Claude Code's own.
+	it("forks past an imported turn whose call Pi holds under a name the stream does not forward", async () => {
+		const call = { type: "toolCall", id: "toolu_connector_1", name: "mcp__claude_ai_Gmail__search_threads", arguments: { q: "invoice" } };
+		const history = [
+			user("Find the invoice."),
+			{ role: "assistant", provider: "pi-claude", api: "anthropic", model: MODEL_ID, stopReason: "toolUse", content: [call], timestamp: 0 },
+			{ role: "toolResult", toolCallId: call.id, toolName: call.name, content: [{ type: "text", text: "no threads" }], isError: false, timestamp: 0 },
+			{ role: "assistant", provider: "pi-claude", api: "anthropic", model: MODEL_ID, stopReason: "stop", content: [{ type: "text", text: "None found." }], timestamp: 0 },
+		];
+		await syncSharedSession([...history, user("next")], cwd, TOOL_NAMES, MODEL_ID);
+		setSharedSession({ ...getSharedSession(), needsRebuild: true, rebuildReason: "history-rewritten" });
+
+		const result = await syncSharedSession([...history, user("next"), { role: "assistant", provider: "pi-claude", api: "anthropic", model: MODEL_ID, stopReason: "stop", content: [{ type: "text", text: "ok" }], timestamp: 0 }, user("again")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+
+		assert.ok(result.sync.forked >= 4, `the imported turn and its result are copied (forked ${result.sync.forked})`);
+	});
+
+	// Deleting a session deletes the images Claude Code saved for it, so a
+	// rebuild carries them into the new session for the next rebuild to check.
+	it("still checks a re-encoded image after the session that saved it is deleted", async () => {
+		const saved = join(getSessionPath(OLD, cwd, claudeDir).replace(/\.jsonl$/, ""), "tool-results", "mcp-custom-tools-blob-1.png");
+		mkdirSync(dirname(saved), { recursive: true });
+		writeFileSync(saved, Buffer.from("aW1hZ2UgYXMgUGkgc2VudCBpdA==", "base64"));
+		writeOldTranscript(claudeDir, { imageResult1: "aW1hZ2UgYXMgQ2xhdWRlIENvZGUgc3RvcmVkIGl0", imageType1: "image/jpeg", imageFile1: saved });
+		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "history-rewritten" });
+
+		const first = await syncSharedSession([...piPriors({ image1: "aW1hZ2UgYXMgUGkgc2VudCBpdA==" }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		assert.equal(first.sync.forked, 7);
+		assert.ok(!existsSync(saved), "the rebuild deleted the session that saved the image");
+		setSharedSession({ ...getSharedSession(), needsRebuild: true, rebuildReason: "history-rewritten" });
+
+		const second = await syncSharedSession([...piPriors({ image1: "aW1hZ2UtQg==" }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		assert.equal(second.sync.forked, 1, "Pi replaced the image Claude saw");
+	});
+
+	it("ends the prefix before an image whose saved file is not the one Pi now holds", async () => {
+		writeOldTranscript(claudeDir, { imageResult1: "aW1hZ2UtQQ==", imageType1: "image/jpeg", imageFile1: savedImage("aW1hZ2UtQQ==") });
+		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
+
+		const result = await syncSharedSession([...piPriors({ image1: "aW1hZ2UtQg==" }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+
+		assert.equal(result.sync.forked, 1, "Pi replaced the image Claude saw");
+	});
+
 	for (const [what, native, pi] of [
 		["a failed result Claude Code stored trimmed", {}, { failure2: "  File not found: notes.md\n" }],
 		["an unchanged image with Claude Code's source note", { imageResult1: "aW1hZ2UtQQ==" }, { image1: "aW1hZ2UtQQ==" }],
-		["an image Claude Code scaled, with its note", { imageResult1: "aW1hZ2UgYXMgQ2xhdWRlIENvZGUgc3RvcmVkIGl0", scaledImage1: true }, { image1: "aW1hZ2UgYXMgUGkgc2VudCBpdA==" }],
+		// Claude Code stored a large PNG as JPEG; the file its note names holds the bytes Pi sent.
+		["an image Claude Code re-encoded, whose saved file is Pi's", { imageResult1: "aW1hZ2UgYXMgQ2xhdWRlIENvZGUgc3RvcmVkIGl0", imageType1: "image/jpeg", imageFile1: savedImage("aW1hZ2UgYXMgUGkgc2VudCBpdA==") }, { image1: "aW1hZ2UgYXMgUGkgc2VudCBpdA==" }],
+		// A scaled image's note adds the sizes after the saved file's path.
+		["an image Claude Code scaled, whose saved file is Pi's", { imageResult1: "aW1hZ2UgYXMgQ2xhdWRlIENvZGUgc3RvcmVkIGl0", imageFile1: `${savedImage("aW1hZ2UgYXMgUGkgc2VudCBpdA==")}, original 3000x2000, displayed at 1500x1000. Multiply coordinates by 2.00 to map to original image.` }, { image1: "aW1hZ2UgYXMgUGkgc2VudCBpdA==" }],
+		// A deleted session takes its saved files along; the call id still ties the result to Pi's.
+		["an image Claude Code re-encoded, whose saved file is gone", { imageResult1: "aW1hZ2UgYXMgQ2xhdWRlIENvZGUgc3RvcmVkIGl0", imageType1: "image/jpeg", imageFile1: join(SAVED_DIR, "deleted.png") }, { image1: "aW1hZ2UgYXMgUGkgc2VudCBpdA==" }],
+		["a call Claude Code answered itself because no tool has its name", { wrongToolCall1: true }, {}],
 	]) {
 		it(`forks past ${what}`, async () => {
 			const old = writeOldTranscript(claudeDir, native);

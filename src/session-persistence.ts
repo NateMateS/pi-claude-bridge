@@ -1,5 +1,5 @@
 import { type AssistantMessage, type Context } from "@earendil-works/pi-ai";
-import { createSession, deleteSession, openSession, repairToolPairing, serializeRecord, type JsonlRecord } from "cc-session-io";
+import { createSession, deleteSession, getSessionPath, openSession, repairToolPairing, serializeRecord, type JsonlRecord } from "cc-session-io";
 import { createHash } from "crypto";
 import { closeSync, mkdirSync, openSync, realpathSync, rmSync, statSync, writeFileSync } from "fs";
 import { dirname, resolve as pathResolve } from "path";
@@ -9,7 +9,7 @@ import { convertPiMessages, lastConversationIndex } from "./convert.ts";
 import { debug, diagDump, diagGuidance, parseErrorShape } from "./debug.ts";
 import { noteAnomaly } from "./agent-notice.ts";
 import { UNVERIFIED_HISTORY_DIGEST, historyDigest, sharedHistoryMatches } from "./history-digest.ts";
-import { forkNativePrefix, planNativePrefix, type ForkedPrefix, type NativePrefix } from "./native-fork.ts";
+import { carrySavedImages, forkNativePrefix, planNativePrefix, type ForkedPrefix, type NativePrefix } from "./native-fork.ts";
 import { retireSession } from "./session-retirement.ts";
 import { stepEnd, stepStart, type SyncTiming } from "./request-timing.ts";
 import { verifyWrittenSession as _verifyWrittenSession } from "./session-verify.ts";
@@ -912,6 +912,9 @@ async function rebuildFromNativePrefix(prefix: NativePrefix, c: ForkRebuildConte
 		return replan(`the forked session ${forked.sessionId.slice(0, 8)} failed verification (${warnings.length} warning(s))`);
 	}
 	stepEnd("rebuildWrite", writeStarted);
+	// Before the old session can go: deleting it deletes the images Claude
+	// Code saved, which the next rebuild checks the copied notes against.
+	carrySavedImages(forked.entries, getSessionPath(prefix.oldSessionId, c.cwd, c.claudeDir), session.jsonlPath);
 	// The old file goes only now that its replacement is written and verified.
 	// After an abort it stays until the killed child has exited.
 	if (c.preserveId) deleteSession(prefix.oldSessionId, c.cwd, c.claudeDir);

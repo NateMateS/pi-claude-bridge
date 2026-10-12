@@ -2,6 +2,14 @@
 
 Notable changes to this fork, newest first. The fork has no version numbers yet, so changes are grouped by the date they landed on main (Pacific time). A change that took several days to finish sits under the day it was finished. Each entry says what was wrong or missing, and what the bridge does now. Most entries list the commits behind them.
 
+## 2026-10-12
+
+### Fixed
+
+- **The first turn after Esc reads the prompt cache again in sessions with screenshots or a mistyped tool name.**
+  - **Before:** after Esc the bridge copies Claude Code's own transcript into a new session, but it stopped copying at two kinds of records. One was a large image Claude Code had stored re-encoded, such as a PNG screenshot kept as JPEG at the same size: since yesterday's change, only images Claude Code said it had scaled were let through. The other was a call to a tool name that doesn't exist, which Claude Code answers itself and Pi never sees. Everything after that point was re-sent uncached.
+  - **Now:** an image matches when the file Claude Code saved it to holds exactly Pi's image, so a re-encoded or scaled screenshot is copied and an image Pi really replaced is still imported. Each rebuild carries those saved files into the new session, because deleting the old session deletes them, so the check still holds after the next Esc. Calls Claude Code answered itself, and their results, are copied with the rest of its reply.
+
 ## 2026-10-11
 
 ### Added

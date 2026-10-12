@@ -20,7 +20,8 @@
 import { forkSession, type SessionStore, type SessionStoreEntry } from "@anthropic-ai/claude-agent-sdk";
 import type { Context } from "@earendil-works/pi-ai";
 import { getSessionPath } from "cc-session-io";
-import { readFileSync } from "fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from "fs";
+import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isChildExecutedTool } from "./connectors.ts";
 import { PROVIDER_ID, convertPiMessages, isSkippedAssistant, sanitizeToolId, toolResultContentToAnthropic, unreplayableTrailingTurns, userMessageToAnthropic } from "./convert.ts";
@@ -160,19 +161,70 @@ function deliveredResultForm(message: PiMessage, toolName: string | undefined): 
 			: { type: "image", source: { type: "base64", media_type: block.mimeType, data: block.data } });
 }
 
-/** A stored tool result without the note Claude Code adds after each MCP
- *  image it receives: "[Image: source: <file>]". An image it scaled carries
- *  bytes Pi never sent, and its note adds "original WxH, displayed at wxh"
- *  (claude 2.1.296), so that image is reduced to its place. Every other image
- *  keeps its bytes and media type: one Pi has since replaced does not match. */
+/** The file a note Claude Code writes after each MCP image it receives names,
+ *  "[Image: source: <file>]" plus the original and shown size when it scaled
+ *  the image (claude 2.1.296): where it saved the bytes it received. */
+function imageNoteFile(block: unknown): string | undefined {
+	if (!isObject(block) || block.type !== "text" || typeof block.text !== "string") return undefined;
+	if (!block.text.startsWith("[Image: source: ") || !block.text.endsWith("]")) return undefined;
+	return block.text.slice("[Image: source: ".length, -1).split(", original ")[0];
+}
+
+/** Where Claude Code saves what a session's tools return. */
+function savedFilesDir(transcriptPath: string): string {
+	return join(transcriptPath.replace(/\.jsonl$/, ""), "tool-results");
+}
+
+/** Where a saved image a note names is now: its own path, or the copy a
+ *  rebuild carried into the session folder of the transcript holding the
+ *  note (`carrySavedImages`), since deleting the session that received it
+ *  deletes the file. */
+function savedImagePath(file: string, transcriptPath: string): string | undefined {
+	if (existsSync(file)) return file;
+	const carried = join(savedFilesDir(transcriptPath), basename(file));
+	return existsSync(carried) ? carried : undefined;
+}
+
+/** Copies the saved images the notes in `records` name, from where the
+ *  transcript `from` finds them into the session folder of `to`, so a later
+ *  rebuild of `to` can still check them after `from`'s session is deleted. */
+export function carrySavedImages(records: unknown[], from: string, to: string): void {
+	const files = new Set<string>();
+	for (const record of records) {
+		const content = isObject(record) && isObject(record.message) ? record.message.content : undefined;
+		if (!Array.isArray(content)) continue;
+		for (const block of content) {
+			if (!isObject(block) || block.type !== "tool_result" || !Array.isArray(block.content)) continue;
+			block.content.forEach((part, n) => {
+				const file = n > 0 && isObject(block.content[n - 1]) && (block.content[n - 1] as Record<string, unknown>).type === "image" ? imageNoteFile(part) : undefined;
+				if (file) files.add(file);
+			});
+		}
+	}
+	for (const file of files) {
+		const source = savedImagePath(file, from);
+		if (!source) continue;
+		const target = join(savedFilesDir(to), basename(file));
+		try {
+			mkdirSync(dirname(target), { recursive: true });
+			copyFileSync(source, target);
+		} catch (error) {
+			debug(`native fork: could not carry saved image ${basename(file)}: ${error instanceof Error ? error.message : String(error)}`);
+		}
+	}
+}
+
+/** A stored tool result without the image notes; each image keeps the file
+ *  its note names as `savedFile`, which `placedLike` reads. */
 function storedResultForm(content: unknown): unknown {
 	if (!Array.isArray(content)) return content;
 	const placed: unknown[] = [];
 	for (const block of content) {
 		if (!isObject(block)) return content;
 		const previous = placed.at(-1);
-		if (isObject(previous) && previous.type === "image" && block.type === "text" && typeof block.text === "string" && block.text.startsWith("[Image: source: ") && block.text.endsWith("]")) {
-			if (block.text.includes(", displayed at ")) placed[placed.length - 1] = { type: "image" };
+		const file = isObject(previous) && previous.type === "image" ? imageNoteFile(block) : undefined;
+		if (file) {
+			placed[placed.length - 1] = { ...(previous as Record<string, unknown>), savedFile: file };
 			continue;
 		}
 		placed.push(block);
@@ -180,13 +232,31 @@ function storedResultForm(content: unknown): unknown {
 	return placed;
 }
 
-/** `form` with each image reduced to its place where `stored` holds a scaled one. */
-function placedLike(stored: unknown, form: unknown): unknown {
-	if (!Array.isArray(stored) || !Array.isArray(form)) return form;
-	return form.map((block, index) => {
+/** `stored` and `form` with each image pair reduced to its place where Claude
+ *  Code's stored image is what it made of Pi's. Claude Code re-encodes a large
+ *  image it receives (a PNG stored as JPEG at the same size) and may scale it,
+ *  so the bytes differ; the file it saved holds what it received, and equal to
+ *  Pi's image it proves the image is Pi's. A saved file that differs means Pi
+ *  replaced the image, and the pair keeps its bytes. With no file to be found
+ *  (a session from before files were carried) the call id is the tie. */
+function placedLike(stored: unknown, form: unknown, transcriptPath: string): [unknown, unknown] {
+	if (!Array.isArray(stored) || !Array.isArray(form)) return [stored, form];
+	const pairs = form.map((block, index): [unknown, unknown] => {
 		const at = stored[index];
-		return isObject(block) && block.type === "image" && isObject(at) && at.type === "image" && at.source === undefined ? { type: "image" } : block;
+		if (!isObject(block) || block.type !== "image" || !isObject(at) || at.type !== "image" || typeof at.savedFile !== "string") return [at, block];
+		const data = isObject(block.source) ? block.source.data : undefined;
+		if (isObject(at.source) && at.source.data === data) return [at, block];
+		const file = savedImagePath(at.savedFile, transcriptPath);
+		if (!file) return [{ type: "image" }, { type: "image" }];
+		let saved: string;
+		try {
+			saved = readFileSync(file).toString("base64");
+		} catch {
+			return [at, block];
+		}
+		return saved === data ? [{ type: "image" }, { type: "image" }] : [at, block];
 	});
+	return [[...pairs.map(([at]) => at), ...stored.slice(form.length)], pairs.map(([, block]) => block)];
 }
 
 // A prompt either came from Claude Code's query (the prompt form) or from an
@@ -202,7 +272,7 @@ function promptMatches(record: TranscriptRecord, message: PiMessage): boolean {
 // `notes`, it matches only Pi's content followed by those notes: a running
 // query sends the notes for system messages after a turn's results with one
 // of them.
-function toolResultMatches(block: Record<string, unknown>, message: PiMessage, toolName: string | undefined, notes: string[] = []): boolean {
+function toolResultMatches(block: Record<string, unknown>, message: PiMessage, toolName: string | undefined, transcriptPath: string, notes: string[] = []): boolean {
 	if ((block.is_error === true) !== ((message as { isError?: boolean }).isError === true)) return false;
 	const content = message.content as Parameters<typeof toolResultContentToAnthropic>[0];
 	const stored = storedResultForm(block.content);
@@ -210,7 +280,10 @@ function toolResultMatches(block: Record<string, unknown>, message: PiMessage, t
 	const expected = notes.length > 0
 		? [deliveredResultForm({ ...message, content: [...own, ...notes.map((text) => ({ type: "text", text }))] } as PiMessage, toolName)]
 		: [deliveredResultForm(message, toolName), toolResultContentToAnthropic(content) || ""];
-	return sameContent(stored, expected.map((form) => placedLike(stored, form)));
+	return expected.some((form) => {
+		const [native, own] = placedLike(stored, form, transcriptPath);
+		return sameContent(native, [own]);
+	});
 }
 
 /** The block the bridge's stream records in Pi for a block of Claude Code's
@@ -259,16 +332,18 @@ function sameSignedThinking(native: unknown, stored: unknown): boolean {
 }
 
 /** Whether Pi's assistant message is what the bridge's stream recorded for
- *  Claude Code's message made of `blocks`. */
+ *  Claude Code's message made of `blocks`: the blocks the stream mirrors, in
+ *  order. Pi lacks the others, such as a call Claude Code answered itself. */
 function streamedMatches(blocks: unknown[], message: PiMessage, customToolNameToPi: Map<string, string> | undefined): boolean {
 	const assistant = message as { provider?: unknown; api?: unknown; content?: unknown };
 	if (assistant.provider !== PROVIDER_ID && assistant.api !== "anthropic") return false;
 	const content = assistant.content;
-	if (!Array.isArray(content) || content.length !== blocks.length) return false;
-	return blocks.every((block, n) => {
+	const mirrored = blocks.flatMap((block) => {
 		const streamed = streamedPiBlock(block, customToolNameToPi);
-		return streamed !== undefined && (isDeepStrictEqual(streamed, storedPiBlock(content[n])) || sameSignedThinking(block, content[n]));
+		return streamed === undefined ? [] : [{ block, streamed }];
 	});
+	if (!Array.isArray(content) || content.length !== mirrored.length) return false;
+	return mirrored.every(({ block, streamed }, n) => isDeepStrictEqual(streamed, storedPiBlock(content[n])) || sameSignedThinking(block, content[n]));
 }
 
 /** Whether Claude Code's message made of `blocks` is what a rebuild imports
@@ -380,7 +455,8 @@ export function planNativePrefix(
 	customToolNameToPi?: Map<string, string>,
 	notes?: SystemNotes,
 ): NativePrefixPlan {
-	const read = readTranscript(getSessionPath(oldSessionId, cwd, claudeDir));
+	const transcriptPath = getSessionPath(oldSessionId, cwd, claudeDir);
+	const read = readTranscript(transcriptPath);
 	if ("reason" in read) return { reason: read.reason };
 	const walked = mainChain(read.records);
 	if ("reason" in walked) return { reason: walked.reason };
@@ -469,7 +545,11 @@ export function planNativePrefix(
 	};
 
 	// An assistant message: its records sharing one message id, then every
-	// tool result it is owed, in one or more user records.
+	// tool result it is owed, in one or more user records. Claude Code answers
+	// some calls itself, such as one to a tool it doesn't have (a wrong name),
+	// and may write that answer between the message's records. The stream
+	// never forwards those calls to Pi, so Pi holds neither them nor their
+	// results; the fork carries Claude Code's, which Claude saw.
 	const matchTurn = (at: number, index: number): GroupMatch | undefined => {
 		const first = chain[at];
 		if (!first || first.type !== "assistant" || isSyntheticAssistant(first)) return undefined;
@@ -477,19 +557,46 @@ export function planNativePrefix(
 		if (typeof messageId !== "string") return undefined;
 		let position = at;
 		const blocks: unknown[] = [];
-		while (position < chain.length && chain[position].type === "assistant" && recordMessage(chain[position]).id === messageId) {
-			const content = recordMessage(chain[position]).content;
-			if (!Array.isArray(content)) return undefined;
-			blocks.push(...content);
+		const own = new Set<string>();
+		const answeredOwn = new Set<string>();
+		const ownResults = (record: TranscriptRecord | undefined): string[] | undefined => {
+			const content = record?.type === "user" ? recordMessage(record).content : undefined;
+			if (!Array.isArray(content) || content.length === 0) return undefined;
+			const ids = content.map((block) => isObject(block) && block.type === "tool_result" ? block.tool_use_id : undefined);
+			return ids.every((id) => typeof id === "string" && own.has(id) && !answeredOwn.has(id)) ? ids as string[] : undefined;
+		};
+		const sameMessage = (record: TranscriptRecord | undefined): boolean => record?.type === "assistant" && recordMessage(record).id === messageId;
+		while (position < chain.length) {
+			if (sameMessage(chain[position])) {
+				const content = recordMessage(chain[position]).content;
+				if (!Array.isArray(content)) return undefined;
+				blocks.push(...content);
+				for (const block of content) {
+					if (isObject(block) && block.type === "tool_use" && typeof block.id === "string" && streamedPiBlock(block, customToolNameToPi) === undefined) own.add(block.id);
+				}
+				position++;
+				continue;
+			}
+			const answered = sameMessage(chain[position + 1]) ? ownResults(chain[position]) : undefined;
+			if (!answered) break;
+			for (const id of answered) answeredOwn.add(id);
 			position++;
 		}
-		if (!streamedMatches(blocks, priors[index], customToolNameToPi) && !importedMatches(blocks, priors[index], customToolNameToSdk)) return undefined;
+		if (!streamedMatches(blocks, priors[index], customToolNameToPi)) {
+			if (!importedMatches(blocks, priors[index], customToolNameToSdk)) return undefined;
+			// An earlier import wrote only what Pi holds, so none of its calls
+			// are Claude Code's own.
+			if (answeredOwn.size > 0) return undefined;
+			own.clear();
+		}
 		let last = position - 1;
 		let next = index + 1;
 		const verified: string[] = [];
-		const calls = blocks.filter((block) => isObject(block) && block.type === "tool_use") as Array<{ id: string; name: string }>;
+		const calls = blocks.filter((block) => isObject(block) && block.type === "tool_use" && !own.has(block.id as string)) as Array<{ id: string; name: string }>;
 		const callIds = calls.map((call) => call.id);
 		const callNames = new Map(calls.map((call) => [call.id, call.name]));
+		// Pi's results answer the calls Pi holds; with none, no result may follow.
+		if (callIds.length === 0 && priors[index + 1]?.role === "toolResult") return undefined;
 		if (callIds.length > 0) {
 			// Pi's results follow the assistant directly and answer exactly its
 			// calls; anything else (a steer between them, a split batch) ends
@@ -524,10 +631,15 @@ export function planNativePrefix(
 				if (!Array.isArray(content) || content.length === 0 || !content.every((block) => isObject(block) && block.type === "tool_result")) return false;
 				for (const block of content as Array<Record<string, unknown>>) {
 					const id = block.tool_use_id;
+					if (typeof id === "string" && own.has(id)) {
+						if (answeredOwn.has(id)) return false;
+						answeredOwn.add(id);
+						continue;
+					}
 					const result = typeof id === "string" ? results.get(id) : undefined;
 					if (!result || answered.has(id as string)) return false;
-					if (!toolResultMatches(block, result, callNames.get(id as string))) {
-						if (notesCarried || resultNotes.length === 0 || !toolResultMatches(block, result, callNames.get(id as string), resultNotes)) return false;
+					if (!toolResultMatches(block, result, callNames.get(id as string), transcriptPath)) {
+						if (notesCarried || resultNotes.length === 0 || !toolResultMatches(block, result, callNames.get(id as string), transcriptPath, resultNotes)) return false;
 						notesCarried = true;
 					}
 					answered.add(id as string);
@@ -558,6 +670,20 @@ export function planNativePrefix(
 				position++;
 			}
 			if (notesCarried) next = afterNotes;
+		}
+		// Claude Code's answers to its own calls that follow the message.
+		while (answeredOwn.size < own.size) {
+			const record = chain[position];
+			if (!record) return undefined;
+			if (isTrailingCarry(record)) {
+				position++;
+				continue;
+			}
+			const ids = ownResults(record);
+			if (!ids) return undefined;
+			for (const id of ids) answeredOwn.add(id);
+			last = position;
+			position++;
 		}
 		return trailing(position, last, next, verified);
 	};

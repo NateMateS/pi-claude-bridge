@@ -80,13 +80,15 @@ export function piPriors({ prompt1 = PROMPT_1, result1 = "one\n", signature1 = "
  *  with "\n\n" that Pi's copy can lack; `signature1` replaces the first
  *  thinking block's signature. `emptyResult1` makes the first tool's output
  *  that text of only whitespace, which Claude Code stores as its note that
- *  the call had no output; `imageResult1` adds that base64 PNG to its output
- *  with the note Claude Code writes after an image it received, which says
- *  it scaled the image when `scaledImage1` is set. `noteResult1` adds that
+ *  the call had no output; `imageResult1` adds that base64 image, of type
+ *  `imageType1`, to its output with the note Claude Code writes after an
+ *  image it received, naming `imageFile1` as where it saved what it got.
+ *  `wrongToolCall1` puts a call to a tool Claude Code doesn't have, and the
+ *  error it answers that call with, inside the first reply. `noteResult1` adds that
  *  text after the first tool's output, as a note the bridge sent with it. `prompt2`
  *  replaces the second prompt's text, as when the bridge joined several of
  *  Pi's user messages into it. */
-export function nativeTranscript(sessionId, cwd, { offChainText, parallel = false, steer, tiedResult = false, thinkingTail = "", signature1 = "sig-a1", emptyResult1, imageResult1, scaledImage1 = false, noteResult1, prompt2 = PROMPT_2 } = {}) {
+export function nativeTranscript(sessionId, cwd, { offChainText, parallel = false, steer, tiedResult = false, thinkingTail = "", signature1 = "sig-a1", emptyResult1, imageResult1, imageType1 = "image/png", imageFile1 = "/fixture/tool-results/mcp-custom-tools-blob-1.png", wrongToolCall1 = false, noteResult1, prompt2 = PROMPT_2 } = {}) {
 	const records = [];
 	let next = 0;
 	let parent = null;
@@ -128,11 +130,20 @@ export function nativeTranscript(sessionId, cwd, { offChainText, parallel = fals
 		});
 	}
 	assistant("msg_fixture_a1", think("Run it.", signature1), "tool_use");
+	if (wrongToolCall1) {
+		// Claude Code answers a call to a tool it doesn't have itself, between
+		// the records of the same message.
+		const wrong = assistant("msg_fixture_a1", { type: "tool_use", id: "toolu_fixture_wrong", name: "interactive_shell", input: { command: "ls" }, caller: { type: "direct" } }, "tool_use");
+		toolResult(
+			{ type: "tool_result", content: "<tool_use_error>Error: No such tool available: interactive_shell</tool_use_error>", is_error: true, tool_use_id: "toolu_fixture_wrong" },
+			{ toolUseResult: "Error: No such tool available: interactive_shell", sourceToolAssistantUUID: wrong },
+		);
+	}
 	const a1 = assistant("msg_fixture_a1", { type: "tool_use", id: "toolu_fixture_1", name: "mcp__custom-tools__bash", input: { command: "echo one" }, caller: { type: "direct" } }, "tool_use");
 	const output1 = (imageResult1 === undefined ? [{ type: "text", text: "one\n" }] : [
 		{ type: "text", text: "one\n" },
-		{ type: "image", source: { type: "base64", media_type: "image/png", data: imageResult1 } },
-		{ type: "text", text: `[Image: source: /fixture/tool-results/mcp-custom-tools-blob-1.png${scaledImage1 ? ", original 3000x2000, displayed at 1500x1000. Multiply coordinates by 2.00 to map to original image." : ""}]` },
+		{ type: "image", source: { type: "base64", media_type: imageType1, data: imageResult1 } },
+		{ type: "text", text: `[Image: source: ${imageFile1}]` },
 	]).concat(noteResult1 === undefined ? [] : [{ type: "text", text: noteResult1 }]);
 	toolResult(
 		{ tool_use_id: "toolu_fixture_1", type: "tool_result", content: emptyResult1 === undefined ? output1 : "(mcp__custom-tools__bash completed with no output)" },
