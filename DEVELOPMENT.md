@@ -73,6 +73,8 @@ Only a session a person types into is told. Pi's `input` event fires before `bef
 
 `src/rate-limit.ts::normalizeRateLimitUtilization` reads a value in `(0, 1]` as a fraction and `(1, 100]` as a percent; exactly `1` is ambiguous and resolves to full, the fail-closed direction. `formatAllowedRateLimitWarning` emits a neutral toast from `ALLOWED_RATE_LIMIT_WARNING_UTILIZATION_THRESHOLD` up and never quotes a `% used` figure. Rate-limit errors are deduplicated before notification and emitted as `pi-claude:rate-limit`.
 
+The first query's init asks Claude Code for `supportedModels()` once per process (`MODELS_CHECKED_KEY`) and notifies about Claude models `src/models.ts::unlistedModels` finds missing from `MODEL_IDS_IN_ORDER`. An alias resolves to a canonical id, which may carry `[1m]` or a date suffix (`haiku` → `claude-haiku-4-5-20251001` in claude 2.1.296); both are stripped. `tests/unit-models.mjs`.
+
 ## Tests
 
 ```bash

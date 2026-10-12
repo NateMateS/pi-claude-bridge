@@ -5,7 +5,7 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { FABLE_FALLBACK_MODEL_ID, FABLE_MODEL_ID, MODEL_IDS_IN_ORDER, OPUS_5_5_MODEL_ID, OPUS_5_MODEL_ID, SONNET_5_MODEL_ID, buildModels, fallbackModelForPrimaryModel, modelDisplayName } from "../src/models.js";
+import { FABLE_FALLBACK_MODEL_ID, FABLE_MODEL_ID, MODEL_IDS_IN_ORDER, OPUS_5_5_MODEL_ID, OPUS_5_MODEL_ID, SONNET_5_MODEL_ID, buildModels, fallbackModelForPrimaryModel, modelDisplayName, unlistedModels } from "../src/models.js";
 
 // Simulated pi-ai registry entry — extra fields mimic the ones pi-ai exposes
 // that must not leak into the provider-registered MODELS array.
@@ -116,5 +116,19 @@ describe("model fallback pairing", () => {
 		}
 		assert.equal(modelDisplayName("claude-opus-5"), "Claude Opus 5");
 		assert.equal(modelDisplayName("gpt-9"), "gpt-9");
+	});
+});
+
+describe("models Claude Code offers", () => {
+	it("names the Claude models the bridge does not list, by the id an alias resolves to", () => {
+		const offered = [
+			{ value: "default", resolvedModel: "claude-opus-5-5[1m]" },
+			{ value: "sonnet", resolvedModel: "claude-sonnet-6" },
+			{ value: "claude-haiku-6[1m]" },
+			{ value: "claude-haiku-6" },
+			{ value: "claude-fable-5-1[1m]", resolvedModel: "claude-fable-5-1" },
+			{ value: "haiku", resolvedModel: "claude-haiku-4-5-20251001" },
+		];
+		assert.deepEqual(unlistedModels(offered), ["claude-sonnet-6", "claude-haiku-6"]);
 	});
 });

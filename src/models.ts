@@ -129,3 +129,12 @@ export function buildModels<T extends { id: string; [key: string]: any }>(piAiMo
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		}));
 }
+
+/** The Claude models Claude Code offers (its `supportedModels()`) that the
+ *  bridge's list lacks: Claude Code serves a new model before the bridge lists
+ *  it. An alias can resolve to a dated id ("haiku" → claude-haiku-4-5-20251001
+ *  in claude 2.1.296), which the list holds undated. */
+export function unlistedModels(offered: Array<{ value: string; resolvedModel?: string }>): string[] {
+	const ids = offered.map((model) => (model.resolvedModel ?? model.value).replace(/\[1m\]$/, "").replace(/-\d{8}$/, ""));
+	return [...new Set(ids)].filter((id) => id.startsWith("claude-") && !MODEL_IDS_IN_ORDER.includes(id));
+}

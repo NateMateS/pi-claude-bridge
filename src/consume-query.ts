@@ -19,7 +19,7 @@ import { appendIntegrityEntry, getExtensionApi, safeNotify } from "./bridge-stat
 import { type Config } from "./config.ts";
 import { debug, diagDump } from "./debug.ts";
 import { noteAnomaly } from "./agent-notice.ts";
-import { modelDisplayName } from "./models.ts";
+import { modelDisplayName, unlistedModels } from "./models.ts";
 import { type QueryContext } from "./query-state.ts";
 import { RATE_LIMIT_AUTO_RESUME_EVENT, RATE_LIMIT_TOKEN, formatAllowedRateLimitWarning, formatResetTimestamp, isUsageLimitMessage, uniqueNonEmptyLines } from "./rate-limit.ts";
 import { sdkQueryAbandoned } from "./query-teardown.ts";
@@ -137,6 +137,22 @@ function noteAbandonedToolCalls(message: unknown, queryCtx: QueryContext): void 
 		appendIntegrityEntry("tool_call_abandoned_by_claude_code", { id, toolName: pending.toolName });
 		safeNotify(`Claude bridge: Claude Code stopped waiting for ${pending.toolName} while Pi is still running it (${reason}). Claude will not see that call's result.`, "warning");
 	}
+}
+
+// Process-wide, so a module copy that /reload loads does not ask again.
+const MODELS_CHECKED_KEY = Symbol.for("pi-claude-bridge.unlisted-models-checked.v1");
+
+/** Once per process: tell the user about Claude models Claude Code offers
+ *  that the bridge does not list, so a new model is not silently missing. */
+function noteUnlistedModels(sdkQuery: ReturnType<typeof query>): void {
+	const host = globalThis as Record<symbol, unknown>;
+	if (host[MODELS_CHECKED_KEY]) return;
+	host[MODELS_CHECKED_KEY] = true;
+	Promise.resolve().then(() => sdkQuery.supportedModels()).then((offered) => {
+		const ids = unlistedModels(offered);
+		debug(`consumeQuery: Claude Code offers ${offered.length} model(s); unlisted: ${ids.join(", ") || "none"}`);
+		if (ids.length > 0) safeNotify(`Claude bridge: Claude Code offers ${ids.join(", ")}, which the bridge does not list.`, "info");
+	}).catch((error) => debug("consumeQuery: checking Claude Code's models failed:", error));
 }
 
 export async function consumeQuery(
@@ -302,6 +318,7 @@ export async function consumeQuery(
 				if ((message as any).subtype === "init") {
 					queryCtx.timing?.phase("init");
 					logClaudeCodeVersion((message as any).claude_code_version);
+					noteUnlistedModels(sdkQuery);
 				}
 				if (!streamLive) break;
 				if ((message as any).subtype === "init" && (message as any).session_id) {
