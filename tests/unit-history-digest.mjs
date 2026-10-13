@@ -26,19 +26,7 @@ import { restoreSharedSessionFromPi, schedulePersistSharedSession } from "../src
 import { deliveredAssistantDigest, deliveredSuffix, historyDigest } from "../src/history-digest.ts";
 import { createSession } from "cc-session-io";
 import { collect } from "./lib/stream-harness.mjs";
-
-const model = {
-	id: "claude-haiku-4-5",
-	name: "Claude Haiku",
-	api: "claude-bridge",
-	provider: "pi-claude",
-	baseUrl: "claude-bridge",
-	reasoning: true,
-	input: ["text", "image"],
-	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-	contextWindow: 200000,
-	maxTokens: 8192,
-};
+import { model } from "./lib/model.mjs";
 
 const READ = { name: "read_file", description: "Read a file", parameters: Type.Object({ path: Type.String() }) };
 const SYSTEM = { role: "system", content: "test system prompt", toolsAdded: [READ], timestamp: 0 };

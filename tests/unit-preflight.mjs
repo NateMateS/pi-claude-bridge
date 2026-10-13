@@ -14,21 +14,10 @@ import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { preflightClaudeExecutable, spawnClaudeCodeWithDiagnostics, wrapClaudeSpawnErrorForSdk } from "../src/claude-executable.ts";
 import { resetStack } from "../src/query-state.ts";
 import { fakeQuery } from "./lib/stream-harness.mjs";
+import { model } from "./lib/model.mjs";
 
 // The agent loop of the Pi the owner runs, when installed here.
 const INSTALLED_PI_AGENT = "/opt/homebrew/lib/node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-agent-core/dist/agent.js";
-const model = {
-	id: "claude-haiku-4-5",
-	name: "Claude Haiku",
-	api: "claude-bridge",
-	provider: "pi-claude",
-	baseUrl: "claude-bridge",
-	reasoning: true,
-	input: ["text", "image"],
-	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-	contextWindow: 200000,
-	maxTokens: 8192,
-};
 
 function withTempDir(fn) {
 	const dir = mkdtempSync(join(tmpdir(), "claude-bridge-preflight-"));

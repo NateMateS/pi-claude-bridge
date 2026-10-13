@@ -15,19 +15,7 @@ import { streamClaudeAgentSdk } from "../src/index.ts";
 import { __testSetBridgeIntegrityState } from "../src/bridge-state.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { collect, fakeQuery, useStreamTestEnv } from "./lib/stream-harness.mjs";
-
-const model = {
-	id: "claude-haiku-4-5",
-	name: "Claude Haiku",
-	api: "claude-bridge",
-	provider: "pi-claude",
-	baseUrl: "claude-bridge",
-	reasoning: true,
-	input: ["text", "image"],
-	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-	contextWindow: 200000,
-	maxTokens: 8192,
-};
+import { model } from "./lib/model.mjs";
 
 const ECHO = { name: "echo", description: "Echoes text", parameters: Type.Object({ text: Type.String() }) };
 const ARGS = { text: "same" };

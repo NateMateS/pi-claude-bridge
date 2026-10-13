@@ -29,19 +29,8 @@ import { runInRequestLane } from "../src/request-lane.ts";
 import { consumeLikePi } from "./lib/pi-frame-consumer.mjs";
 import { withAgentNotices } from "./lib/agent-notices.mjs";
 import { fakeQuery } from "./lib/stream-harness.mjs";
+import { model } from "./lib/model.mjs";
 
-const model = {
-	id: "claude-haiku-4-5",
-	name: "Claude Haiku",
-	api: "claude-bridge",
-	provider: "pi-claude",
-	baseUrl: "claude-bridge",
-	reasoning: true,
-	input: ["text", "image"],
-	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-	contextWindow: 200000,
-	maxTokens: 8192,
-};
 const BASH = { name: "bash", description: "Run a command", parameters: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } };
 const context = () => ({
 	messages: [

@@ -20,6 +20,7 @@ import { ServedToolServer } from "../src/served-tools.ts";
 import { MCP_TOOL_PREFIX } from "../src/skills.ts";
 import { mapToolName, mcpToolAliases } from "../src/tool-mapping.ts";
 import { collect, fakeQuery, useStreamTestEnv } from "./lib/stream-harness.mjs";
+import { model } from "./lib/model.mjs";
 
 const CLAUDE_SAFE = /^[a-zA-Z0-9_-]+$/;
 const MAX_QUALIFIED = 128; // "tools.N.custom.name: String should have at most 128 characters"
@@ -214,19 +215,6 @@ describe("an alias a running query has registered", () => {
 });
 
 // --- Provider level: a Claude call on the alias reaches Pi as the original tool ---
-
-const model = {
-	id: "claude-haiku-4-5",
-	name: "Claude Haiku",
-	api: "claude-bridge",
-	provider: "pi-claude",
-	baseUrl: "claude-bridge",
-	reasoning: true,
-	input: ["text", "image"],
-	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-	contextWindow: 200000,
-	maxTokens: 8192,
-};
 
 /** Fake Claude Code: lists the bridge's tools over a real MCP transport, names
  *  the target the way CC does (`mcp__<server>__<En(tool)>`), streams a tool_use

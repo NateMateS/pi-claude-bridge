@@ -20,19 +20,7 @@ import { AgentSession } from "../node_modules/@earendil-works/pi-coding-agent/di
 import { recordStartedLane, takeStartedLane } from "../src/bridge-state.ts";
 import { buildClaudeQueryOptions } from "../src/query-options.ts";
 import { legacyResolve } from "./lib/legacy-system-prompt.mjs";
-
-const model = {
-	id: "claude-haiku-4-5",
-	name: "Claude Haiku",
-	api: "claude-bridge",
-	provider: "pi-claude",
-	baseUrl: "claude-bridge",
-	reasoning: true,
-	input: ["text", "image"],
-	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-	contextWindow: 200000,
-	maxTokens: 8192,
-};
+import { model } from "./lib/model.mjs";
 
 // The owner's configuration shape, plus the two other documented settings.
 const REPLACEMENT = "You are Claude Code, Anthropic's official CLI for Claude.\nYou are an interactive CLI tool that helps users with software engineering tasks.";

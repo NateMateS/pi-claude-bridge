@@ -19,19 +19,7 @@ import { ctx, resetStack } from "../src/query-state.ts";
 import { runInRequestLane } from "../src/request-lane.ts";
 import { __testCancelAllScheduledSessionPersistence } from "../src/session-persistence.ts";
 import { collect, fakeQuery } from "./lib/stream-harness.mjs";
-
-const model = {
-	id: "claude-haiku-4-5",
-	name: "Claude Haiku",
-	api: "claude-bridge",
-	provider: "pi-claude",
-	baseUrl: "claude-bridge",
-	reasoning: true,
-	input: ["text", "image"],
-	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-	contextWindow: 200000,
-	maxTokens: 8192,
-};
+import { model } from "./lib/model.mjs";
 
 const CLAUDE_SESSION = "warm-claude-session";
 const ECHO = { name: "echo", description: "Return a value", parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } };
