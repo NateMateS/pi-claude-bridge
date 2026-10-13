@@ -23,8 +23,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Type } from "@earendil-works/pi-ai";
 
-import { __testSetBridgeIntegrityState, __testSetSdkQueryFactory, streamClaudeAgentSdk } from "../src/index.ts";
-import { setExtensionApi } from "../src/bridge-state.ts";
+import { streamClaudeAgentSdk } from "../src/index.ts";
+import { __testSetBridgeIntegrityState, setExtensionApi } from "../src/bridge-state.ts";
+import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { notePromptSource, takeAgentNotice } from "../src/agent-notice.ts";
 import { resetStack } from "../src/query-state.ts";
 import { withAgentNotices } from "./lib/agent-notices.mjs";

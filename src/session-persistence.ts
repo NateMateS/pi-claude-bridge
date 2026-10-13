@@ -89,7 +89,7 @@ function parseConversationFingerprint(fp: string): { user: string; assistant?: s
  *  turn 1 is an upgrade, not a mismatch (see conversationFingerprintUpgrade).
  *  An unparseable side means identity unknown: fail open (match), consistent
  *  with the guard's treatment of absent fingerprints. */
-export function conversationFingerprintsMatch(recorded: string, incoming: string): boolean {
+function conversationFingerprintsMatch(recorded: string, incoming: string): boolean {
 	const rec = parseConversationFingerprint(recorded);
 	const inc = parseConversationFingerprint(incoming);
 	if (!rec || !inc) return true;

@@ -19,8 +19,9 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Type } from "@earendil-works/pi-ai";
 import { ExtensionRunner, convertToLlm, createExtensionRuntime } from "@earendil-works/pi-coding-agent";
 
-import { __testSetBridgeIntegrityState, __testGetBridgeIntegrityState, __testSetSdkQueryFactory, streamClaudeAgentSdk } from "../src/index.ts";
-import { setExtensionApi } from "../src/bridge-state.ts";
+import { streamClaudeAgentSdk } from "../src/index.ts";
+import { __testSetBridgeIntegrityState, __testGetBridgeIntegrityState, setExtensionApi } from "../src/bridge-state.ts";
+import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { ctx, resetStack } from "../src/query-state.ts";
 import { runInRequestLane } from "../src/request-lane.ts";
 

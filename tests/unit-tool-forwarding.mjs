@@ -6,8 +6,7 @@
  */
 import { describe, it, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { processAssistantMessage, processStreamEvent } from "../src/index.ts";
-import { FINALIZE_MAX_REARMS, endToolUseTurn, finalizeToolUseTurnFromMcpInvocation } from "../src/assistant-stream.ts";
+import { processAssistantMessage, processStreamEvent, FINALIZE_MAX_REARMS, endToolUseTurn, finalizeToolUseTurnFromMcpInvocation } from "../src/assistant-stream.ts";
 import { ctx, drainStrandedToolCalls, failStrandedToolCall, resetStack, takeQueuedOrParkedResult } from "../src/query-state.ts";
 
 const model = {

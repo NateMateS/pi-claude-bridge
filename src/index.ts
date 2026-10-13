@@ -64,38 +64,9 @@ import { currentRequestLaneId, runInRequestLane } from "./request-lane.ts";
 import { piSessionCwd, type SystemPromptOrigin } from "./pi-sessions.ts";
 import { attachRequestTiming, startRequestTiming, type RequestTiming } from "./request-timing.ts";
 
-// Re-exports: the module decomposition must not change the entry's public
-// surface — unit tests and downstream consumers import these from index.ts.
-export { probeClaudeAccountProfile } from "./account-host.ts";
+// A fresh copy of the bridge, as Pi loads one on /reload, is reached only
+// through this entry, so tests swap that copy's SDK query factory here.
 export { __testSetSdkQueryFactory } from "./sdk-query.ts";
-export { resolveConfiguredEffort } from "./query-options.ts";
-export { classifyClaudeExecutableBytes, preflightClaudeExecutable, resolveClaudeExecutable, spawnClaudeCodeWithDiagnostics, wrapClaudeSpawnErrorForSdk, type ClaudeExecutableFileType, type ClaudeExecutablePreflightResult } from "./claude-executable.ts";
-export { __testGetBridgeIntegrityState, __testSetBridgeIntegrityState, INTEGRITY_CUSTOM_TYPE, appendIntegrityEntry, reportToolResultMismatch } from "./bridge-state.ts";
-export { CONNECTOR_CALL_CUSTOM_TYPE, connectorResultByteSize, flushConnectorCallAudit, recordConnectorCallResult, setConnectorCallAuditSink, type ConnectorCallAuditData, type ConnectorCallAuditSink, type ConnectorCallOutcome } from "./connector-audit.ts";
-export { CLAUDE_AI_CONNECTOR_TOOL_PATTERNS, connectorMcpServers, connectorDeclarationsDisabled, CLAUDE_BRIDGE_TOOL_ISOLATION, CONNECTOR_DISCOVERY_TOOLS, CONNECTOR_WRITE_TOOLS, DISALLOWED_BUILTIN_TOOLS, connectorBuiltinAllowlistHook, connectorQueryOptions, connectorWriteDenyHook, connectorWriteModeFor, connectorWriteModeFromEnv, connectorsEnabledFor, connectorsEnabledFromEnv, denyAllToolsHook, isAllowlistedConnectorSessionTool, isChildExecutedTool, isChildInternalTool, isConnectorTool, isConnectorWriteTool, settingSourcesForQuery, toolIsolationForQuery } from "./connectors.ts";
-export { cancelScheduledSessionPersistence, conversationFingerprint, conversationFingerprintsMatch, planIncrementalPromptBatch, restoreSharedSessionFromPi, shouldRestorePersistedBridgeEntry } from "./session-persistence.ts";
-export { buildNativeProvider, claudeAuthSourceLabel } from "./native-provider.ts";
-export { DEFAULT_STREAM_IDLE_TIMEOUT_MS, STREAM_IDLE_BACKOFF_HINT_MS, STREAM_IDLE_TIMEOUT_ENV, buildStreamIdleTimeoutErrorMessage, createStreamIdleWatchdog, streamIdleTimeoutMsFromEnv, type StreamIdleTimeoutInfo, type StreamIdleWatchdog, type StreamIdleWatchdogState } from "./stream-idle-watchdog.ts";
-export { ALLOWED_RATE_LIMIT_WARNING_UTILIZATION_THRESHOLD, formatAllowedRateLimitWarning, formatResetTimestamp, isUsageLimitMessage, normalizeRateLimitUtilization, resetTimestampMs, uniqueNonEmptyLines } from "./rate-limit.ts";
-export { isPiDispatchable, mapToolName } from "./tool-mapping.ts";
-export { cancelScheduledToolUseEnd, endToolUseTurn, finalizeToolUseTurnFromMcpInvocation, noteChildExecutedToolResults, processAssistantMessage, processStreamEvent, reapStaleQueuedResults, scheduleToolUseTurnEnd } from "./assistant-stream.ts";
-export {
-	accountSessionScope,
-	claudeDirForProfile,
-	classifyClaudeFailure,
-	CLAUDE_ACCOUNT_ROUTER_SYMBOL,
-	CLAUDE_BRIDGE_ACCOUNT_HOST_SYMBOL,
-	commitsVisibleOutput,
-	rateLimitResetFromInfo,
-	rateLimitResetMs,
-	rateLimitTypeFromInfo,
-	RetryEventBuffer,
-	subscriberProfileEnv,
-	type ClaudeAccountFailureKind,
-	type ClaudeAccountRoute,
-	type ClaudeAccountRouterV1,
-	type ClaudeBridgeAccountHostV1,
-} from "./account-router.ts";
 
 // --- Constants ---
 

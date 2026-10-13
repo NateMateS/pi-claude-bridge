@@ -72,7 +72,7 @@ function mapStopReason(reason: string | undefined): "stop" | "length" | "toolUse
 	}
 }
 
-export function parsePartialJson(input: string, fallback: Record<string, unknown>): Record<string, unknown> {
+function parsePartialJson(input: string, fallback: Record<string, unknown>): Record<string, unknown> {
 	if (!input) return fallback;
 	try { return JSON.parse(input); } catch { return fallback; }
 }
@@ -301,12 +301,12 @@ export const ABORTED_MESSAGE = "Operation aborted";
 const discardedBlocks = new WeakSet<object>();
 
 /** Whether `block` belongs to the answer (not an abandoned attempt). */
-export function isLiveBlock(block: unknown): boolean {
+function isLiveBlock(block: unknown): boolean {
 	return !(block && typeof block === "object" && discardedBlocks.has(block));
 }
 
 /** Append `block` to this Pi message and return its content index. */
-export function addTurnBlock(c: QueryContext, block: any): number {
+function addTurnBlock(c: QueryContext, block: any): number {
 	c.turnBlocks.push(block);
 	const idx = c.turnBlocks.length - 1;
 	if (c.streamAttempt?.open) c.streamAttempt.slots.push(idx);
@@ -615,7 +615,7 @@ export function scheduleToolUseTurnEnd(c: QueryContext, action: () => void, sour
  *  measured from the LAST stream event rather than summed across every quiet
  *  gap of a long write. A timer armed for an earlier stream is left alone
  *  (its own identity check makes it a no-op anyway). */
-export function noteToolUseStreamActivity(c: QueryContext): void {
+function noteToolUseStreamActivity(c: QueryContext): void {
 	const scheduled = c.scheduledToolUseEnd;
 	if (!scheduled || scheduled.stream !== c.currentPiStream) return;
 	clearTimeout(scheduled.timer);
@@ -745,7 +745,7 @@ export function finalizeToolUseTurnFromMcpInvocation(
  *  copy carried a tool_use the stream had not finished). Same settle / re-arm /
  *  end policy as the MCP-invocation finalize: the boundary proves only that ONE
  *  block finished, not that its siblings did. */
-export function finalizeToolUseTurnAtAssistantBoundary(c: QueryContext, rearmCount = 0): void {
+function finalizeToolUseTurnAtAssistantBoundary(c: QueryContext, rearmCount = 0): void {
 	if (!c.currentPiStream || !c.turnOutput) return;
 	settlePartialCallsOrEndTurn(
 		c,

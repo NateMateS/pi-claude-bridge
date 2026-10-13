@@ -2,7 +2,7 @@
 // of the Pi stream on every emission path while remaining observable to audit.
 import { describe, it, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { noteChildExecutedToolResults, processAssistantMessage, processStreamEvent } from "../src/index.ts";
+import { noteChildExecutedToolResults, processAssistantMessage, processStreamEvent } from "../src/assistant-stream.ts";
 import { isChildExecutedTool, isChildInternalTool, isConnectorTool } from "../src/connectors.ts";
 import { QueryContext, ctx, resetStack } from "../src/query-state.ts";
 

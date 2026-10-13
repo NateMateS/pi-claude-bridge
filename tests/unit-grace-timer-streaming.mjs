@@ -12,8 +12,7 @@ import "./lib/debug-env.mjs";
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { processAssistantMessage, processStreamEvent } from "../src/index.ts";
-import { FINALIZE_MAX_REARMS } from "../src/assistant-stream.ts";
+import { processAssistantMessage, processStreamEvent, FINALIZE_MAX_REARMS } from "../src/assistant-stream.ts";
 import { setExtensionApi } from "../src/bridge-state.ts";
 import { ctx, resetStack } from "../src/query-state.ts";
 

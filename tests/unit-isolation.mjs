@@ -15,7 +15,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { isolatedFromEnv, loadConfig, piUserDir, recordProjectTrust } from "../src/config.ts";
 import { readAppendSystemPromptFiles } from "../src/prompt-context.ts";
-import { resolveClaudeExecutable } from "../src/index.ts";
+import { resolveClaudeExecutable } from "../src/claude-executable.ts";
 
 const ENV_KEYS = ["CLAUDE_BRIDGE_ISOLATED", "PI_CODING_AGENT_DIR", "PATH"];
 

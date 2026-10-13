@@ -18,8 +18,9 @@ import { Type, getCurrentSystemPrompt, isContextOverflow, isRetryableAssistantEr
 // Not in the package's exports map: Pi's session prompt builder.
 import { buildSystemPromptSections } from "../node_modules/@earendil-works/pi-coding-agent/dist/core/system-prompt.js";
 
-import { __testSetBridgeIntegrityState, __testSetSdkQueryFactory, streamClaudeAgentSdk } from "../src/index.ts";
-import { setExtensionApi } from "../src/bridge-state.ts";
+import { streamClaudeAgentSdk } from "../src/index.ts";
+import { __testSetBridgeIntegrityState, setExtensionApi } from "../src/bridge-state.ts";
+import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { resetStack } from "../src/query-state.ts";
 
 // The retry and overflow matchers of the Pi the owner runs, when installed here.

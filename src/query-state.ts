@@ -52,7 +52,7 @@ export function summarizeDroppedUserMessages(site: string, dropped: DeferredUser
 	};
 }
 
-export interface PendingToolCall {
+interface PendingToolCall {
 	toolName: string;
 	/** The MCP invocation's schema-validated arguments. The SDK hands the handler
 	 *  the COMPLETE input, so this is the authoritative copy — the grace-timer
@@ -196,7 +196,7 @@ export function takeQueuedOrParkedResult(queryCtx: QueryContext, id: string): Mc
 /** One connector call's audit state for the life of a query. `recorded` means an
  *  entry for it has already been appended (or attempted), so neither a re-yielded
  *  result nor the teardown flush can record it twice. */
-export interface ConnectorCallAuditState {
+interface ConnectorCallAuditState {
 	name: string;
 	/** The child session that issued it, captured when the call was seen — a
 	 *  continuation query gets its own, and a call is audited against the session
@@ -1138,7 +1138,7 @@ export function deleteQueryLane(sessionId: string | undefined): void {
 	} else store.sessionLanes.delete(sessionId);
 }
 
-export function clearQueryLanes(): void {
+function clearQueryLanes(): void {
 	const store = queryLaneStore();
 	store.sessionLanes.clear();
 	store.defaultLane.current = new QueryContext();

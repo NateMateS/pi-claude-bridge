@@ -1,7 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { isPiDispatchable, mapToolName } from "../src/index.ts";
-import { markAuthoritativeManifest } from "../src/tool-mapping.ts";
+import { isPiDispatchable, mapToolName, markAuthoritativeManifest } from "../src/tool-mapping.ts";
 
 describe("tool name mapping", () => {
 	it("maps known Claude builtin names to Pi tool names", () => {

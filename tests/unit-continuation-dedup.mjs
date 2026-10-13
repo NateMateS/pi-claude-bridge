@@ -13,8 +13,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
-import { __testSetBridgeIntegrityState, __testSetSdkQueryFactory, streamClaudeAgentSdk } from "../src/index.ts";
-import { setExtensionApi } from "../src/bridge-state.ts";
+import { streamClaudeAgentSdk } from "../src/index.ts";
+import { __testSetBridgeIntegrityState, setExtensionApi } from "../src/bridge-state.ts";
+import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { ctx, resetStack } from "../src/query-state.ts";
 import { consumeLikePi } from "./lib/pi-frame-consumer.mjs";
 

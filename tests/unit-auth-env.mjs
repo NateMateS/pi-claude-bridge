@@ -8,7 +8,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
 import * as piAi from "@earendil-works/pi-ai";
-import { __testSetSdkQueryFactory, streamClaudeAgentSdk } from "../src/index.ts";
+import { streamClaudeAgentSdk } from "../src/index.ts";
+import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { buildNativeProvider } from "../src/native-provider.ts";
 import { resetStack } from "../src/query-state.ts";
 

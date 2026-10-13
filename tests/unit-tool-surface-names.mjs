@@ -16,8 +16,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Type } from "@earendil-works/pi-ai";
 
-import { __testSetBridgeIntegrityState, __testSetSdkQueryFactory, resolveMcpTools, streamClaudeAgentSdk } from "../src/index.ts";
-import { setExtensionApi } from "../src/bridge-state.ts";
+import { resolveMcpTools, streamClaudeAgentSdk } from "../src/index.ts";
+import { __testSetBridgeIntegrityState, setExtensionApi } from "../src/bridge-state.ts";
+import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { mapPiToolNameToSdk } from "../src/convert.ts";
 import { resetStack } from "../src/query-state.ts";
 import { ServedToolServer } from "../src/served-tools.ts";

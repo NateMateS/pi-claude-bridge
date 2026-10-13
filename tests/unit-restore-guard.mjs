@@ -10,7 +10,7 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { shouldRestorePersistedBridgeEntry } from "../src/index.ts";
+import { shouldRestorePersistedBridgeEntry } from "../src/session-persistence.ts";
 
 const ENTRY = (overrides = {}) => ({
 	sessionId: "claude-abc",

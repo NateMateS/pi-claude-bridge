@@ -16,14 +16,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
-import {
-	__testSetBridgeIntegrityState,
-	__testGetBridgeIntegrityState,
-	__testSetSdkQueryFactory,
-	streamClaudeAgentSdk,
-} from "../src/index.ts";
+import { streamClaudeAgentSdk } from "../src/index.ts";
+import { __testSetBridgeIntegrityState, __testGetBridgeIntegrityState, setExtensionApi } from "../src/bridge-state.ts";
+import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { conversationFingerprint } from "../src/session-persistence.ts";
-import { setExtensionApi } from "../src/bridge-state.ts";
 import { ctx, resetStack } from "../src/query-state.ts";
 import { runInRequestLane } from "../src/request-lane.ts";
 

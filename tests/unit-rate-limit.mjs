@@ -3,17 +3,8 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import {
-	DEFAULT_STREAM_IDLE_TIMEOUT_MS,
-	STREAM_IDLE_BACKOFF_HINT_MS,
-	buildStreamIdleTimeoutErrorMessage,
-	createStreamIdleWatchdog,
-	formatAllowedRateLimitWarning,
-	formatResetTimestamp,
-	normalizeRateLimitUtilization,
-	resetTimestampMs,
-	streamIdleTimeoutMsFromEnv,
-} from "../src/index.ts";
+import { DEFAULT_STREAM_IDLE_TIMEOUT_MS, STREAM_IDLE_BACKOFF_HINT_MS, buildStreamIdleTimeoutErrorMessage, createStreamIdleWatchdog, streamIdleTimeoutMsFromEnv } from "../src/stream-idle-watchdog.ts";
+import { formatAllowedRateLimitWarning, formatResetTimestamp, normalizeRateLimitUtilization, resetTimestampMs } from "../src/rate-limit.ts";
 
 describe("rate-limit reset timestamps", () => {
 	// SDKRateLimitInfo.resetsAt is a bare number in epoch SECONDS. Treating it

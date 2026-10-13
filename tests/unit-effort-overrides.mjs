@@ -1,8 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
-import { resolveConfiguredEffort } from "../src/index.ts";
-import { buildClaudeQueryOptions } from "../src/query-options.ts";
+import { resolveConfiguredEffort, buildClaudeQueryOptions } from "../src/query-options.ts";
 
 describe("Claude bridge effort overrides", () => {
 	it("keeps mapped Pi effort when no override is configured", () => {

@@ -5,7 +5,7 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { formatResetTimestamp, isUsageLimitMessage, uniqueNonEmptyLines } from "../src/index.ts";
+import { formatResetTimestamp, isUsageLimitMessage, uniqueNonEmptyLines } from "../src/rate-limit.ts";
 
 describe("Claude usage-limit messages", () => {
 	it("deduplicates repeated Claude Code error lines", () => {

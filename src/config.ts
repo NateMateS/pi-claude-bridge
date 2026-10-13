@@ -293,7 +293,7 @@ export function resolveSystemPrompt(prompt: string, modelKey: string, config: Sy
 	return replacement + (starts.length ? prompt.slice(Math.min(...starts)) : "");
 }
 
-export function tryParseJson(path: string): Partial<Config> {
+function tryParseJson(path: string): Partial<Config> {
 	if (!existsSync(path)) return {};
 	try {
 		return JSON.parse(readFileSync(path, "utf-8"));
@@ -362,7 +362,7 @@ export function normalizeEffortLevel(value: unknown): BridgeEffortLevel | undefi
 	return VALID_EFFORT_LEVELS.has(normalized as BridgeEffortLevel) ? normalized as BridgeEffortLevel : undefined;
 }
 
-export function normalizeModelEffortOverrides(value: unknown): Record<string, BridgeEffortLevel> | undefined {
+function normalizeModelEffortOverrides(value: unknown): Record<string, BridgeEffortLevel> | undefined {
 	let source: unknown = value;
 	if (typeof source === "string") {
 		const trimmed = source.trim();

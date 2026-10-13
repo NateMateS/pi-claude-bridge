@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { CLAUDE_BRIDGE_TOOL_ISOLATION, DISALLOWED_BUILTIN_TOOLS } from "../src/index.ts";
+import { CLAUDE_BRIDGE_TOOL_ISOLATION, DISALLOWED_BUILTIN_TOOLS } from "../src/connectors.ts";
 
 describe("Claude Code tool isolation", () => {
 	it("disables the Claude Code built-in base tool set", () => {

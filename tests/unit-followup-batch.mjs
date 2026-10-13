@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { planIncrementalPromptBatch } from "../src/index.ts";
+import { planIncrementalPromptBatch } from "../src/session-persistence.ts";
 
 const msg = (role) => ({ role, content: role === "assistant" ? [] : role });
 const roles = (...values) => values.map(msg);

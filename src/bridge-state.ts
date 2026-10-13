@@ -143,7 +143,7 @@ export function deleteSharedSessionLane(sessionId: string | undefined): void {
 	else store.sessions.delete(sessionId);
 }
 
-export function clearSharedSessionLanes(): void {
+function clearSharedSessionLanes(): void {
 	const store = sharedSessionLaneStore();
 	store.sessions.clear();
 	store.defaultSession = null;

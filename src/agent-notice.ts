@@ -34,8 +34,8 @@ import { DEBUG, DEBUG_LOG_PATH, debug, diagLogPath } from "./debug.ts";
 import { piSessionOfLane } from "./query-state.ts";
 import { currentRequestLaneId } from "./request-lane.ts";
 
-export const AGENT_NOTICE_TYPE = "claude-bridge-notice";
-export const AGENT_NOTICE_SESSIONS_KEPT = 64;
+const AGENT_NOTICE_TYPE = "claude-bridge-notice";
+const AGENT_NOTICE_SESSIONS_KEPT = 64;
 // Header and closing line included.
 const MESSAGE_LINES = 20;
 

@@ -8,20 +8,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
-import {
-	__testSetBridgeIntegrityState,
-	__testGetBridgeIntegrityState,
-	__testSetSdkQueryFactory,
-	probeClaudeAccountProfile,
-	streamClaudeAgentSdk,
-} from "../src/index.ts";
+import { streamClaudeAgentSdk } from "../src/index.ts";
+import { __testSetBridgeIntegrityState, __testGetBridgeIntegrityState, setExtensionApi } from "../src/bridge-state.ts";
+import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
+import { probeClaudeAccountProfile } from "../src/account-host.ts";
 import { Type } from "@earendil-works/pi-ai";
 import { runAgentLoop } from "../node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-agent-core/dist/index.js";
 import { buildModels } from "../src/models.ts";
 import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
 import { buildNativeProvider } from "../src/native-provider.ts";
 import { RATE_LIMIT_TOKEN } from "../src/rate-limit.ts";
-import { setExtensionApi } from "../src/bridge-state.ts";
 import { CLAUDE_ACCOUNT_ROUTER_SYMBOL } from "../src/account-router.ts";
 import { setConnectorCallAuditSink } from "../src/connector-audit.ts";
 import { ctx, resetStack } from "../src/query-state.ts";

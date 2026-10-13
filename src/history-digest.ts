@@ -82,7 +82,7 @@ export function historyDigest(messages: Context["messages"]): string {
  *  moved) is still Pi's `prior` slice. A record without a digest of this
  *  version (older bridge, older marker) cannot be checked: it is accepted and
  *  the caller stamps a fresh one, so such a record is never stuck. */
-export function historyDigestMatches(recorded: string | undefined, prior: Context["messages"]): { matches: boolean; checked: boolean } {
+function historyDigestMatches(recorded: string | undefined, prior: Context["messages"]): { matches: boolean; checked: boolean } {
 	if (recorded === UNVERIFIED_HISTORY_DIGEST) return { matches: false, checked: true };
 	if (!isCurrentDigest(recorded)) return { matches: true, checked: false };
 	return { matches: recorded === historyDigest(prior), checked: true };

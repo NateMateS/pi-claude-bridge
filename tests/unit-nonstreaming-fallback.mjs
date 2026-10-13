@@ -26,8 +26,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Type } from "@earendil-works/pi-ai";
 
-import { __testSetBridgeIntegrityState, __testSetSdkQueryFactory, streamClaudeAgentSdk } from "../src/index.ts";
-import { setExtensionApi } from "../src/bridge-state.ts";
+import { streamClaudeAgentSdk } from "../src/index.ts";
+import { __testSetBridgeIntegrityState, setExtensionApi } from "../src/bridge-state.ts";
+import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { resetStack } from "../src/query-state.ts";
 import { consumeLikePi, encodeLikePi } from "./lib/pi-frame-consumer.mjs";
 
@@ -305,7 +306,7 @@ describe("discarding an abandoned attempt", () => {
 	it("drops a tool call the abandoned attempt completed when its handler never ran", async () => {
 		// Claude Code retries after a tool call completed too, and never starts
 		// a queued call of the attempt it discards.
-		const { processAssistantMessage, processStreamEvent } = await import("../src/index.ts");
+		const { processAssistantMessage, processStreamEvent } = await import("../src/assistant-stream.ts");
 		const { ctx } = await import("../src/query-state.ts");
 		const toolMap = new Map([["mcp__custom-tools__bash", "bash"]]);
 		const c = ctx();

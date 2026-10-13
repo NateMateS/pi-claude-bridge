@@ -1,15 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import {
-	connectorWriteModeFromEnv,
-	connectorWriteModeFor,
-	toolIsolationForQuery,
-	connectorQueryOptions,
-	connectorWriteDenyHook,
-	isConnectorWriteTool,
-	CONNECTOR_WRITE_TOOLS,
-	CLAUDE_AI_CONNECTOR_TOOL_PATTERNS,
-} from "../src/index.ts";
+import { connectorWriteModeFromEnv, connectorWriteModeFor, toolIsolationForQuery, connectorQueryOptions, connectorWriteDenyHook, isConnectorWriteTool, CONNECTOR_WRITE_TOOLS, CLAUDE_AI_CONNECTOR_TOOL_PATTERNS } from "../src/connectors.ts";
 
 function withEnv(value, fn) {
 	const prev = process.env.CLAUDE_BRIDGE_CONNECTOR_WRITE;

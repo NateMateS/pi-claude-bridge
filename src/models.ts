@@ -7,9 +7,9 @@ export const FABLE_MODEL_ID = "claude-fable-5-1";
 export const FABLE_FALLBACK_MODEL_ID = "claude-opus-4-8";
 export const OPUS_5_5_MODEL_ID = "claude-opus-5-5";
 export const OPUS_5_MODEL_ID = "claude-opus-5";
-export const SONNET_5_5_MODEL_ID = "claude-sonnet-5-5";
+const SONNET_5_5_MODEL_ID = "claude-sonnet-5-5";
 export const SONNET_5_MODEL_ID = "claude-sonnet-5";
-export const HAIKU_5_5_MODEL_ID = "claude-haiku-5-5";
+const HAIKU_5_5_MODEL_ID = "claude-haiku-5-5";
 
 export function fallbackModelForPrimaryModel(modelId: string): string | undefined {
 	return modelId === FABLE_MODEL_ID || modelId === OPUS_5_5_MODEL_ID || modelId === OPUS_5_MODEL_ID

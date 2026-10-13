@@ -1,6 +1,6 @@
 import { describe, it, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { processAssistantMessage, processStreamEvent } from "../src/index.ts";
+import { processAssistantMessage, processStreamEvent } from "../src/assistant-stream.ts";
 import { ctx, resetStack } from "../src/query-state.ts";
 
 const model = {

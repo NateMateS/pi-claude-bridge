@@ -12,12 +12,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { createSession } from "cc-session-io";
 
-import claudeBridge, {
-	__testSetBridgeIntegrityState,
-	__testSetSdkQueryFactory,
-	streamClaudeAgentSdk,
-} from "../src/index.ts";
-import { setExtensionApi } from "../src/bridge-state.ts";
+import claudeBridge, { streamClaudeAgentSdk } from "../src/index.ts";
+import { __testSetBridgeIntegrityState, setExtensionApi } from "../src/bridge-state.ts";
+import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { ctx, resetStack } from "../src/query-state.ts";
 import { runInRequestLane } from "../src/request-lane.ts";
 import { __testCancelAllScheduledSessionPersistence } from "../src/session-persistence.ts";

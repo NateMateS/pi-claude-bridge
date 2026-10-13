@@ -122,7 +122,7 @@ export function setConnectorCallAuditSink(sink: ConnectorCallAuditSink | undefin
  * The two destinations are independent: one throwing must not cost the other
  * its record. Never throws — an audit record must not be able to fail a turn.
  */
-export function appendConnectorCallAudit(data: ConnectorCallAuditData): boolean {
+function appendConnectorCallAudit(data: ConnectorCallAuditData): boolean {
 	let delivered = false;
 	const extensionApi = getExtensionApi();
 	if (extensionApi) {

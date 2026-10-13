@@ -18,7 +18,7 @@ import { slashLed } from "./user-prompt.ts";
 import { drainStrandedToolCalls, type DeferredUserMessage, type QueryContext } from "./query-state.ts";
 import { abortSdkQuery } from "./query-teardown.ts";
 
-export const STEERING_DELIVERY_FAILED_MESSAGE = "Claude bridge could not deliver steering to Claude Code. Retry to rebuild from Pi history.";
+const STEERING_DELIVERY_FAILED_MESSAGE = "Claude bridge could not deliver steering to Claude Code. Retry to rebuild from Pi history.";
 
 /** Whether `id` answers a call this query registered or handed to Pi. A
  *  forwarded id is always legitimate even after the per-message records

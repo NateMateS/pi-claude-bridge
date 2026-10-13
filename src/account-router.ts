@@ -165,7 +165,7 @@ export function accountSessionScope(profile: ClaudeAccountRoute | undefined): Ac
 		: {};
 }
 
-export function commitsVisibleOutput(event: AssistantMessageEvent): boolean {
+function commitsVisibleOutput(event: AssistantMessageEvent): boolean {
 	if (event.type === "text_delta" || event.type === "thinking_delta" || event.type === "toolcall_delta") {
 		return event.delta.length > 0;
 	}

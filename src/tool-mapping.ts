@@ -14,7 +14,7 @@ import { MCP_SERVER_NAME, MCP_TOOL_PREFIX } from "./skills.ts";
 // fits the limit; every map back to Pi yields the original name.
 
 /** Longest name the Anthropic API accepts for a tool (measured, CC 2.1.283). */
-export const MAX_QUALIFIED_TOOL_NAME = 128;
+const MAX_QUALIFIED_TOOL_NAME = 128;
 const MAX_ALIAS_LENGTH = MAX_QUALIFIED_TOOL_NAME - MCP_TOOL_PREFIX.length;
 const SAFE_TOOL_NAME = /^[A-Za-z0-9_-]+$/;
 const HASH_LENGTH = 8;

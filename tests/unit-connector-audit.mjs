@@ -4,7 +4,7 @@
 // CustomEntry per call, never a content block, never the payload.
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { noteChildExecutedToolResults } from "../src/index.ts";
+import { noteChildExecutedToolResults } from "../src/assistant-stream.ts";
 import {
 	CONNECTOR_CALL_CUSTOM_TYPE,
 	connectorResultByteSize,

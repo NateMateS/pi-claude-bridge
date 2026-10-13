@@ -15,8 +15,9 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { forkSession, getSessionMessages } from "@anthropic-ai/claude-agent-sdk";
 import { getProjectDir, getSessionPath, parseJsonlFile } from "cc-session-io";
 
-import { __testGetBridgeIntegrityState, __testSetBridgeIntegrityState, __testSetSdkQueryFactory, streamClaudeAgentSdk } from "../src/index.ts";
-import { deleteSharedSessionLane, getSharedSession, setExtensionApi, setSharedSession } from "../src/bridge-state.ts";
+import { streamClaudeAgentSdk } from "../src/index.ts";
+import { __testGetBridgeIntegrityState, __testSetBridgeIntegrityState, deleteSharedSessionLane, getSharedSession, setExtensionApi, setSharedSession } from "../src/bridge-state.ts";
+import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { historyDigest } from "../src/history-digest.ts";
 import { __testSetForkSession } from "../src/native-fork.ts";
 import { __testForkLaneCount, deleteQueryLane, laneInUse, resetStack } from "../src/query-state.ts";

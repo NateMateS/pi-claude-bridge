@@ -21,8 +21,9 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Type } from "@earendil-works/pi-ai";
 import { Agent } from "../node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-agent-core/dist/index.js";
 
-import { __testGetBridgeIntegrityState, __testSetBridgeIntegrityState, __testSetSdkQueryFactory, onPiHistoryReplaced, streamClaudeAgentSdk } from "../src/index.ts";
-import { __testSharedSessionLaneCount, setExtensionApi } from "../src/bridge-state.ts";
+import { onPiHistoryReplaced, streamClaudeAgentSdk } from "../src/index.ts";
+import { __testGetBridgeIntegrityState, __testSetBridgeIntegrityState, __testSharedSessionLaneCount, setExtensionApi } from "../src/bridge-state.ts";
+import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { UNVERIFIED_HISTORY_DIGEST } from "../src/history-digest.ts";
 import { __testQueryLaneCount, ctx, resetStack } from "../src/query-state.ts";
 import * as queryState from "../src/query-state.ts";

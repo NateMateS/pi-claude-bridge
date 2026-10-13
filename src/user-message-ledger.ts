@@ -63,7 +63,7 @@ function userTimestamp(message: UserLike): number | undefined {
 /** Stable identity of a user message: timestamp plus a content digest. A
  *  message without a usable timestamp gets a content-only key, which can only
  *  ever match an owned message that also had none. */
-export function userMessageIdentity(message: UserLike): string {
+function userMessageIdentity(message: UserLike): string {
 	const timestamp = userTimestamp(message);
 	return `${timestamp === undefined ? "-" : `t${timestamp}`}:${contentDigest(message.content)}`;
 }

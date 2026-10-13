@@ -67,7 +67,7 @@ import type { McpResult } from "./extract-tool-results.ts";
 import { isDraft2020Schema } from "./json-schema-2020.ts";
 import { mcpToolAliases } from "./tool-mapping.ts";
 
-export const RELIST_TIMEOUT_MS = 2_000;
+const RELIST_TIMEOUT_MS = 2_000;
 /** Claude Code's per-call wall-clock limit for this server. CC applies
  *  `timeout ?? MCP_TOOL_TIMEOUT ?? 1e8 ms` to in-process SDK servers too, and a
  *  user's shell commonly exports MCP_TOOL_TIMEOUT for other servers (e.g.
@@ -76,7 +76,7 @@ export const RELIST_TIMEOUT_MS = 2_000;
  *  and the real result Pi produces later is orphaned. A Pi tool's lifetime is
  *  Pi's to decide (abort, the tool's own timeout), so the limit is set to CC's
  *  own ceiling (the largest timer delay it accepts), which no Pi tool reaches. */
-export const PI_TOOL_CALL_TIMEOUT_MS = 2_147_483_647;
+const PI_TOOL_CALL_TIMEOUT_MS = 2_147_483_647;
 /** The `_meta` key under which Claude Code sends a tools/call's tool_use id. */
 export const CLAUDE_CODE_TOOL_USE_ID = "claudecode/toolUseId";
 

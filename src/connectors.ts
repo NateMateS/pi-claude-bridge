@@ -536,7 +536,7 @@ function connectorWriteDenyOutput(toolName: string) {
 // only exist if this allowlist lets the call execute. Denying the canonical
 // spellings didn't just remove discovery; it silently emptied that audit
 // trail too.
-export function isAllowlistedConnectorSessionTool(name: string): boolean {
+function isAllowlistedConnectorSessionTool(name: string): boolean {
 	return name.startsWith(MCP_TOOL_PREFIX)
 		|| name.startsWith(CONNECTOR_NS_PREFIX)
 		|| CONNECTOR_DISCOVERY_TOOL_NAMES.has(name);
@@ -733,7 +733,7 @@ export function connectorMcpServers(inventory: ConnectorInventory): Record<strin
  * connector declarations while leaving connectors themselves enabled. Without
  * declarations, connector loading races the turn-1 manifest.
  */
-export function connectorDeclarationsDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
+function connectorDeclarationsDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
 	const v = (env.CLAUDE_BRIDGE_CONNECTOR_DECLARE ?? "").trim().toLowerCase();
 	return v === "off" || v === "0" || v === "false" || v === "no";
 }

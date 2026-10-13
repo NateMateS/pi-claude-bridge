@@ -8,8 +8,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { __testSetBridgeIntegrityState, __testSetSdkQueryFactory, preflightClaudeExecutable, spawnClaudeCodeWithDiagnostics, streamClaudeAgentSdk, wrapClaudeSpawnErrorForSdk } from "../src/index.ts";
-import { setExtensionApi } from "../src/bridge-state.ts";
+import { streamClaudeAgentSdk } from "../src/index.ts";
+import { __testSetBridgeIntegrityState, setExtensionApi } from "../src/bridge-state.ts";
+import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
+import { preflightClaudeExecutable, spawnClaudeCodeWithDiagnostics, wrapClaudeSpawnErrorForSdk } from "../src/claude-executable.ts";
 import { resetStack } from "../src/query-state.ts";
 
 // The agent loop of the Pi the owner runs, when installed here.

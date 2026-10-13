@@ -23,6 +23,7 @@ import { tsImport } from "tsx/esm/api";
 
 import * as debugBridge from "../src/index.ts";
 import { setSharedSession } from "../src/bridge-state.ts";
+import { conversationFingerprint } from "../src/session-persistence.ts";
 import { loadConfig, recordProjectTrust } from "../src/config.ts";
 import { noteAnomaly } from "../src/agent-notice.ts";
 import { ctx, isForkLane, resetStack } from "../src/query-state.ts";
@@ -283,7 +284,7 @@ describe("agent notices", () => {
 		// a fork lane of its own.
 		runInRequestLane(owner, () => setSharedSession({
 			sessionId: "11111111-1111-4111-8111-111111111111", cursor: 2, cwd: process.cwd(),
-			conversationFingerprint: debugBridge.conversationFingerprint([system, user("the session's own opener")]), historyDigest: "h1:own",
+			conversationFingerprint: conversationFingerprint([system, user("the session's own opener")]), historyDigest: "h1:own",
 		}));
 		const steerPulled = Promise.withResolvers();
 		const failQuery = Promise.withResolvers();

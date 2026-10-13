@@ -28,13 +28,9 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { AssistantMessageFrameEncoder, Type } from "@earendil-works/pi-ai";
 import { SessionManager, convertToLlm } from "@earendil-works/pi-coding-agent";
 import { runAgentLoop, runAgentLoopContinue } from "../node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-agent-core/dist/index.js";
-import {
-	__testGetBridgeIntegrityState,
-	__testSetBridgeIntegrityState,
-	__testSetSdkQueryFactory,
-	streamClaudeAgentSdk,
-} from "../src/index.ts";
-import { setExtensionApi } from "../src/bridge-state.ts";
+import { streamClaudeAgentSdk } from "../src/index.ts";
+import { __testGetBridgeIntegrityState, __testSetBridgeIntegrityState, setExtensionApi } from "../src/bridge-state.ts";
+import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { ctx, resetStack } from "../src/query-state.ts";
 import { runInRequestLane } from "../src/request-lane.ts";
 import { encodeLikePi } from "./lib/pi-frame-consumer.mjs";

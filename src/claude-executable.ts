@@ -62,17 +62,17 @@ function displayValue(value: unknown): string {
 }
 
 // The bridge's own Claude Code error classes (by name: they are plain Errors).
-export const CLAUDE_EXECUTABLE_PREFLIGHT_ERROR_NAME = "ClaudeExecutablePreflightError";
-export const CLAUDE_SPAWN_DIAGNOSTIC_ERROR_NAME = "ClaudeSpawnDiagnosticError";
+const CLAUDE_EXECUTABLE_PREFLIGHT_ERROR_NAME = "ClaudeExecutablePreflightError";
+const CLAUDE_SPAWN_DIAGNOSTIC_ERROR_NAME = "ClaudeSpawnDiagnosticError";
 /** The codes those errors set that are not errno names. */
-export const CLAUDE_SPAWN_FAILED_CODE = "CLAUDE_BRIDGE_SPAWN_FAILED";
-export const CLAUDE_SPAWN_UNKNOWN_CODE = "SPAWN_ERROR";
+const CLAUDE_SPAWN_FAILED_CODE = "CLAUDE_BRIDGE_SPAWN_FAILED";
+const CLAUDE_SPAWN_UNKNOWN_CODE = "SPAWN_ERROR";
 /** How every ClaudeSpawnDiagnosticError message begins. The SDK does not
  *  throw that error itself: it throws "Failed to spawn Claude Code process: "
  *  plus the message (or "Cannot write to process that exited with error: "
  *  plus that), after a redaction that rewrites only credential tokens. So the
  *  wording, not the class, is what reaches the query's catch. */
-export const CLAUDE_SPAWN_FAILED_WORDING = "Claude Code spawn failed: ";
+const CLAUDE_SPAWN_FAILED_WORDING = "Claude Code spawn failed: ";
 
 function makeClaudePreflightError(
 	summary: string,
@@ -100,7 +100,7 @@ function makeClaudePreflightError(
 	return error;
 }
 
-export function classifyClaudeExecutableBytes(bytes: Uint8Array): ClaudeExecutableFileType {
+function classifyClaudeExecutableBytes(bytes: Uint8Array): ClaudeExecutableFileType {
 	if (bytes.length === 0) return "empty";
 	if (bytes.length >= 2 && bytes[0] === 0x23 && bytes[1] === 0x21) return "shebang-script";
 	if (bytes.length >= 4 && bytes[0] === 0x7f && bytes[1] === 0x45 && bytes[2] === 0x4c && bytes[3] === 0x46) return "elf";

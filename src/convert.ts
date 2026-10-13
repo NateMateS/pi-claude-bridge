@@ -9,7 +9,7 @@ import type { SystemNotes } from "./system-notes.ts";
 
 export const PROVIDER_ID = "pi-claude";
 
-export const PI_TO_SDK_TOOL_NAME: Record<string, string> = {
+const PI_TO_SDK_TOOL_NAME: Record<string, string> = {
 	read: "Read", write: "Write", edit: "Edit", bash: "Bash",
 };
 
@@ -175,7 +175,7 @@ export function unreplayableTrailingTurns(messages: PiMessage[]): Set<number> {
 	return turns;
 }
 
-export const UNREPLAYED_TURN_NOTE_HEADER = "[Claude bridge: one of your earlier replies could not be replayed as-is, because part of its thinking was cut off. This note records what that reply said and did, in order.]";
+const UNREPLAYED_TURN_NOTE_HEADER = "[Claude bridge: one of your earlier replies could not be replayed as-is, because part of its thinking was cut off. This note records what that reply said and did, in order.]";
 
 /** A piece of a note: a line of text, or an image block. */
 type NotePart = string | ContentBlock;
