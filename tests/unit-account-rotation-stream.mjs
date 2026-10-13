@@ -15,11 +15,10 @@ import {
 	probeClaudeAccountProfile,
 	streamClaudeAgentSdk,
 } from "../src/index.ts";
-import * as piAi from "@earendil-works/pi-ai";
 import { Type } from "@earendil-works/pi-ai";
 import { runAgentLoop } from "../node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-agent-core/dist/index.js";
 import { buildModels } from "../src/models.ts";
-import { resolveGetModels } from "../src/pi-ai-compat.ts";
+import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
 import { buildNativeProvider } from "../src/native-provider.ts";
 import { RATE_LIMIT_TOKEN } from "../src/rate-limit.ts";
 import { setExtensionApi } from "../src/bridge-state.ts";
@@ -862,8 +861,7 @@ describe("managed account stream rotation", () => {
 
 	it("selects registered Fable 5.1 without skipping another managed account", async () => {
 		const observed = observedState();
-		const getModels = await resolveGetModels(piAi);
-		const provider = buildNativeProvider(piAi, buildModels(getModels("anthropic")), streamClaudeAgentSdk);
+		const provider = buildNativeProvider(buildModels(getBuiltinModels("anthropic")), streamClaudeAgentSdk);
 		const fableModel = provider.getModels()[0];
 		assert.equal(fableModel.name, "Claude Fable 5.1");
 		globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL] = makeRouter(observed);

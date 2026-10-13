@@ -1,4 +1,5 @@
 import {
+	createAssistantMessageEventStream,
 	getCurrentSystemMessage,
 	getCurrentSystemPrompt,
 	getCurrentTools,
@@ -9,7 +10,7 @@ import {
 	type SimpleStreamOptions,
 	type Tool,
 } from "@earendil-works/pi-ai";
-import * as piAi from "@earendil-works/pi-ai";
+import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
 import { type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { ContentBlockParam, MessageParam } from "@anthropic-ai/sdk/resources";
@@ -24,9 +25,8 @@ import { answersKnownCall, deliverSteerBeforeResults, resolveToolResults } from 
 import { abortSdkQuery, closeSdkQuery, teardownQuery } from "./query-teardown.ts";
 import { loadConfig, recordProjectTrust } from "./config.ts";
 import { hasClaudeCredentials } from "./auth-presence.ts";
-import { NATIVE_PROVIDER_UNSUPPORTED_MESSAGE, buildNativeProvider, supportsNativeProvider } from "./native-provider.ts";
+import { buildNativeProvider } from "./native-provider.ts";
 import { CLAUDE_CODE_TOOL_USE_ID, ServedToolServer, type ServedToolHandler } from "./served-tools.ts";
-import { resolveGetModels } from "./pi-ai-compat.ts";
 import { contentShape, debug, diagDump, makeCliDebugOptions, moduleInstanceId, parseErrorShape } from "./debug.ts";
 import { logVersions } from "./versions.ts";
 import { noteAnomaly, notePromptSource, takeAgentNotice } from "./agent-notice.ts";
@@ -74,7 +74,7 @@ export { __testGetBridgeIntegrityState, __testSetBridgeIntegrityState, INTEGRITY
 export { CONNECTOR_CALL_CUSTOM_TYPE, connectorResultByteSize, flushConnectorCallAudit, recordConnectorCallResult, setConnectorCallAuditSink, type ConnectorCallAuditData, type ConnectorCallAuditSink, type ConnectorCallOutcome } from "./connector-audit.ts";
 export { CLAUDE_AI_CONNECTOR_TOOL_PATTERNS, connectorMcpServers, connectorDeclarationsDisabled, CLAUDE_BRIDGE_TOOL_ISOLATION, CONNECTOR_DISCOVERY_TOOLS, CONNECTOR_WRITE_TOOLS, DISALLOWED_BUILTIN_TOOLS, connectorBuiltinAllowlistHook, connectorQueryOptions, connectorWriteDenyHook, connectorWriteModeFor, connectorWriteModeFromEnv, connectorsEnabledFor, connectorsEnabledFromEnv, denyAllToolsHook, isAllowlistedConnectorSessionTool, isChildExecutedTool, isChildInternalTool, isConnectorTool, isConnectorWriteTool, settingSourcesForQuery, toolIsolationForQuery } from "./connectors.ts";
 export { cancelScheduledSessionPersistence, conversationFingerprint, conversationFingerprintsMatch, planIncrementalPromptBatch, restoreSharedSessionFromPi, shouldRestorePersistedBridgeEntry } from "./session-persistence.ts";
-export { NATIVE_PROVIDER_UNSUPPORTED_MESSAGE, buildNativeProvider, claudeAuthSourceLabel, supportsNativeProvider } from "./native-provider.ts";
+export { buildNativeProvider, claudeAuthSourceLabel } from "./native-provider.ts";
 export { DEFAULT_STREAM_IDLE_TIMEOUT_MS, STREAM_IDLE_BACKOFF_HINT_MS, STREAM_IDLE_TIMEOUT_ENV, buildStreamIdleTimeoutErrorMessage, createStreamIdleWatchdog, streamIdleTimeoutMsFromEnv, type StreamIdleTimeoutInfo, type StreamIdleWatchdog, type StreamIdleWatchdogState } from "./stream-idle-watchdog.ts";
 export { ALLOWED_RATE_LIMIT_WARNING_UTILIZATION_THRESHOLD, formatAllowedRateLimitWarning, formatResetTimestamp, isUsageLimitMessage, normalizeRateLimitUtilization, resetTimestampMs, uniqueNonEmptyLines } from "./rate-limit.ts";
 export { isPiDispatchable, mapToolName } from "./tool-mapping.ts";
@@ -96,14 +96,6 @@ export {
 	type ClaudeAccountRouterV1,
 	type ClaudeBridgeAccountHostV1,
 } from "./account-router.ts";
-
-// Compat (#2): use factory if available (pi-ai ≥0.66), else fall back to constructor (gsd-pi etc.)
-const _piAi = piAi as any;
-const getModels = await resolveGetModels(_piAi) as (provider: string) => Array<Model<any>>;
-const newAssistantMessageEventStream: () => AssistantMessageEventStream =
-	typeof _piAi.createAssistantMessageEventStream === "function"
-		? _piAi.createAssistantMessageEventStream
-		: () => new _piAi.AssistantMessageEventStream();
 
 // --- Constants ---
 
@@ -130,14 +122,14 @@ const newAssistantMessageEventStream: () => AssistantMessageEventStream =
 //
 // Both are released on session_shutdown (incl. /reload) by releaseProviderTokens
 // so the next module load starts clean. See applyProviderRegistration for the
-// native (pi >=0.81) upsert flow.
+// upsert flow.
 const PRIMARY_INSTANCE_KEY = Symbol.for("claude-bridge:primaryInstance");
 const ACTIVE_STREAM_SIMPLE_KEY = Symbol.for("claude-bridge:activeStreamSimple");
 // Deliberately NOT Symbol.for: rotation state rides options between the retry
 // re-entry and the original call within ONE module instance only.
 const ROTATION_STATE_KEY = Symbol("claude-bridge:rotationState");
 
-/** Hard cap on account-rotation attempts per request (CHANGELOG 3.0.0). */
+/** Hard cap on account-rotation attempts per request. */
 const MAX_ROTATION_ATTEMPTS = 16;
 
 interface RotationRequestState {
@@ -152,8 +144,7 @@ type BridgeStreamOptions = SimpleStreamOptions & {
 	[ROTATION_STATE_KEY]?: RotationRequestState;
 };
 
-// MODELS is buildModels(getModels("anthropic")) — projection kept in models.js.
-const MODELS = buildModels(getModels("anthropic"));
+const MODELS = buildModels(getBuiltinModels("anthropic"));
 
 
 
@@ -309,13 +300,6 @@ function toolNameManifest(aliases: Map<string, string>): {
 	}
 	return { customToolNameToSdk, customToolNameToPi };
 }
-
-// finalizeToolUseTurnFromMcpInvocation moved to assistant-stream.ts: it is now
-// the grace-timer ACTION armed by scheduleToolUseTurnEnd rather than an
-// immediate end. The CLI invokes MCP handlers before message_delta arrives on
-// every tool-use turn, and message_delta is what carries the real output-token
-// count — ending the pi stream at handler invocation is what froze pi's
-// per-turn output figures at the message_start placeholders (1–7 tokens).
 
 // The MCP handler that bridges one pi tool to the SDK. Each handler
 // blocks on a Promise until pi delivers the tool result via streamSimple.
@@ -524,28 +508,22 @@ function releaseProviderTokens(event: string): void {
 	}
 }
 
-// Native (pi >=0.81) provider registration. Run at extension load, on every
-// session_start, and at pre-spawn.
-//
-// 2.x registers UNCONDITIONALLY (once primary): credential-driven availability
-// is the provider's own auth.check/resolve reporting configured-ness, so pi
-// hides/shows claude-bridge models itself — the 1.x register/unregister state
-// machine (decideRegistration) is gone. What each trigger does now:
+// Provider registration. Run at extension load, on every session_start, and at
+// pre-spawn. The primary instance registers unconditionally: credential-driven
+// availability is the provider's own auth.check/resolve reporting
+// configured-ness, so pi hides/shows claude-bridge models itself. What each
+// trigger does:
 //   - load: build + register the provider (queued by the loader until bindCore).
 //   - session_start: re-upsert the SAME provider object. registerNativeProvider
 //     is upsert-by-id and kicks pi's model-snapshot/availability refresh, so a
 //     `claude login`/logout since the last session boundary is reflected
-//     deterministically — the same guarantee the 1.x re-check gave — without
-//     depending on pi's own refresh cadence.
+//     deterministically, without depending on pi's own refresh cadence.
 //   - pre-spawn: same re-upsert, from the fail-fast path, so a mid-session
 //     logout also flips availability at first use.
 // Non-primary instances (subagents) never touch registration: pi's native
 // registry REPLACES by id, so an unguarded subagent re-register would swap in
 // its own streamSimple — the exact split-brain the tokens exist to prevent.
-// On a pre-0.81 host the extension declines loudly (once) instead of
-// registering wrongly through the legacy overload.
 let nativeProviderInstance: unknown;
-let notifiedNativeUnsupported = false;
 
 function applyProviderRegistration(trigger: string): void {
 	const pi = getExtensionApi();
@@ -554,14 +532,6 @@ function applyProviderRegistration(trigger: string): void {
 	const isPrimary = claimPrimaryInstance();
 	if (!isPrimary) {
 		debug(`${trigger}: registration noop — non-primary instance (module=${moduleInstanceId})`);
-		return;
-	}
-	if (!supportsNativeProvider(_piAi)) {
-		debug(`${trigger}: host pi-ai lacks createProvider; refusing to register (module=${moduleInstanceId})`);
-		if (!notifiedNativeUnsupported) {
-			notifiedNativeUnsupported = true;
-			safeNotify(NATIVE_PROVIDER_UNSUPPORTED_MESSAGE, "error");
-		}
 		return;
 	}
 	const credentialed = hasClaudeCredentials(unmanagedClaudeEnv()) || Boolean(resolveClaudeAccountRouter());
@@ -577,7 +547,6 @@ function applyProviderRegistration(trigger: string): void {
 	g[ACTIVE_STREAM_SIMPLE_KEY] = streamClaudeAgentSdk;
 	try {
 		nativeProviderInstance ??= buildNativeProvider(
-			_piAi,
 			MODELS,
 			streamClaudeAgentSdk as (...args: unknown[]) => unknown,
 			process.env,
@@ -716,7 +685,7 @@ function streamClaudeAgentSdkInLane(model: Model<any>, context: Context, options
 	// no .finally will ask. Ask here, under the same rule, and rethrow the
 	// error unchanged: a lane whose query or its replacement still runs, or
 	// that holds a failure for a later callback, is kept.
-	const stream = newAssistantMessageEventStream();
+	const stream = createAssistantMessageEventStream();
 	const timing = inherited ?? startRequestTiming(stream, laneId, model.id, context.messages.length);
 	try {
 		return streamRequestInLane(model, context, options, laneId, releaseEphemeralLane, stream, timing);
@@ -2117,7 +2086,7 @@ export default function (pi: ExtensionAPI) {
 
 	// --- Provider ---
 	//
-	// Native registration (pi >=0.81): register unconditionally; the provider's
+	// Register unconditionally; the provider's
 	// own auth check/resolve report whether Claude credentials exist, so pi
 	// hides claude-bridge models while no account is connected and shows them
 	// when one appears. session_start and pre-spawn re-upsert the provider to

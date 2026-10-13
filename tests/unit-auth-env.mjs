@@ -73,8 +73,8 @@ async function collect(stream) {
 
 describe("Anthropic credentials in the parent environment", () => {
 	it("count for availability and the source label only with inheritAnthropicEnv", async () => {
-		const keyOnly = buildNativeProvider(piAi, MODELS, () => {}, { CLAUDE_CONFIG_DIR: loggedOut, ANTHROPIC_API_KEY: "sentinel" });
-		const keyAndLogin = buildNativeProvider(piAi, MODELS, () => {}, { CLAUDE_CONFIG_DIR: loggedIn, ANTHROPIC_API_KEY: "sentinel" });
+		const keyOnly = buildNativeProvider(MODELS, () => {}, { CLAUDE_CONFIG_DIR: loggedOut, ANTHROPIC_API_KEY: "sentinel" });
+		const keyAndLogin = buildNativeProvider(MODELS, () => {}, { CLAUDE_CONFIG_DIR: loggedIn, ANTHROPIC_API_KEY: "sentinel" });
 
 		assert.equal(await keyOnly.auth.apiKey.check({ ctx: {} }), undefined, "a stripped key is not a credential");
 		assert.equal(await keyOnly.auth.apiKey.resolve({ ctx: {} }), undefined);

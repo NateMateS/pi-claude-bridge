@@ -6,14 +6,12 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
-import * as piAi from "@earendil-works/pi-ai";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
-import { resolveGetModels } from "../src/pi-ai-compat.ts";
+import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
 import { buildModels } from "../src/models.ts";
 import { buildClaudeQueryOptions } from "../src/query-options.ts";
 
-const getModels = await resolveGetModels(piAi);
-const MODELS = buildModels(getModels("anthropic")).map((m) => ({ ...m, api: "claude-bridge", provider: "pi-claude" }));
+const MODELS = buildModels(getBuiltinModels("anthropic")).map((m) => ({ ...m, api: "claude-bridge", provider: "pi-claude" }));
 const modelById = (id) => {
 	const model = MODELS.find((m) => m.id === id);
 	assert.ok(model, `model ${id} is registered`);

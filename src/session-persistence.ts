@@ -29,7 +29,7 @@ const BRIDGE_SESSION_CUSTOM_TYPE = "claude-bridge-session";
 // Persisted shape: SessionState MINUS claudeConfigDir. Config-dir paths are
 // account-identifying and travel with shared session archives, so only the
 // opaque accountProfileId is written; the dir is re-derived via the router on
-// restore (no back-compat reader for older shapes — see CHANGELOG 3.0.0).
+// restore. Older persisted shapes are not read.
 interface PersistedBridgeSessionState extends Omit<SessionState, "claudeConfigDir"> {
 	fingerprint: string;
 	piSessionId?: string;

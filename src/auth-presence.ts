@@ -7,11 +7,9 @@
 // request fails at spawn time.
 //
 // This module answers one pure question: hasClaudeCredentials() — are real
-// credentials present RIGHT NOW? Since 2.0 it feeds the native provider's
-// auth check/resolve (native-provider.ts) and the pre-spawn fail-fast, rather
-// than gating register/unregister transitions (the 1.x decideRegistration
-// state machine is gone — registration is unconditional and pi hides
-// unconfigured providers' models itself).
+// credentials present RIGHT NOW? It feeds the provider's auth check/resolve
+// (native-provider.ts), which is how pi hides unconfigured providers' models,
+// and the pre-spawn fail-fast.
 //
 // SECURITY: this module only ever checks for the EXISTENCE of credentials — a
 // file's presence, an env var being non-empty, a settings key being a non-empty
