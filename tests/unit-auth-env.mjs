@@ -12,6 +12,7 @@ import { streamClaudeAgentSdk } from "../src/index.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { buildNativeProvider } from "../src/native-provider.ts";
 import { resetStack } from "../src/query-state.ts";
+import { collect, fakeQuery } from "./lib/stream-harness.mjs";
 
 const MODELS = [
 	{ id: "claude-haiku-4-5", name: "Claude Haiku 4.5", reasoning: false, input: ["text"], contextWindow: 200000, maxTokens: 64000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
@@ -66,12 +67,6 @@ function optIn() {
 	writeFileSync(join(root, "agent", "claude-bridge.json"), JSON.stringify({ provider: { inheritAnthropicEnv: true } }));
 }
 
-async function collect(stream) {
-	const events = [];
-	for await (const event of stream) events.push(event);
-	return events;
-}
-
 describe("Anthropic credentials in the parent environment", () => {
 	it("count for availability and the source label only with inheritAnthropicEnv", async () => {
 		const keyOnly = buildNativeProvider(MODELS, () => {}, { CLAUDE_CONFIG_DIR: loggedOut, ANTHROPIC_API_KEY: "sentinel" });
@@ -92,14 +87,10 @@ describe("Anthropic credentials in the parent environment", () => {
 		const spawned = [];
 		__testSetSdkQueryFactory((input) => {
 			spawned.push(input.options);
-			return {
-				async *[Symbol.asyncIterator]() {
-					yield { type: "system", subtype: "init", session_id: "auth-env-session" };
-					yield { type: "result", subtype: "success", result: "ok" };
-				},
-				close() {},
-				async interrupt() {},
-			};
+			return fakeQuery(async function* () {
+				yield { type: "system", subtype: "init", session_id: "auth-env-session" };
+				yield { type: "result", subtype: "success", result: "ok" };
+			});
 		});
 
 		const refused = await collect(streamClaudeAgentSdk(model, context, { sessionId: "auth-env-default" }));

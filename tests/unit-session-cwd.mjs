@@ -13,6 +13,7 @@ import { __testSetBridgeIntegrityState, setExtensionApi } from "../src/bridge-st
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { resetStack } from "../src/query-state.ts";
 import { __testCancelAllScheduledSessionPersistence } from "../src/session-persistence.ts";
+import { fakeQuery } from "./lib/stream-harness.mjs";
 
 const model = { id: "claude-haiku-4-5", api: "claude-bridge", provider: "pi-claude", cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
 const CHILD = "child-session";
@@ -30,15 +31,11 @@ beforeEach(() => {
 	cwds = [];
 	__testSetSdkQueryFactory(({ options }) => {
 		cwds.push(options.cwd);
-		return {
-			async *[Symbol.asyncIterator]() {
-				yield { type: "system", subtype: "init", session_id: `claude-${cwds.length}` };
-				yield { type: "assistant", message: { content: [{ type: "text", text: "ok" }] } };
-				yield { type: "result", subtype: "success", result: "ok" };
-			},
-			close() {},
-			async interrupt() {},
-		};
+		return fakeQuery(async function* () {
+			yield { type: "system", subtype: "init", session_id: `claude-${cwds.length}` };
+			yield { type: "assistant", message: { content: [{ type: "text", text: "ok" }] } };
+			yield { type: "result", subtype: "success", result: "ok" };
+		});
 	});
 });
 

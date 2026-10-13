@@ -21,6 +21,7 @@ import { __testSetBridgeIntegrityState, setExtensionApi } from "../src/bridge-st
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { resetStack } from "../src/query-state.ts";
 import { __testSetSdkSettleGraceMs } from "../src/query-teardown.ts";
+import { collect, fakeQuery } from "./lib/stream-harness.mjs";
 
 const model = {
 	id: "claude-haiku-4-5",
@@ -40,12 +41,6 @@ const ARGS = { text: "same" };
 const SESSION = "cut-tool-call-session";
 const settle = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const forever = () => new Promise(() => {});
-
-async function collect(stream) {
-	const events = [];
-	for await (const event of stream) events.push(event);
-	return events;
-}
 
 const streamEvent = (event) => ({ type: "stream_event", event });
 const messageStart = (id) => streamEvent({ type: "message_start", message: { id, model: model.id, usage: { input_tokens: 1 } } });
@@ -79,21 +74,17 @@ const FINAL_REPLY = [
 function installFakeClaudeCode(observed, script) {
 	__testSetSdkQueryFactory(({ options }) => {
 		let closed = false;
-		return {
-			async *[Symbol.asyncIterator]() {
-				const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-				await options.mcpServers["custom-tools"].instance.connect(serverTransport);
-				const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
-				await client.connect(clientTransport);
-				yield { type: "system", subtype: "init", session_id: SESSION };
-				for await (const message of script(client, observed)) {
-					if (closed) return;
-					yield message;
-				}
-			},
-			close() { closed = true; },
-			async interrupt() { closed = true; },
-		};
+		return fakeQuery(async function* () {
+			const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+			await options.mcpServers["custom-tools"].instance.connect(serverTransport);
+			const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
+			await client.connect(clientTransport);
+			yield { type: "system", subtype: "init", session_id: SESSION };
+			for await (const message of script(client, observed)) {
+				if (closed) return;
+				yield message;
+			}
+		}, () => { closed = true; });
 	});
 }
 

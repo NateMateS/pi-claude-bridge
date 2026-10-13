@@ -28,6 +28,7 @@ import { resetStack } from "../src/query-state.ts";
 import { runInRequestLane } from "../src/request-lane.ts";
 import { consumeLikePi } from "./lib/pi-frame-consumer.mjs";
 import { withAgentNotices } from "./lib/agent-notices.mjs";
+import { fakeQuery } from "./lib/stream-harness.mjs";
 
 const model = {
 	id: "claude-haiku-4-5",
@@ -99,19 +100,15 @@ function installFakeClaudeCode(tail, { stall = false } = {}) {
 	__testSetSdkQueryFactory(() => {
 		let closed = false;
 		let wake;
-		return {
-			async *[Symbol.asyncIterator]() {
-				yield { type: "system", subtype: "init", session_id: "failure-frames" };
-				for (const message of [...beforeFailure, ...tail]) {
-					if (closed) return;
-					if (message instanceof Error) throw message;
-					yield message;
-				}
-				if (stall && !closed) await new Promise((resolve) => { wake = resolve; });
-			},
-			close() { closed = true; wake?.(); },
-			async interrupt() { closed = true; wake?.(); },
-		};
+		return fakeQuery(async function* () {
+			yield { type: "system", subtype: "init", session_id: "failure-frames" };
+			for (const message of [...beforeFailure, ...tail]) {
+				if (closed) return;
+				if (message instanceof Error) throw message;
+				yield message;
+			}
+			if (stall && !closed) await new Promise((resolve) => { wake = resolve; });
+		}, () => { closed = true; wake?.(); });
 	});
 }
 
@@ -214,14 +211,10 @@ describe("the user is told what follows a stream idle timeout", () => {
 		// Claude Code starts, then the API never answers.
 		__testSetSdkQueryFactory(() => {
 			let wake;
-			return {
-				async *[Symbol.asyncIterator]() {
-					yield { type: "system", subtype: "init", session_id: "repeat-stall" };
-					await new Promise((resolve) => { wake = resolve; });
-				},
-				close() { wake?.(); },
-				async interrupt() { wake?.(); },
-			};
+			return fakeQuery(async function* () {
+				yield { type: "system", subtype: "init", session_id: "repeat-stall" };
+				await new Promise((resolve) => { wake = resolve; });
+			}, () => { wake?.(); });
 		});
 		const lane = "frames-repeat-stall";
 		runInRequestLane(lane, () => setSharedSession({ sessionId: "earlier-session", cursor: 3, cwd: process.cwd() }));

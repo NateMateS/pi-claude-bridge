@@ -29,6 +29,7 @@ import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { notePromptSource, takeAgentNotice } from "../src/agent-notice.ts";
 import { resetStack } from "../src/query-state.ts";
 import { withAgentNotices } from "./lib/agent-notices.mjs";
+import { collect, fakeQuery } from "./lib/stream-harness.mjs";
 
 const model = {
 	id: "claude-haiku-4-5",
@@ -76,59 +77,49 @@ function textTurn(id, text) {
 function installFakeClaudeCode(observed) {
 	__testSetSdkQueryFactory(({ options }) => {
 		let closed = false;
-		return {
-			async *[Symbol.asyncIterator]() {
-				const serverConfig = options.mcpServers["custom-tools"];
-				const env = options.env ?? {};
-				const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-				await serverConfig.instance.connect(serverTransport);
-				const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
-				await client.connect(clientTransport);
-				yield { type: "system", subtype: "init", session_id: "slow-tool-session" };
-				for (const message of [
-					{ type: "stream_event", event: { type: "message_start", message: { id: "m1", model: model.id, usage: { input_tokens: 1 } } } },
-					{ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "call-1", name: "mcp__custom-tools__slow_tool", input: {} } } },
-					{ type: "stream_event", event: { type: "content_block_stop", index: 0 } },
-					{ type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 5 } } },
-					{ type: "stream_event", event: { type: "message_stop" } },
-				]) {
-					if (closed) return;
-					yield message;
-				}
-				const limits = [
-					{ ms: ccCallLimitMs(serverConfig, env), text: `MCP server "custom-tools" tool "slow_tool" timed out` },
-					{ ms: ccAutoBackgroundMs(env), text: `MCP tool "custom-tools/slow_tool" was moved to the background` },
-				].filter((limit) => limit.ms > 0).sort((a, b) => a.ms - b.ms);
-				let timer;
-				const gaveUp = new Promise((resolve) => { timer = setTimeout(() => resolve({ gaveUp: limits[0].text }), limits[0].ms); });
-				const call = client.callTool({ name: "slow_tool", arguments: {} });
-				const outcome = await Promise.race([call.then((result) => ({ result })), gaveUp]);
-				clearTimeout(timer);
+		return fakeQuery(async function* () {
+			const serverConfig = options.mcpServers["custom-tools"];
+			const env = options.env ?? {};
+			const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+			await serverConfig.instance.connect(serverTransport);
+			const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
+			await client.connect(clientTransport);
+			yield { type: "system", subtype: "init", session_id: "slow-tool-session" };
+			for (const message of [
+				{ type: "stream_event", event: { type: "message_start", message: { id: "m1", model: model.id, usage: { input_tokens: 1 } } } },
+				{ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "call-1", name: "mcp__custom-tools__slow_tool", input: {} } } },
+				{ type: "stream_event", event: { type: "content_block_stop", index: 0 } },
+				{ type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 5 } } },
+				{ type: "stream_event", event: { type: "message_stop" } },
+			]) {
 				if (closed) return;
-				if (outcome.gaveUp) {
-					// CC answers the call itself; the model ends the turn and the SDK
-					// closes the query on its result (string prompt: first result ends input).
-					observed.ccGaveUp = outcome.gaveUp;
-					yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "call-1", content: outcome.gaveUp, is_error: true }] } };
-					for (const message of textTurn("m2", `FAILED ${outcome.gaveUp}`)) yield message;
-					yield { type: "result", subtype: "success", session_id: "slow-tool-session" };
-					return;
-				}
-				const text = outcome.result.content.map((block) => block.text).join("");
-				yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "call-1", content: outcome.result.content }] } };
-				for (const message of textTurn("m2", text)) yield message;
+				yield message;
+			}
+			const limits = [
+				{ ms: ccCallLimitMs(serverConfig, env), text: `MCP server "custom-tools" tool "slow_tool" timed out` },
+				{ ms: ccAutoBackgroundMs(env), text: `MCP tool "custom-tools/slow_tool" was moved to the background` },
+			].filter((limit) => limit.ms > 0).sort((a, b) => a.ms - b.ms);
+			let timer;
+			const gaveUp = new Promise((resolve) => { timer = setTimeout(() => resolve({ gaveUp: limits[0].text }), limits[0].ms); });
+			const call = client.callTool({ name: "slow_tool", arguments: {} });
+			const outcome = await Promise.race([call.then((result) => ({ result })), gaveUp]);
+			clearTimeout(timer);
+			if (closed) return;
+			if (outcome.gaveUp) {
+				// CC answers the call itself; the model ends the turn and the SDK
+				// closes the query on its result (string prompt: first result ends input).
+				observed.ccGaveUp = outcome.gaveUp;
+				yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "call-1", content: outcome.gaveUp, is_error: true }] } };
+				for (const message of textTurn("m2", `FAILED ${outcome.gaveUp}`)) yield message;
 				yield { type: "result", subtype: "success", session_id: "slow-tool-session" };
-			},
-			close() { closed = true; },
-			async interrupt() { closed = true; },
-		};
+				return;
+			}
+			const text = outcome.result.content.map((block) => block.text).join("");
+			yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "call-1", content: outcome.result.content }] } };
+			for (const message of textTurn("m2", text)) yield message;
+			yield { type: "result", subtype: "success", session_id: "slow-tool-session" };
+		}, () => { closed = true; });
 	});
-}
-
-async function collect(stream) {
-	const events = [];
-	for await (const event of stream) events.push(event);
-	return events;
 }
 
 function replyText(events) {
@@ -217,48 +208,44 @@ const QUICK = { name: "quick_tool", description: "Returns at once", parameters: 
 function installGiveUpAnywayClaudeCode(observed) {
 	__testSetSdkQueryFactory(({ options }) => {
 		let closed = false;
-		return {
-			async *[Symbol.asyncIterator]() {
-				const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-				await options.mcpServers["custom-tools"].instance.connect(serverTransport);
-				const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
-				await client.connect(clientTransport);
-				const toolUse = (messageId, id, name) => [
-					{ type: "stream_event", event: { type: "message_start", message: { id: messageId, model: model.id, usage: { input_tokens: 1 } } } },
-					{ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "tool_use", id, name: `mcp__custom-tools__${name}`, input: {} } } },
-					{ type: "stream_event", event: { type: "content_block_stop", index: 0 } },
-					{ type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 5 } } },
-					{ type: "stream_event", event: { type: "message_stop" } },
-				];
-				yield { type: "system", subtype: "init", session_id: "give-up-session" };
-				for (const message of toolUse("m1", "call-1", SLOW.name)) {
-					if (closed) return;
-					yield message;
-				}
-				// The abandoned call's MCP answer arrives later and is discarded, as CC does.
-				// Short request timeouts: a failing run must end, not wait out the MCP
-				// client's 60 s default with these calls still pending.
-				observed.firstCall = client.callTool({ name: SLOW.name, arguments: {} }, undefined, { timeout: 5_000 }).catch(() => undefined);
-				await observed.giveUpGate;
+		return fakeQuery(async function* () {
+			const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+			await options.mcpServers["custom-tools"].instance.connect(serverTransport);
+			const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
+			await client.connect(clientTransport);
+			const toolUse = (messageId, id, name) => [
+				{ type: "stream_event", event: { type: "message_start", message: { id: messageId, model: model.id, usage: { input_tokens: 1 } } } },
+				{ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "tool_use", id, name: `mcp__custom-tools__${name}`, input: {} } } },
+				{ type: "stream_event", event: { type: "content_block_stop", index: 0 } },
+				{ type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 5 } } },
+				{ type: "stream_event", event: { type: "message_stop" } },
+			];
+			yield { type: "system", subtype: "init", session_id: "give-up-session" };
+			for (const message of toolUse("m1", "call-1", SLOW.name)) {
 				if (closed) return;
-				const gaveUp = `MCP server "custom-tools" tool "${SLOW.name}" timed out after 1s`;
-				yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "call-1", content: gaveUp, is_error: true }] } };
-				// Real CC yields the completed assistant message alongside the partials.
-				yield { type: "assistant", message: { id: "m2", model: model.id, role: "assistant", content: [{ type: "tool_use", id: "call-2", name: `mcp__custom-tools__${QUICK.name}`, input: {} }] } };
-				for (const message of toolUse("m2", "call-2", QUICK.name)) {
-					if (closed) return;
-					yield message;
-				}
-				const second = await client.callTool({ name: QUICK.name, arguments: {} }, undefined, { timeout: 5_000 });
-				observed.secondResult = second;
+				yield message;
+			}
+			// The abandoned call's MCP answer arrives later and is discarded, as CC does.
+			// Short request timeouts: a failing run must end, not wait out the MCP
+			// client's 60 s default with these calls still pending.
+			observed.firstCall = client.callTool({ name: SLOW.name, arguments: {} }, undefined, { timeout: 5_000 }).catch(() => undefined);
+			await observed.giveUpGate;
+			if (closed) return;
+			const gaveUp = `MCP server "custom-tools" tool "${SLOW.name}" timed out after 1s`;
+			yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "call-1", content: gaveUp, is_error: true }] } };
+			// Real CC yields the completed assistant message alongside the partials.
+			yield { type: "assistant", message: { id: "m2", model: model.id, role: "assistant", content: [{ type: "tool_use", id: "call-2", name: `mcp__custom-tools__${QUICK.name}`, input: {} }] } };
+			for (const message of toolUse("m2", "call-2", QUICK.name)) {
 				if (closed) return;
-				yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "call-2", content: second.content, is_error: second.isError === true }] } };
-				for (const message of textTurn("m3", "follow-up failed")) yield message;
-				yield { type: "result", subtype: "success", session_id: "give-up-session" };
-			},
-			close() { closed = true; },
-			async interrupt() { closed = true; },
-		};
+				yield message;
+			}
+			const second = await client.callTool({ name: QUICK.name, arguments: {} }, undefined, { timeout: 5_000 });
+			observed.secondResult = second;
+			if (closed) return;
+			yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "call-2", content: second.content, is_error: second.isError === true }] } };
+			for (const message of textTurn("m3", "follow-up failed")) yield message;
+			yield { type: "result", subtype: "success", session_id: "give-up-session" };
+		}, () => { closed = true; });
 	});
 }
 

@@ -12,6 +12,7 @@ import { __testGetBridgeIntegrityState, __testSetBridgeIntegrityState } from "..
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { cancelScheduledToolUseEnd } from "../src/assistant-stream.ts";
 import { ctx, resetStack } from "../src/query-state.ts";
+import { collect, fakeQuery } from "./lib/stream-harness.mjs";
 
 const model = { id: "claude-haiku-4-5", api: "claude-bridge", provider: "pi-claude", cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
 const tool = { name: "echo", description: "Return a value", parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } };
@@ -23,7 +24,6 @@ const user = (content) => ({ role: "user", content, timestamp: Date.now() });
 const runEcho = user("run echo");
 const toolCall = { role: "assistant", content: [{ type: "toolCall", id: "t0", name: "echo", arguments: { id: "t0" } }], timestamp: Date.now() };
 const toolResult = { role: "toolResult", toolCallId: "t0", content: [{ type: "text", text: "tool output" }], timestamp: Date.now() };
-const collect = async (stream) => { const events = []; for await (const event of stream) events.push(event); return events; };
 async function waitFor(check) {
 	const deadline = Date.now() + 1000;
 	while (!check() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
@@ -49,14 +49,10 @@ function waitingQuery(record, childToolName, throwsOnClose = false, id = "t0") {
 }
 
 function answeringQuery(session) {
-	return {
-		async *[Symbol.asyncIterator]() {
-			yield { type: "system", subtype: "init", session_id: session };
-			yield { type: "result", subtype: "success", result: "resumed" };
-		},
-		close() {},
-		async interrupt() {},
-	};
+	return fakeQuery(async function* () {
+		yield { type: "system", subtype: "init", session_id: session };
+		yield { type: "result", subtype: "success", result: "resumed" };
+	});
 }
 
 /** A waitingQuery whose tool call Claude Code gives up on while Pi's tool
@@ -70,38 +66,30 @@ function abandoningQuery(record, options) {
 	record.closed = false;
 	record.release = () => gate.resolve();
 	record.gaveUp = Promise.withResolvers();
-	return {
-		async *[Symbol.asyncIterator]() {
-			yield { type: "system", subtype: "init", session_id: sessionId };
-			yield { type: "assistant", message: { content: [{ type: "tool_use", id: "t0", name: "mcp__custom-tools__echo", input: { id: "t0" } }] } };
-			const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-			await options.mcpServers["custom-tools"].instance.connect(serverTransport);
-			const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
-			await client.connect(clientTransport);
-			void client.callTool({ name: "echo", arguments: { id: "t0" }, _meta: { "claudecode/toolUseId": "t0" } }).catch(() => {});
-			while (!ctx().pendingToolCalls.has("t0")) await new Promise((resolve) => setTimeout(resolve, 1));
-			yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t0", content: "Claude Code stopped waiting for this call", is_error: true }] } };
-			record.gaveUp.resolve();
-			await gate.promise;
-		},
-		close() { record.closed = true; gate.resolve(); },
-		async interrupt() { record.closed = true; gate.resolve(); },
-	};
+	return fakeQuery(async function* () {
+		yield { type: "system", subtype: "init", session_id: sessionId };
+		yield { type: "assistant", message: { content: [{ type: "tool_use", id: "t0", name: "mcp__custom-tools__echo", input: { id: "t0" } }] } };
+		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+		await options.mcpServers["custom-tools"].instance.connect(serverTransport);
+		const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
+		await client.connect(clientTransport);
+		void client.callTool({ name: "echo", arguments: { id: "t0" }, _meta: { "claudecode/toolUseId": "t0" } }).catch(() => {});
+		while (!ctx().pendingToolCalls.has("t0")) await new Promise((resolve) => setTimeout(resolve, 1));
+		yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t0", content: "Claude Code stopped waiting for this call", is_error: true }] } };
+		record.gaveUp.resolve();
+		await gate.promise;
+	}, () => { record.closed = true; gate.resolve(); });
 }
 
 function throwingContinuation(record) {
 	const gate = Promise.withResolvers();
 	record.closed = false;
-	return {
-		async *[Symbol.asyncIterator]() {
-			yield { type: "system", subtype: "init", session_id: sessionId };
-			yield { type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "mcp__custom-tools__echo", input: { id: "t1" } }] } };
-			await gate.promise;
-			throw new Error("child exited during restart");
-		},
-		close() { record.closed = true; gate.resolve(); },
-		async interrupt() { record.closed = true; gate.resolve(); },
-	};
+	return fakeQuery(async function* () {
+		yield { type: "system", subtype: "init", session_id: sessionId };
+		yield { type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "mcp__custom-tools__echo", input: { id: "t1" } }] } };
+		await gate.promise;
+		throw new Error("child exited during restart");
+	}, () => { record.closed = true; gate.resolve(); });
 }
 
 /** A waitingQuery whose MCP handler for its call is invoked and waits for
@@ -110,21 +98,17 @@ function handlerWaitingQuery(record, options) {
 	const gate = Promise.withResolvers();
 	record.closed = false;
 	record.release = () => gate.resolve();
-	return {
-		async *[Symbol.asyncIterator]() {
-			yield { type: "system", subtype: "init", session_id: sessionId };
-			yield { type: "assistant", message: { content: [{ type: "tool_use", id: "t0", name: "mcp__custom-tools__echo", input: { id: "t0" } }] } };
-			const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-			await options.mcpServers["custom-tools"].instance.connect(serverTransport);
-			const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
-			await client.connect(clientTransport);
-			record.answer = client.callTool({ name: "echo", arguments: { id: "t0" }, _meta: { "claudecode/toolUseId": "t0" } });
-			while (!ctx().pendingToolCalls.has("t0")) await new Promise((resolve) => setTimeout(resolve, 1));
-			await gate.promise;
-		},
-		close() { record.closed = true; gate.resolve(); },
-		async interrupt() { record.closed = true; gate.resolve(); },
-	};
+	return fakeQuery(async function* () {
+		yield { type: "system", subtype: "init", session_id: sessionId };
+		yield { type: "assistant", message: { content: [{ type: "tool_use", id: "t0", name: "mcp__custom-tools__echo", input: { id: "t0" } }] } };
+		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+		await options.mcpServers["custom-tools"].instance.connect(serverTransport);
+		const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
+		await client.connect(clientTransport);
+		record.answer = client.callTool({ name: "echo", arguments: { id: "t0" }, _meta: { "claudecode/toolUseId": "t0" } });
+		while (!ctx().pendingToolCalls.has("t0")) await new Promise((resolve) => setTimeout(resolve, 1));
+		await gate.promise;
+	}, () => { record.closed = true; gate.resolve(); });
 }
 
 function importedMessages(root, id) {
@@ -346,17 +330,13 @@ describe("compaction after Claude's query ended on an overflow", () => {
 	function overflowingQuery(record) {
 		const gate = Promise.withResolvers();
 		record.release = () => gate.resolve();
-		return {
-			async *[Symbol.asyncIterator]() {
-				yield { type: "system", subtype: "init", session_id: sessionId };
-				yield { type: "assistant", message: { content: [{ type: "tool_use", id: "t0", name: "mcp__custom-tools__echo", input: { id: "t0" } }] } };
-				await gate.promise;
-				yield { type: "result", subtype: "success", is_error: true, result: "Prompt is too long" };
-				throw new Error("Claude Code returned an error result: Prompt is too long");
-			},
-			close() { gate.resolve(); },
-			async interrupt() { gate.resolve(); },
-		};
+		return fakeQuery(async function* () {
+			yield { type: "system", subtype: "init", session_id: sessionId };
+			yield { type: "assistant", message: { content: [{ type: "tool_use", id: "t0", name: "mcp__custom-tools__echo", input: { id: "t0" } }] } };
+			await gate.promise;
+			yield { type: "result", subtype: "success", is_error: true, result: "Prompt is too long" };
+			throw new Error("Claude Code returned an error result: Prompt is too long");
+		}, () => { gate.resolve(); });
 	}
 
 	it("continues the retried turn on Pi's compacted history", async () => {

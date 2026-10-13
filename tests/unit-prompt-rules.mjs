@@ -19,6 +19,7 @@ import { streamClaudeAgentSdk } from "../src/index.ts";
 import { __testSetBridgeIntegrityState, setExtensionApi } from "../src/bridge-state.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { resetStack } from "../src/query-state.ts";
+import { fakeQuery } from "./lib/stream-harness.mjs";
 
 const model = {
 	id: "claude-haiku-4-5",
@@ -67,20 +68,16 @@ async function capturedQuery(messages) {
 	const captured = [];
 	__testSetSdkQueryFactory(({ prompt, options }) => {
 		captured.push({ system: options.systemPrompt.prompt, prompt: String(prompt) });
-		return {
-			async *[Symbol.asyncIterator]() {
-				yield { type: "system", subtype: "init", session_id: "fake-prompt-rules" };
-				yield streamEvent({ type: "message_start", message: { id: "m1", model: model.id, usage: { input_tokens: 1 } } });
-				yield streamEvent({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
-				yield streamEvent({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } });
-				yield streamEvent({ type: "content_block_stop", index: 0 });
-				yield streamEvent({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } });
-				yield streamEvent({ type: "message_stop" });
-				yield { type: "result", subtype: "success", result: "ok" };
-			},
-			close() {},
-			async interrupt() {},
-		};
+		return fakeQuery(async function* () {
+			yield { type: "system", subtype: "init", session_id: "fake-prompt-rules" };
+			yield streamEvent({ type: "message_start", message: { id: "m1", model: model.id, usage: { input_tokens: 1 } } });
+			yield streamEvent({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
+			yield streamEvent({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } });
+			yield streamEvent({ type: "content_block_stop", index: 0 });
+			yield streamEvent({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } });
+			yield streamEvent({ type: "message_stop" });
+			yield { type: "result", subtype: "success", result: "ok" };
+		});
 	});
 	__testSetBridgeIntegrityState({ sharedSession: null, ui: { notify: () => {} } });
 	resetStack();

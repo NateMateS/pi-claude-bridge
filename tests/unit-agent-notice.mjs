@@ -28,6 +28,7 @@ import { loadConfig, recordProjectTrust } from "../src/config.ts";
 import { noteAnomaly } from "../src/agent-notice.ts";
 import { ctx, isForkLane, resetStack } from "../src/query-state.ts";
 import { currentRequestLaneId, runInRequestLane } from "../src/request-lane.ts";
+import { collect, fakeQuery } from "./lib/stream-harness.mjs";
 
 // Pi's own convertToLlm when installed: the function that turns the notice
 // into what the provider receives.
@@ -87,12 +88,6 @@ async function beforeAgentStart(pi, sessionId, prompt, { source = "interactive",
 	return results.filter((result) => result?.message).map((result) => result.message);
 }
 
-async function collect(stream) {
-	const events = [];
-	for await (const event of stream) events.push(event);
-	return events;
-}
-
 /** A fresh copy of every bridge module, as Pi loads one on /reload or for an
  *  in-process subagent, evaluated with CLAUDE_BRIDGE_DEBUG on or off. */
 async function freshCopy({ debug }) {
@@ -121,35 +116,31 @@ async function threeTurns(bridge, sessionId, { cwd } = {}) {
 	await emit(pi, "session_start", sessionId, { reason: "new" });
 	const system = { role: "system", content: "test system prompt", toolsAdded: [ECHO], timestamp: 0 };
 	const observed = [];
-	bridge.__testSetSdkQueryFactory(({ prompt, options }) => ({
-		async *[Symbol.asyncIterator]() {
-			const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-			await options.mcpServers["custom-tools"].instance.connect(serverTransport);
-			const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
-			await client.connect(clientTransport);
-			const tools = (await client.listTools()).tools.map((tool) => tool.name).sort();
-			// A text-only prompt reaches the SDK as a string.
-			const promptText = typeof prompt === "string" ? prompt : "[prompt stream]";
-			observed.push({ resume: options.resume ?? null, systemPrompt: JSON.stringify(options.systemPrompt), tools, promptText });
-			const turn = observed.length;
-			yield { type: "system", subtype: "init", session_id: `${sessionId}-claude`, claude_code_version: "9.9.9" };
-			if (turn <= 2) assert.equal((await client.callTool({ name: "echo", arguments: { text: "x" } })).isError, true);
-			yield { type: "stream_event", event: { type: "message_start", message: { id: `m${turn}`, model: model.id, usage: { input_tokens: 1 } } } };
-			yield { type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } };
-			yield { type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: `reply ${turn}` } } };
-			yield { type: "stream_event", event: { type: "content_block_stop", index: 0 } };
-			if (turn === 1) {
-				yield { type: "stream_event", event: { type: "content_block_start", index: 1, content_block: { type: "tool_use", id: "toolu_cut", name: "mcp__custom-tools__echo", input: {} } } };
-				yield { type: "stream_event", event: { type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: "{\"text\":\"unfin" } } };
-				yield { type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "max_tokens" }, usage: { output_tokens: 5 } } };
-			} else {
-				yield { type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 5 } } };
-				yield { type: "stream_event", event: { type: "message_stop" } };
-			}
-			yield { type: "result", subtype: "success", session_id: `${sessionId}-claude` };
-		},
-		close() {},
-		async interrupt() {},
+	bridge.__testSetSdkQueryFactory(({ prompt, options }) => fakeQuery(async function* () {
+		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+		await options.mcpServers["custom-tools"].instance.connect(serverTransport);
+		const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
+		await client.connect(clientTransport);
+		const tools = (await client.listTools()).tools.map((tool) => tool.name).sort();
+		// A text-only prompt reaches the SDK as a string.
+		const promptText = typeof prompt === "string" ? prompt : "[prompt stream]";
+		observed.push({ resume: options.resume ?? null, systemPrompt: JSON.stringify(options.systemPrompt), tools, promptText });
+		const turn = observed.length;
+		yield { type: "system", subtype: "init", session_id: `${sessionId}-claude`, claude_code_version: "9.9.9" };
+		if (turn <= 2) assert.equal((await client.callTool({ name: "echo", arguments: { text: "x" } })).isError, true);
+		yield { type: "stream_event", event: { type: "message_start", message: { id: `m${turn}`, model: model.id, usage: { input_tokens: 1 } } } };
+		yield { type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } };
+		yield { type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: `reply ${turn}` } } };
+		yield { type: "stream_event", event: { type: "content_block_stop", index: 0 } };
+		if (turn === 1) {
+			yield { type: "stream_event", event: { type: "content_block_start", index: 1, content_block: { type: "tool_use", id: "toolu_cut", name: "mcp__custom-tools__echo", input: {} } } };
+			yield { type: "stream_event", event: { type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: "{\"text\":\"unfin" } } };
+			yield { type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "max_tokens" }, usage: { output_tokens: 5 } } };
+		} else {
+			yield { type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 5 } } };
+			yield { type: "stream_event", event: { type: "message_stop" } };
+		}
+		yield { type: "result", subtype: "success", session_id: `${sessionId}-claude` };
 	}));
 
 	// Pi 0.99.1's prompt path (agent-session.js): before_agent_start runs,

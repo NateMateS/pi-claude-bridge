@@ -31,6 +31,7 @@ import { __testSetBridgeIntegrityState, setExtensionApi } from "../src/bridge-st
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { resetStack } from "../src/query-state.ts";
 import { consumeLikePi, encodeLikePi } from "./lib/pi-frame-consumer.mjs";
+import { fakeQuery } from "./lib/stream-harness.mjs";
 
 const model = {
 	id: "claude-haiku-4-5",
@@ -97,36 +98,32 @@ const restreamedAttempt = [
 function installFakeClaudeCode(observed, first, { callsTool, finalResult }) {
 	__testSetSdkQueryFactory(({ options }) => {
 		let closed = false;
-		return {
-			async *[Symbol.asyncIterator]() {
-				const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-				await options.mcpServers["custom-tools"].instance.connect(serverTransport);
-				const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
-				await client.connect(clientTransport);
-				yield { type: "system", subtype: "init", session_id: "fallback-session" };
-				for (const message of first) {
-					if (closed) return;
-					yield message;
-				}
-				if (!callsTool) {
-					yield { type: "result", subtype: "success", session_id: "fallback-session", result: finalResult };
-					return;
-				}
-				const result = await client.callTool({ name: "bash", arguments: { command: "ls" }, _meta: { "claudecode/toolUseId": "toolu_b" } });
-				observed.calls.push(result);
+		return fakeQuery(async function* () {
+			const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+			await options.mcpServers["custom-tools"].instance.connect(serverTransport);
+			const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
+			await client.connect(clientTransport);
+			yield { type: "system", subtype: "init", session_id: "fallback-session" };
+			for (const message of first) {
 				if (closed) return;
-				yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "toolu_b", content: result.content }] } };
-				yield se({ type: "message_start", message: { id: "msg_C", model: model.id, usage: { input_tokens: 1 } } });
-				yield se({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
-				yield se({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "done" } });
-				yield se({ type: "content_block_stop", index: 0 });
-				yield se({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 3 } });
-				yield se({ type: "message_stop" });
-				yield { type: "result", subtype: "success", session_id: "fallback-session", result: "done" };
-			},
-			close() { closed = true; },
-			async interrupt() { closed = true; },
-		};
+				yield message;
+			}
+			if (!callsTool) {
+				yield { type: "result", subtype: "success", session_id: "fallback-session", result: finalResult };
+				return;
+			}
+			const result = await client.callTool({ name: "bash", arguments: { command: "ls" }, _meta: { "claudecode/toolUseId": "toolu_b" } });
+			observed.calls.push(result);
+			if (closed) return;
+			yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "toolu_b", content: result.content }] } };
+			yield se({ type: "message_start", message: { id: "msg_C", model: model.id, usage: { input_tokens: 1 } } });
+			yield se({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
+			yield se({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "done" } });
+			yield se({ type: "content_block_stop", index: 0 });
+			yield se({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 3 } });
+			yield se({ type: "message_stop" });
+			yield { type: "result", subtype: "success", session_id: "fallback-session", result: "done" };
+		}, () => { closed = true; });
 	});
 }
 

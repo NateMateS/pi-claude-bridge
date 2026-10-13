@@ -8,22 +8,18 @@
 import "./lib/debug-env.mjs";
 
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Type } from "@earendil-works/pi-ai";
 
 import { resolveMcpTools, streamClaudeAgentSdk } from "../src/index.ts";
-import { __testSetBridgeIntegrityState, setExtensionApi } from "../src/bridge-state.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { mapPiToolNameToSdk } from "../src/convert.ts";
-import { resetStack } from "../src/query-state.ts";
 import { ServedToolServer } from "../src/served-tools.ts";
 import { MCP_TOOL_PREFIX } from "../src/skills.ts";
 import { mapToolName, mcpToolAliases } from "../src/tool-mapping.ts";
+import { collect, fakeQuery, useStreamTestEnv } from "./lib/stream-harness.mjs";
 
 const CLAUDE_SAFE = /^[a-zA-Z0-9_-]+$/;
 const MAX_QUALIFIED = 128; // "tools.N.custom.name: String should have at most 128 characters"
@@ -232,78 +228,48 @@ const model = {
 	maxTokens: 8192,
 };
 
-async function collect(stream) {
-	const events = [];
-	for await (const event of stream) events.push(event);
-	return events;
-}
-
 /** Fake Claude Code: lists the bridge's tools over a real MCP transport, names
  *  the target the way CC does (`mcp__<server>__<En(tool)>`), streams a tool_use
  *  under that name and invokes the listed tool with `args`. */
 function installFakeClaudeCode(observed, targetPrefix, args) {
 	__testSetSdkQueryFactory(({ options }) => {
 		let closed = false;
-		return {
-			async *[Symbol.asyncIterator]() {
-				const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-				await options.mcpServers["custom-tools"].instance.connect(serverTransport);
-				const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
-				await client.connect(clientTransport);
-				const listed = (await client.listTools()).tools.map((tool) => tool.name);
-				observed.qualified = listed.map((name) => `mcp__custom-tools__${claudeCodeNormalize(name)}`);
-				const target = listed.find((name) => claudeCodeNormalize(name).startsWith(targetPrefix));
-				const toolUseName = `mcp__custom-tools__${claudeCodeNormalize(target)}`;
-				for (const message of [
-					{ type: "system", subtype: "init", session_id: "tool-names-session" },
-					{ type: "stream_event", event: { type: "message_start", message: { id: "m1", model: model.id, usage: { input_tokens: 1 } } } },
-					{ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "call-1", name: toolUseName, input: {} } } },
-					{ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(args) } } },
-					{ type: "stream_event", event: { type: "content_block_stop", index: 0 } },
-					{ type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 5 } } },
-					{ type: "stream_event", event: { type: "message_stop" } },
-				]) {
-					if (closed) return;
-					yield message;
-				}
-				observed.call = client.callTool({ name: target, arguments: args, _meta: { "claudecode/toolUseId": "call-1" } });
-				const result = await observed.call;
+		return fakeQuery(async function* () {
+			const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+			await options.mcpServers["custom-tools"].instance.connect(serverTransport);
+			const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
+			await client.connect(clientTransport);
+			const listed = (await client.listTools()).tools.map((tool) => tool.name);
+			observed.qualified = listed.map((name) => `mcp__custom-tools__${claudeCodeNormalize(name)}`);
+			const target = listed.find((name) => claudeCodeNormalize(name).startsWith(targetPrefix));
+			const toolUseName = `mcp__custom-tools__${claudeCodeNormalize(target)}`;
+			for (const message of [
+				{ type: "system", subtype: "init", session_id: "tool-names-session" },
+				{ type: "stream_event", event: { type: "message_start", message: { id: "m1", model: model.id, usage: { input_tokens: 1 } } } },
+				{ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "call-1", name: toolUseName, input: {} } } },
+				{ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(args) } } },
+				{ type: "stream_event", event: { type: "content_block_stop", index: 0 } },
+				{ type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 5 } } },
+				{ type: "stream_event", event: { type: "message_stop" } },
+			]) {
 				if (closed) return;
-				yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "call-1", content: result.content }] } };
-				yield { type: "stream_event", event: { type: "message_start", message: { id: "m2", model: model.id, usage: { input_tokens: 1 } } } };
-				yield { type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } };
-				yield { type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "done" } } };
-				yield { type: "stream_event", event: { type: "content_block_stop", index: 0 } };
-				yield { type: "stream_event", event: { type: "message_stop" } };
-				yield { type: "result", subtype: "success", session_id: "tool-names-session" };
-			},
-			close() { closed = true; },
-			async interrupt() { closed = true; },
-		};
+				yield message;
+			}
+			observed.call = client.callTool({ name: target, arguments: args, _meta: { "claudecode/toolUseId": "call-1" } });
+			const result = await observed.call;
+			if (closed) return;
+			yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "call-1", content: result.content }] } };
+			yield { type: "stream_event", event: { type: "message_start", message: { id: "m2", model: model.id, usage: { input_tokens: 1 } } } };
+			yield { type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } };
+			yield { type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "done" } } };
+			yield { type: "stream_event", event: { type: "content_block_stop", index: 0 } };
+			yield { type: "stream_event", event: { type: "message_stop" } };
+			yield { type: "result", subtype: "success", session_id: "tool-names-session" };
+		}, () => { closed = true; });
 	});
 }
 
-let diagDir;
-beforeEach(() => {
-	process.env.CLAUDE_BRIDGE_STREAM_IDLE_TIMEOUT = "0";
-	process.env.CLAUDE_CODE_OAUTH_TOKEN = "test-token";
-	diagDir = mkdtempSync(join(tmpdir(), "bridge-diag-"));
-	process.env.CLAUDE_BRIDGE_DIAG_PATH = join(diagDir, "diag.log");
-	resetStack();
-	__testSetBridgeIntegrityState({ sharedSession: null, ui: { notify: () => {} } });
-	setExtensionApi({ events: { emit: () => {} }, appendEntry: () => {} });
-});
-
-afterEach(() => {
-	delete process.env.CLAUDE_BRIDGE_STREAM_IDLE_TIMEOUT;
-	delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
-	delete process.env.CLAUDE_BRIDGE_DIAG_PATH;
-	rmSync(diagDir, { recursive: true, force: true });
-	__testSetSdkQueryFactory();
-	setExtensionApi(undefined);
-	resetStack();
-	__testSetBridgeIntegrityState({ sharedSession: null, ui: null });
-});
+const env = useStreamTestEnv("bridge-diag-");
 
 describe("a Claude call under an alias", () => {
 	it("reaches Pi as the original tool with its arguments, and Pi's result goes back to Claude", async () => {

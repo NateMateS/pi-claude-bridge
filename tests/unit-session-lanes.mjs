@@ -18,6 +18,7 @@ import {
 	cancelScheduledSessionPersistence,
 	schedulePersistSharedSession,
 } from "../src/session-persistence.ts";
+import { collect, fakeQuery } from "./lib/stream-harness.mjs";
 
 const model = {
 	id: "claude-haiku-4-5",
@@ -44,12 +45,6 @@ function streamedText(text) {
 		{ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } },
 		{ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } } },
 	];
-}
-
-async function collect(stream) {
-	const events = [];
-	for await (const event of stream) events.push(event);
-	return events;
 }
 
 // One object per prompt text: Pi hands the provider the same message (and
@@ -79,21 +74,17 @@ function toolUseQueryFactory(gates) {
 		const gate = deferred();
 		gates.set(label, gate);
 		let closed = false;
-		return {
-			async *[Symbol.asyncIterator]() {
-				yield { type: "system", subtype: "init", session_id: `sdk-${label}` };
-				yield { type: "stream_event", event: { type: "message_start", message: { id: `m-${label}`, model: model.id, usage: { input_tokens: 1 } } } };
-				yield { type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: `call-${label}`, name: "mytool", input: {} } } };
-				yield { type: "stream_event", event: { type: "content_block_stop", index: 0 } };
-				yield { type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 5 } } };
-				yield { type: "stream_event", event: { type: "message_stop" } };
-				await gate.promise;
-				if (closed) return;
-				yield { type: "result", subtype: "success", result: `done-${label}` };
-			},
-			close() { closed = true; gate.resolve(); },
-			async interrupt() { closed = true; gate.resolve(); },
-		};
+		return fakeQuery(async function* () {
+			yield { type: "system", subtype: "init", session_id: `sdk-${label}` };
+			yield { type: "stream_event", event: { type: "message_start", message: { id: `m-${label}`, model: model.id, usage: { input_tokens: 1 } } } };
+			yield { type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: `call-${label}`, name: "mytool", input: {} } } };
+			yield { type: "stream_event", event: { type: "content_block_stop", index: 0 } };
+			yield { type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 5 } } };
+			yield { type: "stream_event", event: { type: "message_stop" } };
+			await gate.promise;
+			if (closed) return;
+			yield { type: "result", subtype: "success", result: `done-${label}` };
+		}, () => { closed = true; gate.resolve(); });
 	};
 }
 
@@ -198,17 +189,13 @@ describe("provider request session lanes", () => {
 			gates.set(label, gate);
 			started.push(label);
 			let closed = false;
-			return {
-				async *[Symbol.asyncIterator]() {
-					yield { type: "system", subtype: "init", session_id: `sdk-${label}` };
-					await gate.promise;
-					if (closed) return;
-					for (const message of streamedText(`answer-${label}`)) yield message;
-					yield { type: "result", subtype: "success", result: `answer-${label}` };
-				},
-				close() { closed = true; gate.resolve(); },
-				async interrupt() { closed = true; gate.resolve(); },
-			};
+			return fakeQuery(async function* () {
+				yield { type: "system", subtype: "init", session_id: `sdk-${label}` };
+				await gate.promise;
+				if (closed) return;
+				for (const message of streamedText(`answer-${label}`)) yield message;
+				yield { type: "result", subtype: "success", result: `answer-${label}` };
+			}, () => { closed = true; gate.resolve(); });
 		});
 
 		const requests = ["parent", "child-a", "child-b", "child-c"].map((label) => ({
@@ -246,17 +233,13 @@ describe("provider request session lanes", () => {
 			const gate = deferred();
 			gates.set(label, gate);
 			let closed = false;
-			return {
-				async *[Symbol.asyncIterator]() {
-					yield { type: "system", subtype: "init", session_id: `sdk-${label}` };
-					await gate.promise;
-					if (closed) return;
-					for (const message of streamedText(`answer-${label}`)) yield message;
-					yield { type: "result", subtype: "success", result: `answer-${label}` };
-				},
-				close() { closed = true; gate.resolve(); },
-				async interrupt() { closed = true; gate.resolve(); },
-			};
+			return fakeQuery(async function* () {
+				yield { type: "system", subtype: "init", session_id: `sdk-${label}` };
+				await gate.promise;
+				if (closed) return;
+				for (const message of streamedText(`answer-${label}`)) yield message;
+				yield { type: "result", subtype: "success", result: `answer-${label}` };
+			}, () => { closed = true; gate.resolve(); });
 		});
 
 		const childAbort = new AbortController();
@@ -286,16 +269,12 @@ describe("provider request session lanes", () => {
 	it("does not ship a half-streamed tool call when the request is aborted", async () => {
 		const gate = deferred();
 		__testSetSdkQueryFactory(() => {
-			return {
-				async *[Symbol.asyncIterator]() {
-					yield { type: "system", subtype: "init", session_id: "sdk-abort-partial" };
-					yield { type: "stream_event", event: { type: "message_start", message: { id: "m-partial", model: model.id, usage: { input_tokens: 1 } } } };
-					yield { type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "toolu_partial", name: "mytool", input: {} } } };
-					await gate.promise;
-				},
-				close() { gate.resolve(); },
-				async interrupt() { gate.resolve(); },
-			};
+			return fakeQuery(async function* () {
+				yield { type: "system", subtype: "init", session_id: "sdk-abort-partial" };
+				yield { type: "stream_event", event: { type: "message_start", message: { id: "m-partial", model: model.id, usage: { input_tokens: 1 } } } };
+				yield { type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "toolu_partial", name: "mytool", input: {} } } };
+				await gate.promise;
+			}, () => { gate.resolve(); });
 		});
 
 		const controller = new AbortController();
@@ -473,15 +452,11 @@ describe("provider request session lanes", () => {
 	it("releases the lane of a cacheRetention:none one-shot once it settles", async () => {
 		__testSetSdkQueryFactory(({ prompt }) => {
 			const label = String(prompt);
-			return {
-				async *[Symbol.asyncIterator]() {
-					yield { type: "system", subtype: "init", session_id: `sdk-${label}` };
-					for (const message of streamedText(`answer-${label}`)) yield message;
-					yield { type: "result", subtype: "success", result: `answer-${label}` };
-				},
-				close() {},
-				async interrupt() {},
-			};
+			return fakeQuery(async function* () {
+				yield { type: "system", subtype: "init", session_id: `sdk-${label}` };
+				for (const message of streamedText(`answer-${label}`)) yield message;
+				yield { type: "result", subtype: "success", result: `answer-${label}` };
+			});
 		});
 
 		// A regular turn keeps its lane and record; Pi's compaction/branch-summary

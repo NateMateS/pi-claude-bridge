@@ -8,16 +8,13 @@
 import "./lib/debug-env.mjs";
 
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { describe, it } from "node:test";
 
 import { streamClaudeAgentSdk } from "../src/index.ts";
-import { __testSetBridgeIntegrityState, setExtensionApi } from "../src/bridge-state.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
-import { ctx, resetStack } from "../src/query-state.ts";
+import { ctx } from "../src/query-state.ts";
 import { consumeLikePi } from "./lib/pi-frame-consumer.mjs";
+import { fakeQuery, useClaudeDirTestEnv } from "./lib/stream-harness.mjs";
 
 const model = {
 	id: "claude-haiku-4-5",
@@ -39,32 +36,7 @@ const context = () => ({
 	],
 });
 
-let root;
-let hold;
-beforeEach(() => {
-	hold = setInterval(() => {}, 1000);
-	root = mkdtempSync(join(tmpdir(), "bridge-continuation-dedup-"));
-	process.env.CLAUDE_CONFIG_DIR = root;
-	process.env.CLAUDE_CODE_OAUTH_TOKEN = "offline-test";
-	process.env.CLAUDE_BRIDGE_STREAM_IDLE_TIMEOUT = "0";
-	process.env.CLAUDE_BRIDGE_DIAG_PATH = join(root, "diag.log");
-	resetStack();
-	__testSetBridgeIntegrityState({ sharedSession: null, ui: { notify: () => {} } });
-	setExtensionApi({ events: { emit: () => {} }, appendEntry: () => {} });
-});
-
-afterEach(() => {
-	clearInterval(hold);
-	__testSetSdkQueryFactory();
-	setExtensionApi(undefined);
-	resetStack();
-	__testSetBridgeIntegrityState({ sharedSession: null, ui: null });
-	delete process.env.CLAUDE_CONFIG_DIR;
-	delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
-	delete process.env.CLAUDE_BRIDGE_STREAM_IDLE_TIMEOUT;
-	delete process.env.CLAUDE_BRIDGE_DIAG_PATH;
-	rmSync(root, { recursive: true, force: true });
-});
+const env = useClaudeDirTestEnv("bridge-continuation-dedup-");
 
 const init = { type: "system", subtype: "init", session_id: "44444444-4444-4444-8444-444444444444" };
 const assistant = (id, content) => ({ type: "assistant", message: { ...(id ? { id } : {}), model: model.id, content } });
@@ -81,11 +53,7 @@ function installQueries(...queries) {
 		if (calls++ === 0) {
 			for (let i = 1; i < queries.length; i++) ctx().deferredUserMessages.push({ text: `steer ${i}` });
 		}
-		return {
-			async *[Symbol.asyncIterator]() { for (const message of messages) yield message; },
-			close() {},
-			async interrupt() {},
-		};
+		return fakeQuery(async function* () { for (const message of messages) yield message; });
 	});
 }
 

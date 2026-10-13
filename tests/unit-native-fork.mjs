@@ -25,6 +25,7 @@ import { runInRequestLane } from "../src/request-lane.ts";
 import { restoreSharedSessionFromPi, schedulePersistSharedSession, syncSharedSession } from "../src/session-persistence.ts";
 import { __testRetirementsSettled, __testSetChildExitMs, noteQueryRunning } from "../src/session-retirement.ts";
 import { BASH_TOOL, PI_TOOL_NAMES, READ_TOOL, TOOL_NAMES, mainChain, nativeTranscript, piPriors, rendered, shape, user } from "./fixtures/native-transcript.mjs";
+import { collect, fakeQuery } from "./lib/stream-harness.mjs";
 
 const OLD = "11111111-2222-4333-8444-555555555555";
 // Two extension messages Pi held in a row, as the bridge joined them into one prompt.
@@ -758,14 +759,9 @@ describe("the transcript a rotated rebuild replaced", () => {
 
 describe("a request waiting for its forked rebuild", () => {
 	const system = { role: "system", content: "Pi instructions", toolsAdded: [BASH_TOOL, READ_TOOL], timestamp: 0 };
-	const collect = async (stream) => { const events = []; for await (const event of stream) events.push(event); return events; };
-	const answeringQuery = (session) => ({
-		async *[Symbol.asyncIterator]() {
-			yield { type: "system", subtype: "init", session_id: session };
-			yield { type: "result", subtype: "success", result: "ok" };
-		},
-		close() {},
-		async interrupt() {},
+	const answeringQuery = (session) => fakeQuery(async function* () {
+		yield { type: "system", subtype: "init", session_id: session };
+		yield { type: "result", subtype: "success", result: "ok" };
 	});
 	let calls;
 	beforeEach(() => {
@@ -800,11 +796,7 @@ describe("a request waiting for its forked rebuild", () => {
 	it("keeps a record of the session a fork came from when its first query fails unnamed", async () => {
 		const inherited = { sessionId: OLD, cursor: 9, cwd, needsRebuild: true, rebuildReason: "inherited", inherited: true };
 		__testSetBridgeIntegrityState({ sharedSession: inherited, ui: { notify() {} } });
-		__testSetSdkQueryFactory(() => ({
-			async *[Symbol.asyncIterator]() { yield { type: "result", subtype: "error_during_execution", errors: ["API Error: 500 internal server error"] }; },
-			close() {},
-			async interrupt() {},
-		}));
+		__testSetSdkQueryFactory(() => fakeQuery(async function* () { yield { type: "result", subtype: "error_during_execution", errors: ["API Error: 500 internal server error"] }; }));
 
 		const events = await collect(streamClaudeAgentSdk(MODEL, { messages: [system, user("child task")] }, { cwd }));
 

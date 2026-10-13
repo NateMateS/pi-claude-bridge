@@ -11,6 +11,7 @@ import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { cancelScheduledToolUseEnd } from "../src/assistant-stream.ts";
 import { ctx, resetStack } from "../src/query-state.ts";
 import { __testSetSdkSettleGraceMs } from "../src/query-teardown.ts";
+import { collect, fakeQuery } from "./lib/stream-harness.mjs";
 
 const model = { id: "claude-haiku-4-5", api: "claude-bridge", provider: "pi-claude", cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
 const tool = { name: "echo", description: "Return a value", parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } };
@@ -20,7 +21,6 @@ const user = (content) => ({ role: "user", content, timestamp: Date.now() });
 const toolCall = { role: "assistant", content: [{ type: "toolCall", id: "t0", name: "echo", arguments: { id: "t0" } }], timestamp: Date.now() };
 const abortedResult = { role: "toolResult", toolCallId: "t0", content: [{ type: "text", text: "Operation aborted" }], isError: true, timestamp: Date.now() };
 const echoResult = { role: "toolResult", toolCallId: "t0", content: [{ type: "text", text: "tool output" }], timestamp: Date.now() };
-const collect = async (stream) => { const events = []; for await (const event of stream) events.push(event); return events; };
 const textOf = (events) => events.filter((event) => event.type === "text_delta").map((event) => event.delta).join("");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const forever = () => new Promise(() => {});
@@ -58,45 +58,33 @@ function toolWaitingQuery(record, options) {
 }
 
 function answeringQuery(session, text) {
-	return {
-		async *[Symbol.asyncIterator]() {
-			yield { type: "system", subtype: "init", session_id: session };
-			yield { type: "result", subtype: "success", result: text };
-		},
-		close() {},
-		async interrupt() {},
-	};
+	return fakeQuery(async function* () {
+		yield { type: "system", subtype: "init", session_id: session };
+		yield { type: "result", subtype: "success", result: text };
+	});
 }
 
 /** Streams the start of a reply, then wedges: the iterator never settles and
  *  interrupt()/close() do nothing, like a hung child that survives close(). */
 function wedgedAfterOutputQuery(text) {
-	return {
-		async *[Symbol.asyncIterator]() {
-			yield { type: "system", subtype: "init", session_id: sessionId };
-			yield* streamedText(text);
-			await forever();
-		},
-		close() {},
-		async interrupt() {},
-	};
+	return fakeQuery(async function* () {
+		yield { type: "system", subtype: "init", session_id: sessionId };
+		yield* streamedText(text);
+		await forever();
+	});
 }
 
 /** Hands Pi a tool call, waits in the MCP handler for its result, starts
  *  answering, then wedges. */
 function toolThenWedgedQuery(record, options, text) {
-	return {
-		async *[Symbol.asyncIterator]() {
-			yield { type: "system", subtype: "init", session_id: sessionId };
-			yield { type: "assistant", message: { content: [{ type: "tool_use", id: "t0", name: "mcp__custom-tools__echo", input: { id: "t0" } }] } };
-			record.handlerResult = options.mcpServers["custom-tools"].instance._registeredTools.echo.handler({ id: "t0" }, {});
-			await record.handlerResult;
-			yield* streamedText(text);
-			await forever();
-		},
-		close() {},
-		async interrupt() {},
-	};
+	return fakeQuery(async function* () {
+		yield { type: "system", subtype: "init", session_id: sessionId };
+		yield { type: "assistant", message: { content: [{ type: "tool_use", id: "t0", name: "mcp__custom-tools__echo", input: { id: "t0" } }] } };
+		record.handlerResult = options.mcpServers["custom-tools"].instance._registeredTools.echo.handler({ id: "t0" }, {});
+		await record.handlerResult;
+		yield* streamedText(text);
+		await forever();
+	});
 }
 
 let root;

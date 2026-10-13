@@ -12,6 +12,7 @@ import { streamClaudeAgentSdk } from "../src/index.ts";
 import { __testSetBridgeIntegrityState, setExtensionApi } from "../src/bridge-state.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { resetStack } from "../src/query-state.ts";
+import { fakeQuery } from "./lib/stream-harness.mjs";
 
 const model = { id: "claude-haiku-4-5", api: "claude-bridge", provider: "pi-claude", cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
 const ENV_KEYS = ["PI_CODING_AGENT_DIR", "CLAUDE_BRIDGE_ISOLATED", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_BRIDGE_STREAM_IDLE_TIMEOUT"];
@@ -29,16 +30,12 @@ beforeEach(() => {
 	setExtensionApi({ events: { emit: () => {} }, appendEntry: () => {} });
 	afterCharge = 0;
 	rateLimitInfo = OVERAGE;
-	__testSetSdkQueryFactory(() => ({
-		async *[Symbol.asyncIterator]() {
-			yield { type: "system", subtype: "init", session_id: "22222222-2222-4222-8222-222222222222" };
-			yield { type: "rate_limit_event", rate_limit_info: rateLimitInfo };
-			afterCharge++;
-			yield { type: "assistant", message: { content: [{ type: "text", text: "ok" }] } };
-			yield { type: "result", subtype: "success", result: "ok" };
-		},
-		close() {},
-		async interrupt() {},
+	__testSetSdkQueryFactory(() => fakeQuery(async function* () {
+		yield { type: "system", subtype: "init", session_id: "22222222-2222-4222-8222-222222222222" };
+		yield { type: "rate_limit_event", rate_limit_info: rateLimitInfo };
+		afterCharge++;
+		yield { type: "assistant", message: { content: [{ type: "text", text: "ok" }] } };
+		yield { type: "result", subtype: "success", result: "ok" };
 	}));
 });
 

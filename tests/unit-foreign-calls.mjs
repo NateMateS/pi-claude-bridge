@@ -12,17 +12,16 @@
 import "./lib/debug-env.mjs";
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Type } from "@earendil-works/pi-ai";
 import { Agent } from "../node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-agent-core/dist/index.js";
 
 import { onPiHistoryReplaced, streamClaudeAgentSdk } from "../src/index.ts";
-import { __testGetBridgeIntegrityState, __testSetBridgeIntegrityState, __testSharedSessionLaneCount, setExtensionApi } from "../src/bridge-state.ts";
+import { __testGetBridgeIntegrityState, __testSetBridgeIntegrityState, __testSharedSessionLaneCount } from "../src/bridge-state.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { UNVERIFIED_HISTORY_DIGEST } from "../src/history-digest.ts";
 import { __testQueryLaneCount, ctx, resetStack } from "../src/query-state.ts";
@@ -33,6 +32,7 @@ import * as sessionPersistence from "../src/session-persistence.ts";
 // without fork lanes (the fail-before proof runs it on the parent commit).
 const forkLaneCount = () => queryState.__testForkLaneCount?.() ?? 0;
 import { runInRequestLane } from "../src/request-lane.ts";
+import { useClaudeDirTestEnv } from "./lib/stream-harness.mjs";
 
 const model = {
 	id: "claude-haiku-4-5",
@@ -202,32 +202,7 @@ const reply = (text) => ({ role: "assistant", content: [{ type: "text", text }],
 const toolResult = (id, text = `result ${id}`) => ({ role: "toolResult", toolCallId: id, toolName: SLOW.name, content: [{ type: "text", text }], isError: false, timestamp: stamp() });
 const systemMessage = (content, tools = []) => ({ role: "system", content, ...(tools.length ? { toolsAdded: tools } : {}), timestamp: 0 });
 
-let root;
-let hold;
-beforeEach(() => {
-	hold = setInterval(() => {}, 1000);
-	root = mkdtempSync(join(tmpdir(), "bridge-foreign-calls-"));
-	process.env.CLAUDE_CONFIG_DIR = root;
-	process.env.CLAUDE_CODE_OAUTH_TOKEN = "offline-test";
-	process.env.CLAUDE_BRIDGE_STREAM_IDLE_TIMEOUT = "0";
-	process.env.CLAUDE_BRIDGE_DIAG_PATH = join(root, "diag.log");
-	resetStack();
-	__testSetBridgeIntegrityState({ sharedSession: null, ui: { notify: () => {} } });
-	setExtensionApi({ events: { emit: () => {} }, appendEntry: () => {} });
-});
-
-afterEach(() => {
-	clearInterval(hold);
-	__testSetSdkQueryFactory();
-	setExtensionApi(undefined);
-	resetStack();
-	__testSetBridgeIntegrityState({ sharedSession: null, ui: null });
-	delete process.env.CLAUDE_CONFIG_DIR;
-	delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
-	delete process.env.CLAUDE_BRIDGE_STREAM_IDLE_TIMEOUT;
-	delete process.env.CLAUDE_BRIDGE_DIAG_PATH;
-	rmSync(root, { recursive: true, force: true });
-});
+const env = useClaudeDirTestEnv("bridge-foreign-calls-");
 
 /** What a foreign call could disturb in the parent's lane. */
 function parentState(sessionId) {
@@ -999,8 +974,8 @@ describe("a replacement query keeps its lane until it ends", () => {
  *  machine whether or not `claude` is on PATH. */
 function pinClaudeExecutable() {
 	const previous = process.env.PI_CODING_AGENT_DIR;
-	writeFileSync(join(root, "claude-bridge.json"), JSON.stringify({ provider: { pathToClaudeCodeExecutable: process.execPath } }));
-	process.env.PI_CODING_AGENT_DIR = root;
+	writeFileSync(join(env.dir, "claude-bridge.json"), JSON.stringify({ provider: { pathToClaudeCodeExecutable: process.execPath } }));
+	process.env.PI_CODING_AGENT_DIR = env.dir;
 	return () => {
 		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previous;
@@ -1029,7 +1004,7 @@ describe("a request that throws before its query exists releases its lane", () =
 				const baseline = laneCounts();
 				for (let attempt = 0; attempt < 3; attempt++) {
 					assert.throws(
-						() => streamClaudeAgentSdk(model, { messages: [systemMessage("foreign"), user("foreign")] }, { sessionId, cwd: join(root, "missing-cwd") }),
+						() => streamClaudeAgentSdk(model, { messages: [systemMessage("foreign"), user("foreign")] }, { sessionId, cwd: join(env.dir, "missing-cwd") }),
 						(error) => error.name === "ClaudeExecutablePreflightError" && /cwd preflight failed/.test(error.message),
 						"the preflight error reaches the caller unchanged",
 					);
@@ -1053,7 +1028,7 @@ describe("a request that throws before its query exists releases its lane", () =
 		try {
 			const baseline = laneCounts();
 			assert.throws(
-				() => streamClaudeAgentSdk(model, { messages: [systemMessage("Summarizer"), user("Summarize the branch")] }, { sessionId: "summary-one-shot", cacheRetention: "none", cwd: join(root, "missing-cwd") }),
+				() => streamClaudeAgentSdk(model, { messages: [systemMessage("Summarizer"), user("Summarize the branch")] }, { sessionId: "summary-one-shot", cacheRetention: "none", cwd: join(env.dir, "missing-cwd") }),
 				(error) => error.name === "ClaudeExecutablePreflightError",
 			);
 			assert.deepEqual(laneCounts(), baseline, "the one-shot's lane is gone");

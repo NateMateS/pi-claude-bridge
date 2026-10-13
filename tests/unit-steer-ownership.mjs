@@ -10,20 +10,20 @@
 import "./lib/debug-env.mjs";
 
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Type } from "@earendil-works/pi-ai";
 import { ExtensionRunner, convertToLlm, createExtensionRuntime } from "@earendil-works/pi-coding-agent";
 
 import { streamClaudeAgentSdk } from "../src/index.ts";
-import { __testSetBridgeIntegrityState, __testGetBridgeIntegrityState, setExtensionApi } from "../src/bridge-state.ts";
+import { __testGetBridgeIntegrityState } from "../src/bridge-state.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
-import { ctx, resetStack } from "../src/query-state.ts";
+import { ctx } from "../src/query-state.ts";
 import { runInRequestLane } from "../src/request-lane.ts";
+import { collect, useStreamTestEnv } from "./lib/stream-harness.mjs";
 
 const model = {
 	id: "claude-haiku-4-5",
@@ -39,12 +39,6 @@ const model = {
 };
 
 const SLOW = { name: "slow_tool", description: "A slow tool", parameters: Type.Object({}) };
-
-async function collect(stream) {
-	const events = [];
-	for await (const event of stream) events.push(event);
-	return events;
-}
 
 async function promptText(prompt) {
 	if (typeof prompt === "string") return prompt;
@@ -264,31 +258,11 @@ async function runTwoCallbacks(sessionId, { earlier, project1, project2 }) {
 
 const sharedRecord = (sessionId) => runInRequestLane(sessionId, () => __testGetBridgeIntegrityState().sharedSession);
 
-let diagDir;
 const diagLabels = () => {
-	const path = join(diagDir, "diag.log");
+	const path = join(env.dir, "diag.log");
 	return existsSync(path) ? readFileSync(path, "utf8").trim().split("\n").map((line) => JSON.parse(line).label) : [];
 };
-beforeEach(() => {
-	process.env.CLAUDE_BRIDGE_STREAM_IDLE_TIMEOUT = "0";
-	process.env.CLAUDE_CODE_OAUTH_TOKEN = "test-token";
-	diagDir = mkdtempSync(join(tmpdir(), "bridge-diag-"));
-	process.env.CLAUDE_BRIDGE_DIAG_PATH = join(diagDir, "diag.log");
-	resetStack();
-	__testSetBridgeIntegrityState({ sharedSession: null, ui: { notify: () => {} } });
-	setExtensionApi({ events: { emit: () => {} }, appendEntry: () => {} });
-});
-
-afterEach(() => {
-	delete process.env.CLAUDE_BRIDGE_STREAM_IDLE_TIMEOUT;
-	delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
-	delete process.env.CLAUDE_BRIDGE_DIAG_PATH;
-	rmSync(diagDir, { recursive: true, force: true });
-	__testSetSdkQueryFactory();
-	setExtensionApi(undefined);
-	resetStack();
-	__testSetBridgeIntegrityState({ sharedSession: null, ui: null });
-});
+const env = useStreamTestEnv("bridge-diag-");
 
 describe("mid-query user messages are owned before the cursor passes them", () => {
 	it("queues a user message followed by a non-user message (toolResult, user, system)", async () => {

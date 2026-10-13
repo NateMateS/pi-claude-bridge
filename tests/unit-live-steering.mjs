@@ -21,6 +21,7 @@ import { conversationFingerprint } from "../src/session-persistence.ts";
 import { historyDigest } from "../src/history-digest.ts";
 import { ctx, resetStack } from "../src/query-state.ts";
 import { runInRequestLane } from "../src/request-lane.ts";
+import { collect } from "./lib/stream-harness.mjs";
 
 const model = { id: "claude-haiku-4-5", name: "Claude Haiku", api: "claude-bridge", provider: "pi-claude", baseUrl: "claude-bridge", reasoning: true, input: ["text", "image"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 200000, maxTokens: 8192 };
 const SLOW = { name: "slow_tool", description: "A slow tool", parameters: Type.Object({}) };
@@ -32,11 +33,6 @@ const user = (content) => ({ role: "user", content, timestamp: clock++ });
 const toolResult = (id) => ({ role: "toolResult", toolCallId: id, toolName: SLOW.name, content: [{ type: "text", text: `result ${id}` }], isError: false, timestamp: clock++ });
 const system = { role: "system", content: "test system prompt", toolsAdded: [SLOW], timestamp: 0 };
 const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
-async function collect(stream) {
-	const events = [];
-	for await (const event of stream) events.push(event);
-	return events;
-}
 async function waitFor(check, what) {
 	const deadline = Date.now() + 1000;
 	while (!check() && Date.now() < deadline) await tick(5);

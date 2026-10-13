@@ -22,6 +22,7 @@ import { CLAUDE_ACCOUNT_ROUTER_SYMBOL } from "../src/account-router.ts";
 import { setConnectorCallAuditSink } from "../src/connector-audit.ts";
 import { ctx, resetStack } from "../src/query-state.ts";
 import { runInRequestLane } from "../src/request-lane.ts";
+import { collect, fakeQuery } from "./lib/stream-harness.mjs";
 
 const model = {
 	id: "claude-haiku-4-5",
@@ -107,12 +108,6 @@ function observedState() {
 		failures: [],
 		successes: [],
 	};
-}
-
-async function collect(stream) {
-	const events = [];
-	for await (const event of stream) events.push(event);
-	return events;
 }
 
 function textEvents(events) {
@@ -238,17 +233,13 @@ describe("legacy sessions (no account router)", () => {
 		let calls = 0;
 		__testSetSdkQueryFactory(() => {
 			calls += 1;
-			return {
-				async *[Symbol.asyncIterator]() {
-					// Pi injected a steer mid-query; the provider path deferred it.
-					ctx().deferredUserMessages.push({ text: "queued steer" });
-					yield { type: "system", subtype: "init", session_id: "session-legacy" };
-					for (const message of STREAMED_TEXT("partial work")) yield message;
-					yield { type: "result", subtype: "error_max_turns", errors: ["max turns exceeded"] };
-				},
-				close() {},
-				async interrupt() {},
-			};
+			return fakeQuery(async function* () {
+				// Pi injected a steer mid-query; the provider path deferred it.
+				ctx().deferredUserMessages.push({ text: "queued steer" });
+				yield { type: "system", subtype: "init", session_id: "session-legacy" };
+				for (const message of STREAMED_TEXT("partial work")) yield message;
+				yield { type: "result", subtype: "error_max_turns", errors: ["max turns exceeded"] };
+			});
 		});
 
 		const events = await collect(streamClaudeAgentSdk(model, context, { sessionId: "deferred-terminal" }));
@@ -987,14 +978,10 @@ describe("reentrant subagent queries and the shared session (C1)", () => {
 		runInRequestLane("parent", () => __testSetBridgeIntegrityState({ sharedSession: { ...parentRecord } }));
 		let release;
 		const gate = new Promise((resolve) => { release = resolve; });
-		__testSetSdkQueryFactory(() => ({
-			async *[Symbol.asyncIterator]() {
-				yield { type: "system", subtype: "init", session_id: "parent-live" };
-				await gate; // hold the parent query active
-				yield { type: "result", subtype: "success", result: "parent-done" };
-			},
-			close() {},
-			async interrupt() {},
+		__testSetSdkQueryFactory(() => fakeQuery(async function* () {
+			yield { type: "system", subtype: "init", session_id: "parent-live" };
+			await gate; // hold the parent query active
+			yield { type: "result", subtype: "success", result: "parent-done" };
 		}));
 
 		// Parent turn: fresh query, sets ctx().activeQuery. Rebuild is skipped
@@ -1052,24 +1039,20 @@ describe("stream-independent metadata capture (C3)", () => {
 		const toolStarted = new Promise((resolve) => { releaseLateFailure = resolve; });
 		__testSetSdkQueryFactory(() => {
 			let closed = false;
-			return {
-				async *[Symbol.asyncIterator]() {
-					for (const message of [
-						{ type: "stream_event", event: { type: "message_start", message: { id: "m1", model: model.id, usage: { input_tokens: 1 } } } },
-						{ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "call-1", name: "mcp__custom-tools__mytool", input: {} } } },
-						{ type: "stream_event", event: { type: "content_block_stop", index: 0 } },
-						{ type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 5 } } },
-						{ type: "stream_event", event: { type: "message_stop" } },
-					]) {
-						if (closed) return;
-						yield message;
-					}
-					await toolStarted;
-					if (!closed) yield { type: "result", subtype: "error_during_execution", errors: ["internal server error"] };
-				},
-				close() { closed = true; },
-				async interrupt() { closed = true; },
-			};
+			return fakeQuery(async function* () {
+				for (const message of [
+					{ type: "stream_event", event: { type: "message_start", message: { id: "m1", model: model.id, usage: { input_tokens: 1 } } } },
+					{ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "call-1", name: "mcp__custom-tools__mytool", input: {} } } },
+					{ type: "stream_event", event: { type: "content_block_stop", index: 0 } },
+					{ type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 5 } } },
+					{ type: "stream_event", event: { type: "message_stop" } },
+				]) {
+					if (closed) return;
+					yield message;
+				}
+				await toolStarted;
+				if (!closed) yield { type: "result", subtype: "error_during_execution", errors: ["internal server error"] };
+			}, () => { closed = true; });
 		});
 
 		let executions = 0;

@@ -22,6 +22,7 @@ import { streamClaudeAgentSdk } from "../src/index.ts";
 import { __testSetBridgeIntegrityState, setExtensionApi } from "../src/bridge-state.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { resetStack } from "../src/query-state.ts";
+import { fakeQuery } from "./lib/stream-harness.mjs";
 
 // The retry and overflow matchers of the Pi the owner runs, when installed here.
 const INSTALLED_PI_AI = "/opt/homebrew/lib/node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-ai/dist/utils";
@@ -111,17 +112,13 @@ async function request(config, messages, sdkMessages, options = {}) {
 	const queries = [];
 	__testSetSdkQueryFactory(({ options: sdkOptions }) => {
 		queries.push(sdkOptions.systemPrompt.prompt);
-		return {
-			async *[Symbol.asyncIterator]() {
-				yield { type: "system", subtype: "init", session_id: `fake-${queries.length}` };
-				for (const message of sdkMessages) {
-					if (message instanceof Error) throw message;
-					yield message;
-				}
-			},
-			close() {},
-			async interrupt() {},
-		};
+		return fakeQuery(async function* () {
+			yield { type: "system", subtype: "init", session_id: `fake-${queries.length}` };
+			for (const message of sdkMessages) {
+				if (message instanceof Error) throw message;
+				yield message;
+			}
+		});
 	});
 	__testSetBridgeIntegrityState({ sharedSession: null, ui: { notify: () => {} } });
 	resetStack();
@@ -192,18 +189,14 @@ describe("a system prompt Anthropic takes for a third-party app", () => {
 		__testSetSdkQueryFactory(() => {
 			const queryIndex = steps.length === 2 ? 0 : 1;
 			const sdkMessages = steps.shift();
-			return {
-				async *[Symbol.asyncIterator]() {
-					yield { type: "system", subtype: "init", session_id: `continuation-${queryIndex}` };
-					for (const step of sdkMessages) {
-						if (step instanceof Error) throw step;
-						if (typeof step === "function") await step();
-						else yield step;
-					}
-				},
-				close() {},
-				async interrupt() {},
-			};
+			return fakeQuery(async function* () {
+				yield { type: "system", subtype: "init", session_id: `continuation-${queryIndex}` };
+				for (const step of sdkMessages) {
+					if (step instanceof Error) throw step;
+					if (typeof step === "function") await step();
+					else yield step;
+				}
+			});
 		});
 		const initial = [{ role: "system", content: "test system prompt", toolsAdded: [{ name: "echo", description: "Echo", parameters: Type.Object({}) }], timestamp: 0 }, user("hello")];
 		const first = streamClaudeAgentSdk(model, { messages: initial }, { sessionId: "continuation-rejected" });

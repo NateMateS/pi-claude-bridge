@@ -5,18 +5,16 @@
 import "./lib/debug-env.mjs";
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { readFileSync } from "node:fs";
+import { describe, it } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Type } from "@earendil-works/pi-ai";
 
 import { streamClaudeAgentSdk } from "../src/index.ts";
-import { __testSetBridgeIntegrityState, setExtensionApi } from "../src/bridge-state.ts";
+import { __testSetBridgeIntegrityState } from "../src/bridge-state.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
-import { resetStack } from "../src/query-state.ts";
+import { collect, fakeQuery, useStreamTestEnv } from "./lib/stream-harness.mjs";
 
 const model = {
 	id: "claude-haiku-4-5",
@@ -34,12 +32,6 @@ const model = {
 const ECHO = { name: "echo", description: "Echoes text", parameters: Type.Object({ text: Type.String() }) };
 const ARGS = { text: "same" };
 const settle = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function collect(stream) {
-	const events = [];
-	for await (const event of stream) events.push(event);
-	return events;
-}
 
 const tagged = (id) => ({ _meta: { "claudecode/toolUseId": id } });
 
@@ -78,21 +70,17 @@ const FINAL_REPLY = [
 function installFakeClaudeCode(observed, script) {
 	__testSetSdkQueryFactory(({ options }) => {
 		let closed = false;
-		return {
-			async *[Symbol.asyncIterator]() {
-				const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-				await options.mcpServers["custom-tools"].instance.connect(serverTransport);
-				const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
-				await client.connect(clientTransport);
-				yield { type: "system", subtype: "init", session_id: "claim-by-id-session" };
-				for await (const message of script(client, observed)) {
-					if (closed) return;
-					yield message;
-				}
-			},
-			close() { closed = true; },
-			async interrupt() { closed = true; },
-		};
+		return fakeQuery(async function* () {
+			const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+			await options.mcpServers["custom-tools"].instance.connect(serverTransport);
+			const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
+			await client.connect(clientTransport);
+			yield { type: "system", subtype: "init", session_id: "claim-by-id-session" };
+			for await (const message of script(client, observed)) {
+				if (closed) return;
+				yield message;
+			}
+		}, () => { closed = true; });
 	});
 }
 
@@ -113,27 +101,7 @@ function toolCallIds(done) {
 	return done.message.content.filter((block) => block.type === "toolCall").map((call) => call.id);
 }
 
-let diagDir;
-beforeEach(() => {
-	process.env.CLAUDE_BRIDGE_STREAM_IDLE_TIMEOUT = "0";
-	process.env.CLAUDE_CODE_OAUTH_TOKEN = "test-token";
-	diagDir = mkdtempSync(join(tmpdir(), "bridge-diag-"));
-	process.env.CLAUDE_BRIDGE_DIAG_PATH = join(diagDir, "diag.log");
-	resetStack();
-	__testSetBridgeIntegrityState({ sharedSession: null, ui: { notify: () => {} } });
-	setExtensionApi({ events: { emit: () => {} }, appendEntry: () => {} });
-});
-
-afterEach(() => {
-	delete process.env.CLAUDE_BRIDGE_STREAM_IDLE_TIMEOUT;
-	delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
-	delete process.env.CLAUDE_BRIDGE_DIAG_PATH;
-	rmSync(diagDir, { recursive: true, force: true });
-	__testSetSdkQueryFactory();
-	setExtensionApi(undefined);
-	resetStack();
-	__testSetBridgeIntegrityState({ sharedSession: null, ui: null });
-});
+const env = useStreamTestEnv("bridge-diag-");
 
 describe("an MCP tool call is claimed by its tool_use id", () => {
 	it("gets Pi's real result when its handler runs before the stream records the tool_use", async () => {

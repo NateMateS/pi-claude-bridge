@@ -25,6 +25,7 @@ import { runInRequestLane } from "../src/request-lane.ts";
 import { restoreSharedSessionFromPi, schedulePersistSharedSession } from "../src/session-persistence.ts";
 import { deliveredAssistantDigest, deliveredSuffix, historyDigest } from "../src/history-digest.ts";
 import { createSession } from "cc-session-io";
+import { collect } from "./lib/stream-harness.mjs";
 
 const model = {
 	id: "claude-haiku-4-5",
@@ -51,12 +52,6 @@ const customAsUser = (text) => ({ role: "user", content: [{ type: "text", text }
 const systemUpdate = () => ({ role: "system", content: "", sections: { note: "updated" }, timestamp: stamp() });
 const LONG_BODY = (id) => `contents of ${id}\n${"line of file output\n".repeat(40)}`;
 const toolResult = (call) => ({ role: "toolResult", toolCallId: call.id, toolName: READ.name, content: [{ type: "text", text: LONG_BODY(call.id) }], isError: false, timestamp: stamp() });
-
-async function collect(stream) {
-	const events = [];
-	for await (const event of stream) events.push(event);
-	return events;
-}
 
 /** Fake Claude Code. Each fresh query plays the next script: a list of
  *  assistant turns, each either `{ text }` or `{ read: [path, ...] }` (one

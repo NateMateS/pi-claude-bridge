@@ -11,17 +11,15 @@
  * idle-window foreign query.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { describe, it } from "node:test";
 
 import { streamClaudeAgentSdk } from "../src/index.ts";
-import { __testSetBridgeIntegrityState, __testGetBridgeIntegrityState, setExtensionApi } from "../src/bridge-state.ts";
+import { __testSetBridgeIntegrityState, __testGetBridgeIntegrityState } from "../src/bridge-state.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { conversationFingerprint } from "../src/session-persistence.ts";
-import { ctx, resetStack } from "../src/query-state.ts";
+import { ctx } from "../src/query-state.ts";
 import { runInRequestLane } from "../src/request-lane.ts";
+import { collect, fakeQuery, useStreamTestEnv } from "./lib/stream-harness.mjs";
 
 const model = {
 	id: "claude-haiku-4-5",
@@ -46,17 +44,13 @@ const contextWithPrompt = (messages) => ({
 
 function fakeSdkQuery(messages) {
 	let closed = false;
-	return {
-		async *[Symbol.asyncIterator]() {
-			for (const message of messages) {
-				if (closed) break;
-				if (message instanceof Error) throw message;
-				yield message;
-			}
-		},
-		close() { closed = true; },
-		async interrupt() { closed = true; },
-	};
+	return fakeQuery(async function* () {
+		for (const message of messages) {
+			if (closed) break;
+			if (message instanceof Error) throw message;
+			yield message;
+		}
+	}, () => { closed = true; });
 }
 
 const STREAMED_TEXT = (text) => [
@@ -65,39 +59,12 @@ const STREAMED_TEXT = (text) => [
 	{ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } } },
 ];
 
-async function collect(stream) {
-	const events = [];
-	for await (const event of stream) events.push(event);
-	return events;
-}
-
 const parentFp = conversationFingerprint([userMessage("parent opener")]);
 const parentRecord = () => ({ sessionId: "parent-session", cursor: 40, cwd: "/repo", conversationFingerprint: parentFp });
 
-let diagDir;
-
-beforeEach(() => {
-	process.env.CLAUDE_BRIDGE_STREAM_IDLE_TIMEOUT = "0";
-	// Legacy (no-router) paths gate on credential presence; an env token is an
-	// existence-only signal that never gets read.
-	process.env.CLAUDE_CODE_OAUTH_TOKEN = "test-token";
-	diagDir = mkdtempSync(join(tmpdir(), "bridge-diag-"));
-	process.env.CLAUDE_BRIDGE_DIAG_PATH = join(diagDir, "diag.log");
-	resetStack();
-	__testSetBridgeIntegrityState({ sharedSession: null, ui: { notify: () => {} } });
-	setExtensionApi({ events: { emit: () => {} }, appendEntry: () => {} });
-});
-
-afterEach(() => {
-	delete process.env.CLAUDE_BRIDGE_STREAM_IDLE_TIMEOUT;
-	delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
-	delete process.env.CLAUDE_BRIDGE_DIAG_PATH;
-	rmSync(diagDir, { recursive: true, force: true });
-	__testSetSdkQueryFactory();
-	setExtensionApi(undefined);
-	resetStack();
-	__testSetBridgeIntegrityState({ sharedSession: null, ui: null });
-});
+// Legacy (no-router) paths gate on credential presence; an env token is an
+// existence-only signal that never gets read.
+const env = useStreamTestEnv("bridge-diag-");
 
 describe("foreign-conversation completion (#1001)", () => {
 	it("does not replace the parent record with the child session id on success", async () => {

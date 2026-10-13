@@ -8,20 +8,18 @@
 import "./lib/debug-env.mjs";
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { openSession } from "cc-session-io";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { describe, it } from "node:test";
 
 import { AssistantMessageFrameEncoder, Type } from "@earendil-works/pi-ai";
 import { runAgentLoop } from "../node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-agent-core/dist/index.js";
 import { streamClaudeAgentSdk } from "../src/index.ts";
-import { __testSetBridgeIntegrityState, setExtensionApi } from "../src/bridge-state.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
-import { ctx, resetStack } from "../src/query-state.ts";
+import { ctx } from "../src/query-state.ts";
 import { runInRequestLane } from "../src/request-lane.ts";
 import { consumeLikePi, encodeLikePi } from "./lib/pi-frame-consumer.mjs";
+import { collect, fakeQuery, useClaudeDirTestEnv } from "./lib/stream-harness.mjs";
 
 const model = {
 	id: "claude-haiku-4-5",
@@ -37,32 +35,7 @@ const model = {
 };
 const MYTOOL = { name: "mytool", description: "test tool", parameters: { type: "object", properties: {} } };
 
-let root;
-let hold;
-beforeEach(() => {
-	hold = setInterval(() => {}, 1000);
-	root = mkdtempSync(join(tmpdir(), "bridge-late-failure-"));
-	process.env.CLAUDE_CONFIG_DIR = root;
-	process.env.CLAUDE_CODE_OAUTH_TOKEN = "offline-test";
-	process.env.CLAUDE_BRIDGE_STREAM_IDLE_TIMEOUT = "0";
-	process.env.CLAUDE_BRIDGE_DIAG_PATH = join(root, "diag.log");
-	resetStack();
-	__testSetBridgeIntegrityState({ sharedSession: null, ui: { notify: () => {} } });
-	setExtensionApi({ events: { emit: () => {} }, appendEntry: () => {} });
-});
-
-afterEach(() => {
-	clearInterval(hold);
-	__testSetSdkQueryFactory();
-	setExtensionApi(undefined);
-	resetStack();
-	__testSetBridgeIntegrityState({ sharedSession: null, ui: null });
-	delete process.env.CLAUDE_CONFIG_DIR;
-	delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
-	delete process.env.CLAUDE_BRIDGE_STREAM_IDLE_TIMEOUT;
-	delete process.env.CLAUDE_BRIDGE_DIAG_PATH;
-	rmSync(root, { recursive: true, force: true });
-});
+const env = useClaudeDirTestEnv("bridge-late-failure-");
 
 const toolTurn = (id = "call-1") => [
 	{ type: "message_start", message: { id: `m-${id}`, model: model.id, usage: { input_tokens: 1 } } },
@@ -226,11 +199,7 @@ describe("who reports a held terminal failure", () => {
 
 	it("a fresh query drops it", async () => {
 		const history = await failAfterToolTurn("held-fresh");
-		__testSetSdkQueryFactory(() => ({
-			async *[Symbol.asyncIterator]() { yield { type: "result", subtype: "success", result: "fresh answer" }; },
-			close() {},
-			async interrupt() {},
-		}));
+		__testSetSdkQueryFactory(() => fakeQuery(async function* () { yield { type: "result", subtype: "success", result: "fresh answer" }; }));
 		// The conversation's own next prompt, after a run that ended without
 		// the tool-result callback (a terminate:true batch): its history
 		// carries the failed query's tool turn and result. A request without
@@ -322,26 +291,18 @@ describe("a cancelled request is never held for a later callback", () => {
 			if (queries === 1) {
 				queryCtx = ctx();
 				ctx().deferredUserMessages.push({ text: "steer" });
-				return {
-					async *[Symbol.asyncIterator]() {
-						yield { type: "system", subtype: "init", session_id: "55555555-5555-4555-8555-555555555555" };
-						yield { type: "assistant", message: { id: "m0", model: model.id, content: [{ type: "text", text: "FIRST" }] } };
-						yield { type: "result", subtype: "success", result: "FIRST" };
-					},
-					close() {},
-					async interrupt() {},
-				};
+				return fakeQuery(async function* () {
+					yield { type: "system", subtype: "init", session_id: "55555555-5555-4555-8555-555555555555" };
+					yield { type: "assistant", message: { id: "m0", model: model.id, content: [{ type: "text", text: "FIRST" }] } };
+					yield { type: "result", subtype: "success", result: "FIRST" };
+				});
 			}
-			return {
-				async *[Symbol.asyncIterator]() {
-					for (const message of toolTurn("call-c1")) yield message;
-					await new Promise((resolve) => setTimeout(resolve, 10));
-					controller.abort();
-					throw new Error("Operation aborted");
-				},
-				close() {},
-				async interrupt() {},
-			};
+			return fakeQuery(async function* () {
+				for (const message of toolTurn("call-c1")) yield message;
+				await new Promise((resolve) => setTimeout(resolve, 10));
+				controller.abort();
+				throw new Error("Operation aborted");
+			});
 		});
 		const events = [];
 		for await (const event of streamClaudeAgentSdk(model, { messages: promptContext() }, { sessionId: "held-cancelled", signal: controller.signal })) events.push(event);
@@ -381,11 +342,7 @@ describe("a held terminal failure under a trailing steer", () => {
 			}
 			resumed = options.resume;
 			prompts.push(prompt);
-			return {
-				async *[Symbol.asyncIterator]() { yield { type: "result", subtype: "success", result: "answer" }; },
-				close() {},
-				async interrupt() {},
-			};
+			return fakeQuery(async function* () { yield { type: "result", subtype: "success", result: "answer" }; });
 		});
 		let executed = false;
 		let steered = false;
@@ -429,7 +386,7 @@ describe("a held terminal failure under a trailing steer", () => {
 		const retry = await callback(sessionId, history.slice(0, -1), { signal: new AbortController().signal });
 		assert.equal(retry.type, "done");
 		assert.equal(queries, 2);
-		const imported = readFileSync(openSession({ sessionId: resumed, projectPath: process.cwd(), claudeDir: root }).jsonlPath, "utf8");
+		const imported = readFileSync(openSession({ sessionId: resumed, projectPath: process.cwd(), claudeDir: env.dir }).jsonlPath, "utf8");
 		const delivered = [...prompts.filter((prompt) => typeof prompt === "string"), imported].join("\n");
 		assert.equal(delivered.split("STEER-UNDER-FAILURE").length - 1, 1, `the steer reaches Claude exactly once: prompts=${JSON.stringify(prompts)}`);
 		assert.match(imported, /REAL RESULT/, "the rebuild carries the tool result");

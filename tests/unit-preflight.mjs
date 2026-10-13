@@ -13,6 +13,7 @@ import { __testSetBridgeIntegrityState, setExtensionApi } from "../src/bridge-st
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { preflightClaudeExecutable, spawnClaudeCodeWithDiagnostics, wrapClaudeSpawnErrorForSdk } from "../src/claude-executable.ts";
 import { resetStack } from "../src/query-state.ts";
+import { fakeQuery } from "./lib/stream-harness.mjs";
 
 // The agent loop of the Pi the owner runs, when installed here.
 const INSTALLED_PI_AGENT = "/opt/homebrew/lib/node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-agent-core/dist/agent.js";
@@ -240,14 +241,10 @@ describe("a bridge-authored executable or spawn error reaching Pi", () => {
 	it("ends the request with the spawn diagnostic the SDK iterator throws as is", async () => {
 		const executable = unlaunchableClaude();
 		let diagnostic;
-		__testSetSdkQueryFactory(({ options }) => ({
-			async *[Symbol.asyncIterator]() {
-				const child = options.spawnClaudeCodeProcess({ command: executable, args: [], cwd: agentDir, env: {}, signal: new AbortController().signal });
-				diagnostic = await new Promise((resolve) => child.once("error", resolve));
-				throw diagnostic;
-			},
-			close() {},
-			async interrupt() {},
+		__testSetSdkQueryFactory(({ options }) => fakeQuery(async function* () {
+			const child = options.spawnClaudeCodeProcess({ command: executable, args: [], cwd: agentDir, env: {}, signal: new AbortController().signal });
+			diagnostic = await new Promise((resolve) => child.once("error", resolve));
+			throw diagnostic;
 		}));
 		const events = await collect(streamClaudeAgentSdk(model, context(), { sessionId: "spawn-direct" }));
 		assert.equal(diagnostic.name, "ClaudeSpawnDiagnosticError");
@@ -274,11 +271,7 @@ describe("a bridge-authored executable or spawn error reaching Pi", () => {
 		// The SDK's form (sdk.mjs ProcessTransport.write): its token redaction
 		// leaves this text as it is, since it holds no credential.
 		const rewrapped = new Error(`Cannot write to process that exited with error: Failed to spawn Claude Code process: ${diagnostic.message}`);
-		__testSetSdkQueryFactory(() => ({
-			async *[Symbol.asyncIterator]() { throw rewrapped; },
-			close() {},
-			async interrupt() {},
-		}));
+		__testSetSdkQueryFactory(() => fakeQuery(async function* () { throw rewrapped; }));
 		const events = await collect(streamClaudeAgentSdk(model, context(), { sessionId: "spawn-write" }));
 		assertSpawnFailure(events, (text) => assert.equal(text, rewrapped.message));
 	});

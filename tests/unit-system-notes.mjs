@@ -20,6 +20,7 @@ import { streamClaudeAgentSdk } from "../src/index.ts";
 import { __testSetBridgeIntegrityState, getSharedSession, setExtensionApi } from "../src/bridge-state.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { resetStack } from "../src/query-state.ts";
+import { fakeQuery } from "./lib/stream-harness.mjs";
 
 const model = { id: "claude-haiku-4-5", api: "claude-bridge", provider: "pi-claude", cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
 const REPLACEMENT = "You are Claude Code, Anthropic's official CLI for Claude.";
@@ -38,15 +39,11 @@ beforeEach(() => {
 	queries = [];
 	__testSetSdkQueryFactory(({ prompt, options }) => {
 		queries.push({ resume: options.resume, system: options.systemPrompt.prompt, prompt: String(prompt) });
-		return {
-			async *[Symbol.asyncIterator]() {
-				yield { type: "system", subtype: "init", session_id: options.resume ?? "22222222-2222-4222-8222-222222222222" };
-				yield { type: "assistant", message: { content: [{ type: "text", text: "ok" }] } };
-				yield { type: "result", subtype: "success", result: "ok" };
-			},
-			close() {},
-			async interrupt() {},
-		};
+		return fakeQuery(async function* () {
+			yield { type: "system", subtype: "init", session_id: options.resume ?? "22222222-2222-4222-8222-222222222222" };
+			yield { type: "assistant", message: { content: [{ type: "text", text: "ok" }] } };
+			yield { type: "result", subtype: "success", result: "ok" };
+		});
 	});
 });
 
@@ -126,26 +123,22 @@ it("sends a system prompt change that arrives with tool results as a note after 
 	__testSetSdkQueryFactory(({ prompt, options }) => {
 		queries.push({ system: options.systemPrompt.prompt, prompt: String(prompt) });
 		const first = queries.length === 1;
-		return {
-			async *[Symbol.asyncIterator]() {
-				yield { type: "system", subtype: "init", session_id: options.resume ?? "22222222-2222-4222-8222-222222222222" };
-				if (first) {
-					const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-					await options.mcpServers["custom-tools"].instance.connect(serverTransport);
-					const client = new Client({ name: "offline-claude", version: "1.0.0" });
-					await client.connect(clientTransport);
-					yield { type: "assistant", message: { id: "tool-message", content: [{ type: "tool_use", id: "t1", name: "mcp__custom-tools__echo", input: {} }] } };
-					const result = await client.callTool({ name: "echo", arguments: {}, _meta: { "claudecode/toolUseId": "t1" } });
-					delivered.push(result.content);
-					yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: result.content }] } };
-					await client.close();
-				}
-				yield { type: "assistant", message: { content: [{ type: "text", text: "ok" }] } };
-				yield { type: "result", subtype: "success", result: "ok" };
-			},
-			close() {},
-			async interrupt() {},
-		};
+		return fakeQuery(async function* () {
+			yield { type: "system", subtype: "init", session_id: options.resume ?? "22222222-2222-4222-8222-222222222222" };
+			if (first) {
+				const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+				await options.mcpServers["custom-tools"].instance.connect(serverTransport);
+				const client = new Client({ name: "offline-claude", version: "1.0.0" });
+				await client.connect(clientTransport);
+				yield { type: "assistant", message: { id: "tool-message", content: [{ type: "tool_use", id: "t1", name: "mcp__custom-tools__echo", input: {} }] } };
+				const result = await client.callTool({ name: "echo", arguments: {}, _meta: { "claudecode/toolUseId": "t1" } });
+				delivered.push(result.content);
+				yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: result.content }] } };
+				await client.close();
+			}
+			yield { type: "assistant", message: { content: [{ type: "text", text: "ok" }] } };
+			yield { type: "result", subtype: "success", result: "ok" };
+		});
 	});
 	resetStack();
 	__testSetBridgeIntegrityState({ sharedSession: null, ui: { notify() {} } });

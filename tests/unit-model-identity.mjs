@@ -18,6 +18,7 @@ import { streamClaudeAgentSdk } from "../src/index.ts";
 import { __testSetBridgeIntegrityState, setExtensionApi } from "../src/bridge-state.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { resetStack } from "../src/query-state.ts";
+import { collect, fakeQuery } from "./lib/stream-harness.mjs";
 
 const baseModel = {
 	api: "claude-bridge",
@@ -40,22 +41,12 @@ const context = {
 
 function fakeSdkQuery(messages) {
 	let closed = false;
-	return {
-		async *[Symbol.asyncIterator]() {
-			for (const message of messages) {
-				if (closed) break;
-				yield message;
-			}
-		},
-		close() { closed = true; },
-		async interrupt() { closed = true; },
-	};
-}
-
-async function collect(stream) {
-	const events = [];
-	for await (const event of stream) events.push(event);
-	return events;
+	return fakeQuery(async function* () {
+		for (const message of messages) {
+			if (closed) break;
+			yield message;
+		}
+	}, () => { closed = true; });
 }
 
 function finalMessage(events) {

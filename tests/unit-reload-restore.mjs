@@ -18,6 +18,7 @@ import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { ctx, resetStack } from "../src/query-state.ts";
 import { runInRequestLane } from "../src/request-lane.ts";
 import { __testCancelAllScheduledSessionPersistence } from "../src/session-persistence.ts";
+import { collect, fakeQuery } from "./lib/stream-harness.mjs";
 
 const model = {
 	id: "claude-haiku-4-5",
@@ -39,12 +40,6 @@ const PI_SESSION = "pi-reload-session";
 let clock = Date.now();
 const user = (text) => ({ role: "user", content: text, timestamp: clock++ });
 
-async function collect(stream) {
-	const events = [];
-	for await (const event of stream) events.push(event);
-	return events;
-}
-
 /** Fake Claude Code: every query records the session it was asked to resume
  *  and answers with one text message, except a prompt of "run echo". That one
  *  calls Pi's echo tool through the bridge's MCP server and then waits, like a
@@ -55,20 +50,16 @@ function installFakeClaudeCode(resumes, waiting = {}) {
 	__testSetSdkQueryFactory(({ prompt, options }) => {
 		resumes.push(options.resume ?? null);
 		if (String(prompt) === "run echo") return toolWaitingQuery(options, waiting);
-		return {
-			async *[Symbol.asyncIterator]() {
-				yield { type: "system", subtype: "init", session_id: CLAUDE_SESSION };
-				yield { type: "stream_event", event: { type: "message_start", message: { id: `m${resumes.length}`, model: model.id, usage: { input_tokens: 1 } } } };
-				yield { type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } };
-				yield { type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: `answer ${resumes.length}` } } };
-				yield { type: "stream_event", event: { type: "content_block_stop", index: 0 } };
-				yield { type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 5 } } };
-				yield { type: "stream_event", event: { type: "message_stop" } };
-				yield { type: "result", subtype: "success", session_id: CLAUDE_SESSION };
-			},
-			close() {},
-			async interrupt() {},
-		};
+		return fakeQuery(async function* () {
+			yield { type: "system", subtype: "init", session_id: CLAUDE_SESSION };
+			yield { type: "stream_event", event: { type: "message_start", message: { id: `m${resumes.length}`, model: model.id, usage: { input_tokens: 1 } } } };
+			yield { type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } };
+			yield { type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: `answer ${resumes.length}` } } };
+			yield { type: "stream_event", event: { type: "content_block_stop", index: 0 } };
+			yield { type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 5 } } };
+			yield { type: "stream_event", event: { type: "message_stop" } };
+			yield { type: "result", subtype: "success", session_id: CLAUDE_SESSION };
+		});
 	});
 }
 
@@ -76,22 +67,18 @@ function toolWaitingQuery(options, waiting) {
 	let started;
 	waiting.started = new Promise((resolve) => { started = resolve; });
 	const released = new Promise((resolve) => { waiting.release = resolve; });
-	return {
-		async *[Symbol.asyncIterator]() {
-			yield { type: "system", subtype: "init", session_id: CLAUDE_SESSION };
-			yield { type: "stream_event", event: { type: "message_start", message: { id: "m-echo", model: model.id, usage: { input_tokens: 1 } } } };
-			yield { type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "t0", name: "mcp__custom-tools__echo", input: {} } } };
-			yield { type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify({ id: "t0" }) } } };
-			yield { type: "stream_event", event: { type: "content_block_stop", index: 0 } };
-			yield { type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 5 } } };
-			yield { type: "stream_event", event: { type: "message_stop" } };
-			waiting.handlerResult = options.mcpServers["custom-tools"].instance._registeredTools.echo.handler({ id: "t0" }, { _meta: { "claudecode/toolUseId": "t0" } });
-			started();
-			await released;
-		},
-		close() {},
-		async interrupt() {},
-	};
+	return fakeQuery(async function* () {
+		yield { type: "system", subtype: "init", session_id: CLAUDE_SESSION };
+		yield { type: "stream_event", event: { type: "message_start", message: { id: "m-echo", model: model.id, usage: { input_tokens: 1 } } } };
+		yield { type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "t0", name: "mcp__custom-tools__echo", input: {} } } };
+		yield { type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify({ id: "t0" }) } } };
+		yield { type: "stream_event", event: { type: "content_block_stop", index: 0 } };
+		yield { type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 5 } } };
+		yield { type: "stream_event", event: { type: "message_stop" } };
+		waiting.handlerResult = options.mcpServers["custom-tools"].instance._registeredTools.echo.handler({ id: "t0" }, { _meta: { "claudecode/toolUseId": "t0" } });
+		started();
+		await released;
+	});
 }
 
 /** The parts of Pi a loaded module copy talks to; `entries` is the session
