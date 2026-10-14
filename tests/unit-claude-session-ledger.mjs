@@ -178,19 +178,52 @@ describe("a Claude session no record holds any more", () => {
 		assert.equal(existsSync(ws.transcriptOf(sessions[0])), false);
 	});
 
-	it("is left to a live Pi session whose own id an ephemeral request ran under", async () => {
-		const { sessions } = installFakeClaudeCode(ws);
+});
+
+// Pi's bug-report summary passes the live session's own id with
+// cacheRetention "none", and an extension's one-shot may too. Its lane is
+// released once it settles, which deletes the lane's record.
+describe("a one-shot under a live Pi session's id", () => {
+	const record = (pi) => runInRequestLane(pi.id, () => getSharedSession());
+
+	it("runs as a query of its own, and leaves the session's record to its next turn, even one owed a rebuild", async () => {
+		const { sessions, queries } = installFakeClaudeCode(ws);
 		const pi = piSession(ws, { saved: true });
 		pi.start("startup");
 		await pi.prompt("first");
-		// Pi's bug-report summary passes the session's own id.
-		const events = await collect(streamClaudeAgentSdk(model, { messages: [...pi.history, user("summarize this session")] }, { sessionId: pi.id, cacheRetention: "none" }));
+		// An Esc. isForeignConversation never calls a request another
+		// conversation's while the record is owed a rebuild.
+		runInRequestLane(pi.id, () => markSessionForRebuild({ reason: "abort" }));
+		const before = record(pi);
+		// The bug-report summary's shape: one user message holding the conversation.
+		const events = await collect(streamClaudeAgentSdk(model, { messages: [user("<conversation>\n[User]: first\n</conversation>\n\nSummarize it.")] }, { sessionId: pi.id, cacheRetention: "none" }));
 		assert.equal(events.some((event) => event.type === "done"), true);
 		// The request's lane is released after its Pi stream has ended.
 		await new Promise((resolve) => setTimeout(resolve, 20));
+		assert.equal(record(pi), before, "the session's record is untouched");
 
-		await __testRetirementsSettled();
-		assert.equal(existsSync(ws.transcriptOf(sessions[0])), true);
+		assert.notEqual(sessions[1], sessions[0]);
+		await forgotten(sessions[1]);
+		assert.equal(existsSync(ws.transcriptOf(sessions[1])), false);
+		await pi.prompt("second");
+		assert.equal(queries.at(-1).resume, sessions[0], "the session's next turn resumes its own Claude session");
+	});
+
+	it("never continues the session's Claude session, even when it carries the session's whole history", async () => {
+		const { sessions, queries } = installFakeClaudeCode(ws);
+		const pi = piSession(ws, { saved: true });
+		pi.start("startup");
+		await pi.prompt("first");
+		const before = record(pi);
+		const events = await collect(streamClaudeAgentSdk(model, { messages: [...pi.history, user("summarize this session")] }, { sessionId: pi.id, cacheRetention: "none" }));
+		assert.equal(events.some((event) => event.type === "done"), true);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		assert.notEqual(queries[1].resume, sessions[0], "the one-shot wrote nothing into the session's Claude session");
+		assert.equal(record(pi), before, "the session's record is untouched");
+
+		await forgotten(sessions[1]);
+		await pi.prompt("second");
+		assert.equal(queries.at(-1).resume, sessions[0]);
 		await pi.shutdown("quit");
 		await __testRetirementsSettled();
 		assert.equal(existsSync(ws.transcriptOf(sessions[0])), true, "the session's marker names it");

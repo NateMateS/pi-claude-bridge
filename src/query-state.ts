@@ -1221,8 +1221,8 @@ function handedToPi(queryCtx: QueryContext, ids: readonly string[]): boolean {
  *    carries: the request is that query's callback, running or ended;
  *  - otherwise the `sessionId` lane itself while its conversation is idle,
  *    unless the request ends with a tool result (a callback no query of the
- *    lane owns) or `otherConversation(sessionId)` says the lane's record
- *    belongs to another conversation;
+ *    lane owns) or `otherConversation(sessionId)` says the lane belongs to
+ *    another conversation;
  *  - otherwise a new fork lane: another conversation's request (or one that
  *    cannot prove it is not), which must not join or disturb the lane's.
  *  A conversation is still mid-turn after its query ended with a failure held

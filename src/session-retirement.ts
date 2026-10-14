@@ -26,7 +26,6 @@ import type { ChildProcess } from "node:child_process";
 import { deleteSession } from "cc-session-io";
 import { sessionIdHeld } from "./bridge-state.ts";
 import { debug, parseErrorShape } from "./debug.ts";
-import { isLivePiSession } from "./pi-sessions.ts";
 import { currentRequestLaneId } from "./request-lane.ts";
 import { journalChildExited, journalChildStarted, journalSession, unjournalSession } from "./retirement-journal.ts";
 import { endLane, endedLaneSessions, forgetSession, forgetUnsavedLane, laneKeepsMarkers, laneSessions, ownSession, ownedSession, retirableSessions } from "./session-ledger.ts";
@@ -205,11 +204,8 @@ export function retireUnheldSessions(lane: Lane): void {
 }
 
 /** Once ephemeral lane `lane` is released, its record deleted: retires its
- *  sessions. A request of a live Pi session never releases that session's
- *  sessions this way, even one that ran in its lane: Pi's bug-report summary
- *  passes the session's own id with cacheRetention "none". */
+ *  sessions. A live Pi session's lane is never one (streamClaudeAgentSdk). */
 export function retireLaneSessions(lane: string): void {
-	if (isLivePiSession(lane)) return;
 	for (const [sessionId] of endLane(lane)) void retire(sessionId, "whose ephemeral lane was released");
 }
 

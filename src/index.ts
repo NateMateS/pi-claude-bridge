@@ -63,7 +63,7 @@ import { buildClaudeQueryOptions, outboundSystemPrompt } from "./query-options.t
 import { sdkQuery as startSdkQuery } from "./sdk-query.ts";
 import { UserMessageLedger, type ClassifyOptions } from "./user-message-ledger.ts";
 import { currentRequestLaneId, runInRequestLane } from "./request-lane.ts";
-import { piSessionCwd, type SystemPromptOrigin } from "./pi-sessions.ts";
+import { isLivePiSession, piSessionCwd, type SystemPromptOrigin } from "./pi-sessions.ts";
 import { attachRequestTiming, startRequestTiming, type RequestTiming } from "./request-timing.ts";
 
 // A fresh copy of the bridge, as Pi loads one on /reload, is reached only
@@ -619,9 +619,15 @@ function verifiedHeldSuffix(
  *  Two cases: tool result delivery (active query) or fresh query. Exported for
  *  the rotation-stream unit tests, which drive it with a fake SDK factory.
  *  The request joins its lane's running query only as that query's own
- *  callback; anything else runs as a query of its own (requestLaneFor). */
+ *  callback; anything else runs as a query of its own (requestLaneFor).
+ *  A one-shot (cacheRetention "none") under a live Pi session's id, as Pi's
+ *  bug-report summary sends, is never that session's turn, whose requests
+ *  carry no cacheRetention: in the session's lane it would continue or
+ *  replace the session's record, and its release would then delete it. */
 export function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: SimpleStreamOptions): AssistantMessageEventStream {
-	const laneId = requestLaneFor(options?.sessionId, context.messages, (lane) => runInRequestLane(lane, () => isForeignConversation(getSharedSession(), context.messages)));
+	const oneShot = options?.cacheRetention === "none";
+	const laneId = requestLaneFor(options?.sessionId, context.messages, (lane) =>
+		(oneShot && lane !== undefined && isLivePiSession(lane)) || runInRequestLane(lane, () => isForeignConversation(getSharedSession(), context.messages)));
 	return runInRequestLane(laneId, () => streamClaudeAgentSdkInLane(model, context, options));
 }
 
