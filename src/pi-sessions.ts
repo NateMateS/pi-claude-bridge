@@ -42,6 +42,11 @@ export function notePiSessionEnded(sessionId: string): void {
 	liveSessions().delete(sessionId);
 }
 
+/** Whether `sessionId` is a Pi session this process started and has not ended. */
+export function isLivePiSession(sessionId: string): boolean {
+	return liveSessions().has(sessionId);
+}
+
 /** The working directory of the Pi session a request belongs to. Pi passes
  *  providers no directory, and one process can run sessions in several:
  *  pi-subagents runs a foreground child in the parent's process, in the child's

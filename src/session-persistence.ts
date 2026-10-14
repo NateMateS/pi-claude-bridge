@@ -10,6 +10,7 @@ import { debug, diagDump, diagGuidance, parseErrorShape } from "./debug.ts";
 import { noteAnomaly } from "./agent-notice.ts";
 import { UNVERIFIED_HISTORY_DIGEST, historyDigest, sharedHistoryMatches } from "./history-digest.ts";
 import { carrySavedImages, forkNativePrefix, planNativePrefix, type ForkedPrefix, type NativePrefix } from "./native-fork.ts";
+import { ownSession } from "./session-ledger.ts";
 import { retireSession } from "./session-retirement.ts";
 import { stepEnd, stepStart, type SyncTiming } from "./request-timing.ts";
 import { verifyWrittenSession as _verifyWrittenSession } from "./session-verify.ts";
@@ -160,6 +161,12 @@ function latestPersistedBridgeSession(sessionManager: unknown): PersistedBridgeS
 	return undefined;
 }
 
+/** The Claude session the Pi session's latest marker names, which a later
+ *  process restores. */
+export function persistedClaudeSessionId(sessionManager: unknown): string | undefined {
+	return latestPersistedBridgeSession(sessionManager)?.sessionId;
+}
+
 function claudeSessionExists(sessionId: string, cwd: string, claudeDir: string | undefined): boolean {
 	try {
 		const session = openSession({ sessionId, projectPath: cwd, claudeDir });
@@ -250,6 +257,9 @@ export function restoreSharedSessionFromPi(ctx: { sessionManager?: unknown; cwd?
 		debug(`restoreSharedSession: Claude session missing for ${persisted.sessionId.slice(0, 8)}`);
 		return;
 	}
+	// Ahead of the record, which would register it as made here: the child of
+	// the Pi process that wrote the marker may still be writing it.
+	ownSession(persisted.sessionId, persisted.cwd, claudeConfigDir, { restored: true });
 	setSharedSession({
 		sessionId: persisted.sessionId,
 		cursor,

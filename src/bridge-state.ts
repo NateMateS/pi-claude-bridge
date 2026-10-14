@@ -5,6 +5,7 @@ import { UNVERIFIED_HISTORY_DIGEST } from "./history-digest.ts";
 import { notePiSessionEnded, notePiSessionStarted } from "./pi-sessions.ts";
 import { type QueryContext } from "./query-state.ts";
 import { currentRequestLaneId } from "./request-lane.ts";
+import { __testClearSessionLedger, ownSession } from "./session-ledger.ts";
 import { summarizeMissingToolNames, type MissingToolResult } from "./tool-pairing-audit.ts";
 
 /** Why a record was marked needsRebuild, for the debug log's syncResult and
@@ -133,6 +134,9 @@ export function sessionIdHeld(sessionId: string): boolean {
 export function setSharedSession(next: SessionState | null): void {
 	const store = sharedSessionLaneStore();
 	const sessionId = currentRequestLaneId();
+	// An inherited record names the session of the Pi session it was copied
+	// from, which is that one's.
+	if (next && !next.inherited) ownSession(next.sessionId, next.cwd, next.claudeConfigDir);
 	if (sessionId === undefined) store.defaultSession = next;
 	else store.sessions.set(sessionId, next);
 }
@@ -409,11 +413,16 @@ export function reportToolResultMismatch(
 export function __testSetBridgeIntegrityState(state: { ui?: Pick<ExtensionUIContext, "notify"> | null; sharedSession?: SessionState | null }): void {
 	if ("ui" in state) piUI = state.ui as ExtensionUIContext | undefined;
 	if ("sharedSession" in state) {
-		if (currentRequestLaneId() !== undefined) setSharedSession(state.sharedSession ?? null);
-		else {
+		const next = state.sharedSession ?? null;
+		if (currentRequestLaneId() === undefined) {
 			clearSharedSessionLanes();
-			sharedSessionLaneStore().defaultSession = state.sharedSession ?? null;
+			__testClearSessionLedger();
 		}
+		// A record a test sets stands for one restored from a marker: the bridge
+		// never started its Claude session's writer.
+		if (next && !next.inherited) ownSession(next.sessionId, next.cwd, next.claudeConfigDir, { restored: true });
+		if (currentRequestLaneId() !== undefined) setSharedSession(next);
+		else sharedSessionLaneStore().defaultSession = next;
 	}
 }
 

@@ -1,19 +1,35 @@
-// A rotated rebuild (SessionState.forceRotate) leaves the old transcript to
-// the Claude Code child that may still be writing it. Nothing reads that file
-// again: every later rebuild forks the session that replaced it. So it is
-// deleted once every query that could be its writer has ended and its child
-// has exited: the queries running in its lane when the rebuild ran.
+// A Claude session the bridge no longer needs is deleted once nothing can
+// write it again (retire): every query of the lane that writes it has closed
+// its SDK query and every Claude Code child that lane started has exited.
+// Which sessions those are comes from the ledger (session-ledger.ts):
 //
-// A Pi session Pi keeps no file for (`pi --no-session`, as print-mode
-// one-shots run) leaves its Claude sessions to nobody: once it ends, no marker
-// is left to resume them. So they are deleted at its session_shutdown, which
-// Pi awaits before it exits.
+// - A rotated rebuild retires the session it replaced at once
+//   (retireSession): the child of an aborted or killed query may still be
+//   flushing it.
+// - When a query closes, every session of its lane that no record holds any
+//   more is retired (retireUnheldSessions): one whose record a failure
+//   dropped, an attempt an account retry replaced, a foreign one-shot's, one
+//   another account's rebuild replaced.
+// - An ephemeral lane's sessions go when the lane is released
+//   (retireLaneSessions).
+// - A Pi session's end retires its lane's sessions (endPiSessionLane): all of
+//   them when Pi keeps no file for it (`pi --no-session`, as print-mode
+//   one-shots run), else all but the one its file's latest marker names, which
+//   a later process can resume. Pi awaits session_shutdown before it exits,
+//   print mode included.
+//
+// Every retirement, and every session of a lane that leaves no marker from its
+// creation on, has a journal entry until it is done (retirement-journal.ts),
+// so a process that exits or is killed first leaves it to the next.
 
 import type { ChildProcess } from "node:child_process";
 import { deleteSession } from "cc-session-io";
-import { sessionIdHeld, type SessionState } from "./bridge-state.ts";
+import { sessionIdHeld } from "./bridge-state.ts";
 import { debug, parseErrorShape } from "./debug.ts";
+import { isLivePiSession } from "./pi-sessions.ts";
 import { currentRequestLaneId } from "./request-lane.ts";
+import { journalChildExited, journalChildStarted, journalSession, unjournalSession } from "./retirement-journal.ts";
+import { endLane, endedLaneSessions, forgetSession, forgetUnsavedLane, laneKeepsMarkers, laneSessions, ownSession, ownedSession, retirableSessions } from "./session-ledger.ts";
 
 // The agent SDK's close() gives the child 2 s to exit, then sends SIGTERM,
 // then SIGKILL 5 s later (ProcessTransport.close, agent SDK 0.3.284).
@@ -41,6 +57,9 @@ const RETIREMENT_SYMBOL = Symbol.for("kendex.pi.claude-bridge.session-retirement
 // its own: a module copy loaded before children were tracked made the one
 // above without them.
 const CHILDREN_SYMBOL = Symbol.for("kendex.pi.claude-bridge.claude-code-children.v1");
+// The retirement under way for each Claude session, so a session is retired
+// once at a time.
+const RETIRING_SESSIONS_SYMBOL = Symbol.for("kendex.pi.claude-bridge.retiring-sessions.v1");
 
 function store(): RetirementStore {
 	const host = globalThis as Record<symbol, unknown>;
@@ -58,6 +77,16 @@ function childrenStore(): LaneRegistry {
 	if (!found) {
 		found = new Map();
 		host[CHILDREN_SYMBOL] = found;
+	}
+	return found;
+}
+
+function retiringSessions(): Map<string, Promise<void>> {
+	const host = globalThis as Record<symbol, unknown>;
+	let found = host[RETIRING_SESSIONS_SYMBOL] as Map<string, Promise<void>> | undefined;
+	if (!found) {
+		found = new Map();
+		host[RETIRING_SESSIONS_SYMBOL] = found;
 	}
 	return found;
 }
@@ -89,8 +118,13 @@ export function noteQueryRunning(): () => void {
  *  SDK spawns it inside query() (ProcessTransport's constructor), so that is
  *  the lane of the query that started it. */
 export function noteClaudeCodeChild(child: ChildProcess): void {
+	const pid = child.pid;
+	if (pid !== undefined) journalChildStarted(pid);
 	track(childrenStore(), currentRequestLaneId(), new Promise<void>((resolve) => {
-		child.once("exit", () => resolve());
+		child.once("exit", () => {
+			if (pid !== undefined) journalChildExited(pid);
+			resolve();
+		});
 		// A child that never started emits error, and may never emit exit.
 		child.once("error", () => { if (child.pid === undefined) resolve(); });
 	}));
@@ -105,80 +139,127 @@ function writersGone(lane: Lane): Promise<void> {
 	});
 }
 
-function retire(sessionId: string, cwd: string, claudeDir: string | undefined, lane: Lane, writerElsewhere: boolean, why: string): Promise<void> {
-	const { retiring } = store();
-	// The wait of its own covers a writer this process never started: the
-	// child of an earlier Pi process whose record was restored from its marker.
-	const gone = writerElsewhere ? Promise.all([writersGone(lane), delay(childExitMs)]) : writersGone(lane);
-	const retired = gone.then(() => {
+/** Deletes Claude session `sessionId` once nothing can write it, unless by
+ *  then a record holds it again or its Pi session's file was given it
+ *  (leaveToPiSession). A deletion that fails stays in the ledger and the
+ *  journal, for the next retirement or the next process to retry. */
+function retire(sessionId: string, why: string): Promise<void> {
+	const underWay = retiringSessions().get(sessionId);
+	if (underWay) return underWay;
+	const entry = ownedSession(sessionId);
+	if (!entry) return Promise.resolve();
+	if (!entry.journal && journalSession(sessionId, entry)) entry.journal = "retiring";
+	// A writer this process never started: the child of an earlier Pi process
+	// whose record was restored from its marker.
+	const elsewhere = entry.restoredAt === undefined ? 0 : Math.max(0, childExitMs - (Date.now() - entry.restoredAt));
+	const retired = Promise.all([writersGone(entry.lane), delay(elsewhere)]).then(() => {
+		if (ownedSession(sessionId) !== entry) {
+			debug(`session retirement: ${sessionId.slice(0, 8)} was left to its Pi session's file; kept`);
+			return;
+		}
 		if (sessionIdHeld(sessionId)) {
+			if (entry.journal === "retiring") {
+				unjournalSession(sessionId);
+				entry.journal = undefined;
+			}
 			debug(`session retirement: ${sessionId.slice(0, 8)} is held by a record again; kept`);
 			return;
 		}
 		try {
-			deleteSession(sessionId, cwd, claudeDir);
-			debug(`session retirement: deleted ${sessionId.slice(0, 8)}, ${why}`);
+			deleteSession(sessionId, entry.cwd, entry.claudeDir);
 		} catch (error) {
 			debug(`session retirement: deleting ${sessionId.slice(0, 8)} failed: ${parseErrorShape(error)}`);
+			return;
 		}
+		forgetSession(sessionId);
+		if (entry.journal) unjournalSession(sessionId);
+		debug(`session retirement: deleted ${sessionId.slice(0, 8)}, ${why}`);
 	});
+	const { retiring } = store();
 	retiring.add(retired);
-	void retired.then(() => retiring.delete(retired));
+	retiringSessions().set(sessionId, retired);
+	void retired.then(() => {
+		retiring.delete(retired);
+		retiringSessions().delete(sessionId);
+	});
 	return retired;
 }
 
-/** Deletes session `sessionId` of the current lane once no query that could
- *  write it is left, unless a record holds it again by then. */
+/** Deletes session `sessionId` of the current lane, which a rotated rebuild
+ *  replaced, once no query that could write it is left, unless a record holds
+ *  it again by then. */
 export function retireSession(sessionId: string, cwd: string, claudeDir: string | undefined): void {
-	void retire(sessionId, cwd, claudeDir, currentRequestLaneId(), true, "which a rotated rebuild replaced");
+	// The ledger has it from its creation or restore, unless a module copy from
+	// before the ledger made it; that one's child may be untracked, so it gets
+	// the wait of a restored session.
+	ownSession(sessionId, cwd, claudeDir, { restored: true });
+	void retire(sessionId, "which a rotated rebuild replaced");
 }
 
-// The Claude sessions a SessionManager of an in-memory Pi session owns, until
-// its session ends for good. A /fork of such a session goes on in the same
-// manager, and its first rebuild copies from the parent's session; a /reload
-// can drop the record (a live writer, a marker it cannot restore). Both leave
-// the sessions to the manager's last session_shutdown. On globalThis: a
-// /reload's shutdown and the next one reach different module copies.
-const UNSAVED_SESSIONS_SYMBOL = Symbol.for("kendex.pi.claude-bridge.unsaved-sessions.v1");
-
-interface OwnedSession {
-	sessionId: string;
-	cwd: string;
-	claudeDir: string | undefined;
-	lane: Lane;
-}
-
-function unsavedSessionStore(): WeakMap<object, OwnedSession[]> {
-	const host = globalThis as Record<symbol, unknown>;
-	let found = host[UNSAVED_SESSIONS_SYMBOL] as WeakMap<object, OwnedSession[]> | undefined;
-	if (!found) {
-		found = new WeakMap();
-		host[UNSAVED_SESSIONS_SYMBOL] = found;
+/** Once a query of `lane` has closed its SDK query: retires every session of
+ *  that lane, and every one whose lane ended, that no record holds. */
+export function retireUnheldSessions(lane: Lane): void {
+	for (const sessionId of retirableSessions(lane)) {
+		if (!sessionIdHeld(sessionId)) void retire(sessionId, "which no record holds");
 	}
-	return found;
 }
 
-/** At session_shutdown of a Pi session Pi keeps no file for, in its lane:
- *  `record` is its record at that point. Once the session ends for good (quit,
- *  /new, /resume), deletes every Claude session its manager owned when their
- *  writers are gone; any other end only notes `record`'s. Resolves once they
- *  are deleted, or after SESSION_END_WAIT_MS, with the deletions still going. */
-export function endUnsavedSession(sessionManager: object, reason: string, record: SessionState | null): Promise<void> {
-	const sessions = unsavedSessionStore();
-	const owned = sessions.get(sessionManager) ?? [];
-	// An inherited record names the session of the Pi session it was copied
-	// from, which is that one's to delete.
-	if (record && !record.inherited && !owned.some((entry) => entry.sessionId === record.sessionId)) {
-		owned.push({ sessionId: record.sessionId, cwd: record.cwd, claudeDir: record.claudeConfigDir, lane: currentRequestLaneId() });
+/** Once ephemeral lane `lane` is released, its record deleted: retires its
+ *  sessions. A request of a live Pi session never releases that session's
+ *  sessions this way, even one that ran in its lane: Pi's bug-report summary
+ *  passes the session's own id with cacheRetention "none". */
+export function retireLaneSessions(lane: string): void {
+	if (isLivePiSession(lane)) return;
+	for (const [sessionId] of endLane(lane)) void retire(sessionId, "whose ephemeral lane was released");
+}
+
+/** Before a query starts in `lane`: a lane that leaves no marker journals
+ *  each of its sessions, from before Claude Code starts, since only this
+ *  process could ever resume them. */
+export function journalLaneSessions(lane: Lane): void {
+	if (laneKeepsMarkers(lane)) return;
+	for (const [sessionId, entry] of laneSessions(lane)) {
+		if (!entry.journal && journalSession(sessionId, entry)) entry.journal = "created";
 	}
-	if (reason !== "quit" && reason !== "new" && reason !== "resume") {
-		if (owned.length > 0) sessions.set(sessionManager, owned);
+}
+
+/** Gives session `sessionId` to the file of lane `lane`'s Pi session, which
+ *  can resume it, unless another lane still writes it. */
+function leaveToPiSession(sessionId: string, lane: Lane): void {
+	const entry = ownedSession(sessionId);
+	if (!entry || (entry.lane !== lane && !entry.laneEnded)) return;
+	forgetSession(sessionId);
+	if (entry.journal) unjournalSession(sessionId);
+}
+
+/** At session_shutdown, in the session's lane, before its record is cleared.
+ *  `kept`: the Claude session its Pi session's file can resume (its latest
+ *  marker's), or undefined when Pi keeps no file for it.
+ *
+ *  A /reload goes on in the same lane and keeps everything. Anything else ends
+ *  the lane, and the sessions not kept are nobody's from then on. A /fork goes
+ *  on from them: its first rebuild may copy from the one its inherited record
+ *  names, and a later query's close retires them once no record holds them. A
+ *  quit, /new or /resume retires them now, along with every other session
+ *  whose lane ended. Resolves once those are deleted, or after
+ *  SESSION_END_WAIT_MS with the deletions still going. */
+export function endPiSessionLane(reason: string, kept: readonly string[] | undefined): Promise<void> {
+	if (reason === "reload") return Promise.resolve();
+	const lane = currentRequestLaneId();
+	for (const sessionId of kept ?? []) leaveToPiSession(sessionId, lane);
+	const ended = endLane(lane);
+	forgetUnsavedLane(lane);
+	if (reason === "fork") {
+		// Their retirement is decided; only its time is not.
+		for (const [sessionId, entry] of ended) {
+			if (!entry.journal && journalSession(sessionId, entry)) entry.journal = "retiring";
+		}
 		return Promise.resolve();
 	}
-	sessions.delete(sessionManager);
-	if (owned.length === 0) return Promise.resolve();
-	const deleted = Promise.all(owned.map((entry) => retire(entry.sessionId, entry.cwd, entry.claudeDir, entry.lane, false, "whose Pi session ended unsaved")));
-	return Promise.race([deleted.then(() => {}), delay(SESSION_END_WAIT_MS)]);
+	const ending = endedLaneSessions();
+	if (ending.length === 0) return Promise.resolve();
+	const retired = Promise.all(ending.map((sessionId) => retire(sessionId, "whose Pi session ended")));
+	return Promise.race([retired.then(() => {}), delay(SESSION_END_WAIT_MS)]);
 }
 
 /** Test seam: resolves once every retirement started so far has run. */

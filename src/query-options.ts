@@ -2,6 +2,7 @@
 // Extracted from index.ts (pure move): no closures — reads config, env, and
 // the provided context only.
 
+import { randomUUID } from "node:crypto";
 import { type Model, type ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { createSdkMcpServer, type query, type EffortLevel, type SettingSource } from "@anthropic-ai/claude-agent-sdk";
 import { accountSessionScope, claudeChildEnv, type ClaudeAccountRoute } from "./account-router.ts";
@@ -221,7 +222,10 @@ export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): Bu
 		...(mcpServers || Object.keys(connectorServers).length > 0
 			? { mcpServers: { ...(mcpServers ?? {}), ...connectorServers } as NonNullable<Parameters<typeof query>[0]["options"]>["mcpServers"] }
 			: {}),
-		...(resumeSessionId ? { resume: resumeSessionId } : {}),
+		// A query that resumes nothing gets its session id from the bridge, so the
+		// ledger (session-ledger.ts) holds the session before Claude Code writes
+		// it: Claude Code writes the transcript before its first reply.
+		...(resumeSessionId ? { resume: resumeSessionId } : { sessionId: randomUUID() }),
 		...(claudeExecutable ? { pathToClaudeCodeExecutable: claudeExecutable } : {}),
 		spawnClaudeCodeProcess: spawnClaudeCodeWithDiagnostics,
 		...makeCliDebugOptions("provider"),

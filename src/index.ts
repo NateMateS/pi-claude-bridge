@@ -34,10 +34,12 @@ import { preflightClaudeExecutable, resolveClaudeExecutable } from "./claude-exe
 import { connectorsEnabledFor, isChildExecutedTool } from "./connectors.ts";
 import { appendIntegrityEntry, argKeyCount, argKeys, deleteSharedSessionLane, getExtensionApi, getSharedSession, markSessionForRebuild, noteReloadWithLiveWriter, recordStartedLane, reportToolResultMismatch, safeNotify, safeToolCallSummary, setExtensionApi, setPiUI, setSharedSession, takeReloadWithLiveWriter, takeStartedLane, type RebuildMark, type SessionState } from "./bridge-state.ts";
 import { primeConnectorServers } from "./connector-runtime.ts";
-import { cancelScheduledSessionPersistence, conversationFingerprint, isForeignConversation, restoreSharedSessionFromPi, schedulePersistSharedSession, syncSharedSession, type SyncResult } from "./session-persistence.ts";
+import { cancelScheduledSessionPersistence, conversationFingerprint, isForeignConversation, persistedClaudeSessionId, restoreSharedSessionFromPi, schedulePersistSharedSession, syncSharedSession, type SyncResult } from "./session-persistence.ts";
 import { UNVERIFIED_HISTORY_DIGEST, deliveredAssistantDigest, deliveredSuffix, historyDigest } from "./history-digest.ts";
 import { REPEATED_STALL_ERROR_MESSAGE, STREAM_IDLE_BACKOFF_HINT_MS, activeStreamIdleWatchdogs, buildStreamIdleTimeoutErrorMessage, createStreamIdleWatchdog, formatDurationShort, streamIdleTimeoutMsFromEnv } from "./stream-idle-watchdog.ts";
-import { endUnsavedSession, noteQueryRunning } from "./session-retirement.ts";
+import { noteUnsavedLane, ownSession, sessionCreated } from "./session-ledger.ts";
+import { endPiSessionLane, journalLaneSessions, noteQueryRunning, retireLaneSessions, retireUnheldSessions } from "./session-retirement.ts";
+import { scheduleRetirementJournalSweep } from "./retirement-journal.ts";
 import { RATE_LIMIT_TOKEN, formatResetTimestamp } from "./rate-limit.ts";
 import { mapToolArgs, markAuthoritativeManifest, mcpToolAliases } from "./tool-mapping.ts";
 import { ABORTED_MESSAGE, endStreamForFailure, finalizeCurrentStream, finalizeToolUseTurnFromMcpInvocation, markContinuationStart, scheduleToolUseTurnEnd, terminalMessage, updateTurnResponseModel, withdrawCancelledToolCall } from "./assistant-stream.ts";
@@ -638,7 +640,10 @@ function streamClaudeAgentSdkInLane(model: Model<any>, context: Context, options
 	const releaseLane = (): void => {
 		deleteSharedSessionLane(laneId);
 		deleteQueryLane(laneId);
-		if (laneId !== undefined) releaseForkLane(laneId);
+		if (laneId !== undefined) {
+			releaseForkLane(laneId);
+			retireLaneSessions(laneId);
+		}
 	};
 	// Every exit of this provider call asks to release; only the lane's last
 	// owner gets it. A restart or account retry replaces this call's query in
@@ -1401,6 +1406,9 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 	let streamIdleTimedOut = false;
 	let retryRequested = false;
 	let retryFailure: ClaudeAttemptFailure | undefined;
+	const createdSessionId = queryOptions.sessionId;
+	if (createdSessionId) ownSession(createdSessionId, cwd, accountScope.claudeConfigDir, { creating: true });
+	journalLaneSessions(laneId);
 	const sdkQuery = startSdkQuery({ prompt, options: queryOptions });
 	ctx().activeQuery = sdkQuery;
 	const queryClosed = noteQueryRunning();
@@ -1761,7 +1769,9 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 						break;
 					}
 
-					const contOptions = { ...queryOptions, resume: resumeId, ...makeCliDebugOptions("continuation") };
+					// Claude Code refuses a session id alongside resume.
+					const { sessionId: _freshSessionId, ...resumable } = queryOptions;
+					const contOptions = { ...resumable, resume: resumeId, ...makeCliDebugOptions("continuation") };
 					const contQuery = startSdkQuery({ prompt: queryPrompt(steer.text, steer.blocks), options: contOptions });
 					abortCtx.activeQuery = contQuery;
 					abortCtx.timing?.noteQuery();
@@ -1868,6 +1878,8 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 			teardownQuery(abortCtx, sdkQuery, cause, cwd);
 			closeSdkQuery(sdkQuery);
 			queryClosed();
+			if (createdSessionId) sessionCreated(createdSessionId);
+			retireUnheldSessions(laneId);
 		})
 		.then(async () => {
 			const restart = abortCtx.restartRequest;
@@ -1951,6 +1963,8 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 export default function (pi: ExtensionAPI) {
 	setExtensionApi(pi);
 	logVersions();
+	// Claude sessions an earlier Pi process left to delete (retirement-journal.ts).
+	scheduleRetirementJournalSweep();
 	// Disable non-essential Claude Code traffic (update checks, MCP registry, telemetry)
 	process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
 
@@ -1986,6 +2000,9 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", (event, ctx) => runInRequestLane(ctx.sessionManager.getSessionId(), () => {
 		recordStartedLane(ctx.sessionManager, ctx.sessionManager.getSessionId(), ctx.cwd);
+		// Pi keeps no file for an in-memory session (`pi --no-session`), so its
+		// Claude sessions get no marker to resume them by (session-ledger.ts).
+		if (typeof ctx.sessionManager.getSessionFile === "function" && ctx.sessionManager.getSessionFile() === undefined) noteUnsavedLane();
 		recordProjectTrust(ctx);
 		setPiUI(ctx.ui);
 		if (event.reason === "new" || event.reason === "resume" || event.reason === "fork") {
@@ -2007,7 +2024,7 @@ export default function (pi: ExtensionAPI) {
 	}));
 	pi.on("session_shutdown", async (event, ctx) => {
 		const sessionId = takeStartedLane(ctx.sessionManager) ?? ctx.sessionManager.getSessionId();
-		let unsavedSessionsDeleted: Promise<void> | undefined;
+		let sessionsRetired: Promise<void> | undefined;
 		runInRequestLane(sessionId, () => {
 			// Read before anything below clears the lane. forceRotate is the
 			// record's own mark that a child may still be flushing (abort, idle
@@ -2036,14 +2053,18 @@ export default function (pi: ExtensionAPI) {
 				debug(`session_shutdown: closing a Claude Code query still in session ${sessionId.slice(0, 8)}`);
 				queryCtx.onRequestAbort?.();
 			}
-			// Pi keeps no file for an in-memory session (`pi --no-session`), so
-			// no marker is left to resume its Claude sessions once it ends.
-			// Their deletion waits for the queries closed just above, and is
-			// not awaited behind a reply still streaming.
-			if (typeof ctx.sessionManager.getSessionFile === "function" && ctx.sessionManager.getSessionFile() === undefined) {
-				const deleted = endUnsavedSession(ctx.sessionManager, event.reason, getSharedSession());
-				if (!replyStreaming) unsavedSessionsDeleted = deleted;
-			}
+			// The one Claude session a later process can resume is the one the
+			// Pi session's latest marker names: the persist cancelled just below
+			// adds none. Pi keeps no file for an in-memory session (`pi
+			// --no-session`), so none of its sessions is left. The others'
+			// deletion waits for the queries closed just above. Only an in-memory
+			// session's is awaited, and not behind a reply still streaming:
+			// anything left over is in the retirement journal, for the next Pi
+			// process.
+			const unsaved = typeof ctx.sessionManager.getSessionFile === "function" && ctx.sessionManager.getSessionFile() === undefined;
+			const marked = unsaved ? undefined : persistedClaudeSessionId(ctx.sessionManager);
+			const retired = endPiSessionLane(event.reason, unsaved ? undefined : marked === undefined ? [] : [marked]);
+			if (unsaved && !replyStreaming) sessionsRetired = retired;
 			cancelScheduledSessionPersistence(ctx.sessionManager);
 			clearSession("session_shutdown");
 			releaseProviderTokens("session_shutdown");
@@ -2051,7 +2072,7 @@ export default function (pi: ExtensionAPI) {
 		deleteSharedSessionLane(sessionId);
 		deleteQueryLane(sessionId);
 		// Pi awaits session_shutdown before it exits, print mode included.
-		await unsavedSessionsDeleted;
+		await sessionsRetired;
 	});
 	// With agentNotices on, the anomalies this session's requests hit
 	// since its last prompt, as one message after the user's prompt, for a
