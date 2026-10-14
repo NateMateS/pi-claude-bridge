@@ -109,7 +109,7 @@ pi install git:github.com/nicobailon/pi-claude-bridge
 
 To work on the bridge, clone it, run `npm install`, and add the folder's path to `packages` in `~/.pi/agent/settings.json`. Pi loads `src/index.ts` directly, so `/reload` picks up edits. To load it for one run, use `pi -e ./src/index.ts`.
 
-A Claude Code login is required. Make `claude` available on `PATH` or set its executable path below.
+A Claude Code login is required. Make `claude` available on `PATH` (`claude.exe` on Windows) or set its executable path below.
 
 Two things are required before the first request:
 

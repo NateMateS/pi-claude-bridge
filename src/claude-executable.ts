@@ -6,10 +6,18 @@ import { isolatedFromEnv } from "./config.ts";
 import { DEBUG, debug } from "./debug.ts";
 import { noteClaudeCodeChild } from "./session-retirement.ts";
 
+/** The file `name` runs as from a PATH directory. On Windows a program file
+ *  carries its extension (Claude Code installs `claude.exe`), and spawning
+ *  without a shell starts only a real executable, never npm's extensionless
+ *  sh shim or its `.cmd` and `.ps1` wrappers. */
+function pathFileName(name: string): string {
+	return process.platform === "win32" ? `${name}.exe` : name;
+}
+
 function executableFromPath(name: string): string | undefined {
 	const paths = (process.env.PATH ?? "").split(delimiter).filter(Boolean);
 	for (const dir of paths) {
-		const candidate = join(dir, name);
+		const candidate = join(dir, pathFileName(name));
 		try {
 			accessSync(candidate, fsConstants.X_OK);
 			return candidate;

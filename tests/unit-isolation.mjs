@@ -44,6 +44,17 @@ function withTempDir(fn) {
 	}
 }
 
+const platform = Object.getOwnPropertyDescriptor(process, "platform");
+
+function withPlatform(value, fn) {
+	Object.defineProperty(process, "platform", { ...platform, value });
+	try {
+		return fn();
+	} finally {
+		Object.defineProperty(process, "platform", platform);
+	}
+}
+
 describe("isolatedFromEnv", () => {
 	it("is off when unset, empty, or falsy", () => {
 		for (const value of [undefined, "", "0", "false", "off", "no", "nonsense"]) {
@@ -173,7 +184,7 @@ describe("resolveClaudeExecutable isolation", () => {
 		});
 	});
 
-	it("default mode falls back to $PATH; isolated mode never does", () => withTempDir((dir) => {
+	it("default mode falls back to $PATH; isolated mode never does", () => withTempDir((dir) => withPlatform("linux", () => {
 		const bin = join(dir, "bin");
 		mkdirSync(bin, { recursive: true });
 		const fakeClaude = join(bin, "claude");
@@ -187,5 +198,24 @@ describe("resolveClaudeExecutable isolation", () => {
 				assert.equal(resolveClaudeExecutable(undefined), undefined);
 			});
 		});
-	}));
+	})));
+
+	// Claude Code's Windows installer puts claude.exe on PATH, and an npm
+	// install puts an extensionless sh shim beside its .cmd wrapper. Only the
+	// .exe can be spawned without a shell.
+	it("on Windows, finds claude.exe on $PATH and skips the sh shim beside it", () => withTempDir((dir) => withPlatform("win32", () => {
+		const bin = join(dir, "bin");
+		mkdirSync(bin, { recursive: true });
+		for (const [name, content] of [["claude", "#!/bin/sh\nexit 0\n"], ["claude.cmd", "exit /b 0\r\n"]]) {
+			writeFileSync(join(bin, name), content);
+			chmodSync(join(bin, name), 0o755);
+		}
+		withEnv({ PATH: bin, CLAUDE_BRIDGE_ISOLATED: undefined }, () => {
+			assert.equal(resolveClaudeExecutable(undefined), undefined, "no shim or wrapper is a candidate");
+			const exe = join(bin, "claude.exe");
+			writeFileSync(exe, "MZ");
+			chmodSync(exe, 0o755);
+			assert.equal(resolveClaudeExecutable(undefined), exe);
+		});
+	})));
 });
