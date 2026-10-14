@@ -2,7 +2,13 @@
 
 Notable changes to this fork, newest first. The fork has no version numbers yet, so changes are grouped by the date they landed on main (Pacific time). A change that took several days to finish sits under the day it was finished. Each entry says what was wrong or missing, and what the bridge does now. Most entries list the commits behind them.
 
-## 2026-10-12
+## 2026-10-14
+
+### Fixed
+
+- **A Pi session that isn't saved no longer leaves its Claude Code transcripts behind.**
+  - **Before:** a session Pi keeps only in memory, such as a `pi -p --no-session` one-shot, ends with nothing left to resume its Claude Code session from, yet the transcript stayed under `~/.claude/projects` until Claude Code's own cleanup, 30 days by default. On one machine, an app that runs its helper agents as such one-shots left 283 transcripts, 1.2 GB, in four days.
+  - **Now:** when such a session ends (quit, `/new` or `/resume`), the bridge deletes the Claude Code session its record names, and any a `/reload` or an in-memory `/fork` of it named before. It waits until the queries and Claude Code processes that write them have exited, and Pi waits for that before it exits, so a one-shot ends a moment later than before. A forked session's copy of its parent's session is left to the parent.
 
 ### Added
 

@@ -4,6 +4,7 @@ import { accessSync, closeSync, constants as fsConstants, openSync, readSync, re
 import { delimiter, join } from "path";
 import { isolatedFromEnv } from "./config.ts";
 import { DEBUG, debug } from "./debug.ts";
+import { noteClaudeCodeChild } from "./session-retirement.ts";
 
 function executableFromPath(name: string): string | undefined {
 	const paths = (process.env.PATH ?? "").split(delimiter).filter(Boolean);
@@ -264,6 +265,8 @@ export function spawnClaudeCodeWithDiagnostics(options: SpawnOptions): SpawnedPr
 		stdio: ["pipe", "pipe", pipeStderr ? "pipe" : "ignore"],
 		windowsHide: true,
 	});
+	// A transcript of this child's is deleted only once it has exited.
+	noteClaudeCodeChild(child);
 	if (pipeStderr) {
 		child.stderr?.on("data", (data) => {
 			for (const line of data.toString().split(/\r?\n/)) {

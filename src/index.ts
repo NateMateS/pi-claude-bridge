@@ -37,7 +37,7 @@ import { primeConnectorServers } from "./connector-runtime.ts";
 import { cancelScheduledSessionPersistence, conversationFingerprint, isForeignConversation, restoreSharedSessionFromPi, schedulePersistSharedSession, syncSharedSession, type SyncResult } from "./session-persistence.ts";
 import { UNVERIFIED_HISTORY_DIGEST, deliveredAssistantDigest, deliveredSuffix, historyDigest } from "./history-digest.ts";
 import { REPEATED_STALL_ERROR_MESSAGE, STREAM_IDLE_BACKOFF_HINT_MS, activeStreamIdleWatchdogs, buildStreamIdleTimeoutErrorMessage, createStreamIdleWatchdog, formatDurationShort, streamIdleTimeoutMsFromEnv } from "./stream-idle-watchdog.ts";
-import { noteQueryRunning } from "./session-retirement.ts";
+import { endUnsavedSession, noteQueryRunning } from "./session-retirement.ts";
 import { RATE_LIMIT_TOKEN, formatResetTimestamp } from "./rate-limit.ts";
 import { mapToolArgs, markAuthoritativeManifest, mcpToolAliases } from "./tool-mapping.ts";
 import { ABORTED_MESSAGE, endStreamForFailure, finalizeCurrentStream, finalizeToolUseTurnFromMcpInvocation, markContinuationStart, scheduleToolUseTurnEnd, terminalMessage, updateTurnResponseModel, withdrawCancelledToolCall } from "./assistant-stream.ts";
@@ -2005,8 +2005,9 @@ export default function (pi: ExtensionAPI) {
 		// session_start so login/logout since load is reflected without /reload.
 		applyProviderRegistration(`session_start:${event.reason}`);
 	}));
-	pi.on("session_shutdown", (event, ctx) => {
+	pi.on("session_shutdown", async (event, ctx) => {
 		const sessionId = takeStartedLane(ctx.sessionManager) ?? ctx.sessionManager.getSessionId();
+		let unsavedSessionsDeleted: Promise<void> | undefined;
 		runInRequestLane(sessionId, () => {
 			// Read before anything below clears the lane. forceRotate is the
 			// record's own mark that a child may still be flushing (abort, idle
@@ -2022,9 +2023,11 @@ export default function (pi: ExtensionAPI) {
 			// until Pi exits. A query still streaming to Pi (an RPC reload does
 			// not wait for the reply) finishes the reply first and closes if it
 			// ends at a tool call; it leaves the record now, since the lane goes.
+			let replyStreaming = false;
 			for (const queryCtx of sessionQueryContexts(sessionId)) {
 				if (!queryCtx.activeQuery) continue;
 				if (queryCtx.currentPiStream) {
+					replyStreaming = true;
 					queryCtx.sessionEnded = true;
 					debug(`session_shutdown: a query of session ${sessionId.slice(0, 8)} is still streaming; it closes if its reply ends at a tool call`);
 					queryCtx.detachedFromSharedSession = true;
@@ -2033,12 +2036,22 @@ export default function (pi: ExtensionAPI) {
 				debug(`session_shutdown: closing a Claude Code query still in session ${sessionId.slice(0, 8)}`);
 				queryCtx.onRequestAbort?.();
 			}
+			// Pi keeps no file for an in-memory session (`pi --no-session`), so
+			// no marker is left to resume its Claude sessions once it ends.
+			// Their deletion waits for the queries closed just above, and is
+			// not awaited behind a reply still streaming.
+			if (typeof ctx.sessionManager.getSessionFile === "function" && ctx.sessionManager.getSessionFile() === undefined) {
+				const deleted = endUnsavedSession(ctx.sessionManager, event.reason, getSharedSession());
+				if (!replyStreaming) unsavedSessionsDeleted = deleted;
+			}
 			cancelScheduledSessionPersistence(ctx.sessionManager);
 			clearSession("session_shutdown");
 			releaseProviderTokens("session_shutdown");
 		});
 		deleteSharedSessionLane(sessionId);
 		deleteQueryLane(sessionId);
+		// Pi awaits session_shutdown before it exits, print mode included.
+		await unsavedSessionsDeleted;
 	});
 	// With agentNotices on, the anomalies this session's requests hit
 	// since its last prompt, as one message after the user's prompt, for a
