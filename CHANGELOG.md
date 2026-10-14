@@ -16,6 +16,8 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
   - **Before:** Pi's bug-report summary, or an extension's one-shot, sent under a live session's id with `cacheRetention: "none"`, ran in the session's own lane when the session's record was owed a rebuild (after an Esc, for example) or when the one-shot carried the session's whole history. When it finished, the bridge dropped the session's record with it, so the session's next turn imported its whole history into a new Claude Code session, uncached.
   - **Now:** such a one-shot always runs as a query of its own, and the session's record and Claude Code session are left as they were.
 
+## 2026-10-12
+
 ### Added
 
 - **A forked session copies its parent's Claude Code transcript instead of re-sending the whole history.**
