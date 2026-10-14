@@ -47,8 +47,10 @@ beforeEach(() => {
 	process.env.PI_CODING_AGENT_DIR = join(root, "agent");
 	process.env.CLAUDE_BRIDGE_STREAM_IDLE_TIMEOUT = "0";
 	// The macOS Keychain fallback treats every darwin host as logged in; pin
-	// linux so a missing login is observable.
-	Object.defineProperty(process, "platform", { ...platform, value: "linux" });
+	// linux there so a missing login is observable. Elsewhere keep the real
+	// platform: under a pinned linux, piUserDir() takes a Windows
+	// PI_CODING_AGENT_DIR for a relative path and reads the real ~/.pi/agent.
+	if (platform.value === "darwin") Object.defineProperty(process, "platform", { ...platform, value: "linux" });
 	resetStack();
 });
 

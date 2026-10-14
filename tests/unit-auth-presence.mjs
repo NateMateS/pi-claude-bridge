@@ -4,7 +4,7 @@
  * honesty). These exercise auth-presence.ts directly — no live pi instance.
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -33,13 +33,11 @@ describe("resolveClaudeConfigDir", () => {
 	});
 
 	it("ignores an empty/whitespace CLAUDE_CONFIG_DIR and falls back to ~/.claude", () => {
-		const fallback = resolveClaudeConfigDir({ CLAUDE_CONFIG_DIR: "   " });
-		assert.ok(fallback.endsWith("/.claude"), `expected ~/.claude fallback, got ${fallback}`);
+		assert.equal(resolveClaudeConfigDir({ CLAUDE_CONFIG_DIR: "   " }), join(homedir(), ".claude"));
 	});
 
 	it("falls back to ~/.claude when unset", () => {
-		const fallback = resolveClaudeConfigDir({});
-		assert.ok(fallback.endsWith("/.claude"), `expected ~/.claude fallback, got ${fallback}`);
+		assert.equal(resolveClaudeConfigDir({}), join(homedir(), ".claude"));
 	});
 });
 

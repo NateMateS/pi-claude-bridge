@@ -29,8 +29,13 @@ function alive(pid) {
 	}
 }
 
+// The shell suites need a POSIX shell, as `npm test` does, so Windows never
+// runs them; and under Cygwin a TERM to the process group can take seconds to
+// land on a busy machine, past this test's bound.
+const posixOnly = process.platform === "win32" && "the shell suites it bounds run on macOS and Linux";
+
 describe("run_with_timeout", () => {
-	it("stops the whole command, descendants included, at the bound", () => {
+	it("stops the whole command, descendants included, at the bound", { skip: posixOnly }, () => {
 		const pidFile = join(dir, "descendant.pid");
 		const script = [
 			`source ${JSON.stringify(setup)}`,

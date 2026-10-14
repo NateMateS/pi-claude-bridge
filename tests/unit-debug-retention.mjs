@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { assertMode } from "./lib/file-mode.mjs";
 
 delete process.env.CLAUDE_BRIDGE_DEBUG;
 const {
@@ -49,7 +50,7 @@ describe("debug log rotation", () => {
 
 		assert.equal(existsSync(log), false);
 		assert.equal(statSync(`${log}.1`).size, DEBUG_LOG_MAX_BYTES);
-		assert.equal(statSync(`${log}.1`).mode & 0o777, 0o600);
+		assertMode(`${log}.1`, 0o600);
 		for (let i = 2; i <= DEBUG_LOG_ROTATED_FILES; i++) assert.equal(readFileSync(`${log}.${i}`, "utf8"), `old-${i - 1}`);
 		assert.equal(existsSync(`${log}.${DEBUG_LOG_ROTATED_FILES + 1}`), false);
 	});
@@ -79,7 +80,7 @@ describe("debug log rotation", () => {
 		assert.equal(statSync(`${log}.1`).size, DEBUG_LOG_MAX_BYTES);
 		assert.equal(statSync(`${diag}.1`).size, DEBUG_LOG_MAX_BYTES);
 		assert.match(readFileSync(log, "utf8"), /after start/);
-		assert.equal(statSync(log).mode & 0o777, 0o600);
+		assertMode(log, 0o600);
 	});
 });
 
@@ -113,7 +114,7 @@ describe("CLI debug log pruning", () => {
 		for (const name of recent.slice(0, CLI_LOG_MAX_FILES)) assert.ok(left.has(name), `newest kept: ${name}`);
 		for (const name of recent.slice(CLI_LOG_MAX_FILES)) assert.equal(left.has(name), false, `excess removed: ${name}`);
 		for (const name of unrelated) assert.ok(left.has(name), `unrelated file untouched: ${name}`);
-		assert.equal(statSync(logDir).mode & 0o777, 0o700);
+		assertMode(logDir, 0o700);
 	});
 
 	it("tolerates a missing directory", () => {

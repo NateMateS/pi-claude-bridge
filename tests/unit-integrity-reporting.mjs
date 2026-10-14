@@ -5,6 +5,7 @@ import "./lib/debug-env.mjs";
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { QueryContext } from "../src/query-state.js";
 import { __testGetBridgeIntegrityState, __testSetBridgeIntegrityState, INTEGRITY_CUSTOM_TYPE, appendIntegrityEntry, reportToolResultMismatch, setExtensionApi } from "../src/bridge-state.js";
@@ -12,6 +13,7 @@ import { reapStaleQueuedResults } from "../src/assistant-stream.js";
 import { notePromptSource, takeAgentNotice } from "../src/agent-notice.js";
 import { runInRequestLane } from "../src/request-lane.js";
 import { withAgentNotices } from "./lib/agent-notices.mjs";
+import { assertMode } from "./lib/file-mode.mjs";
 
 let dir;
 let diagPath;
@@ -35,7 +37,7 @@ function readDiagEntries() {
 
 describe("tool-result integrity reporting", () => {
 	beforeEach(() => {
-		dir = mkdtempSync("/tmp/claude-bridge-integrity-");
+		dir = mkdtempSync(join(tmpdir(), "claude-bridge-integrity-"));
 		diagPath = join(dir, "diag.log");
 		process.env.CLAUDE_BRIDGE_DIAG_PATH = diagPath;
 		notifications = [];
@@ -68,7 +70,7 @@ describe("tool-result integrity reporting", () => {
 		assert.equal(entries[0].progress.expectedCount, 2);
 		assert.deepEqual(entries[0].progress.queuedIds, ["t1"]);
 		assert.equal(JSON.stringify(entries[0]).includes("should-not-leak"), false);
-		assert.equal(statSync(diagPath).mode & 0o777, 0o600);
+		assertMode(diagPath, 0o600);
 		const { sharedSession } = __testGetBridgeIntegrityState();
 		assert.equal(sharedSession.needsRebuild, true);
 		assert.equal(sharedSession.forceRotate, undefined);
@@ -114,7 +116,7 @@ describe("integrity entries persisted to the pi session", () => {
 	let sessionEntries;
 
 	beforeEach(() => {
-		dir = mkdtempSync("/tmp/claude-bridge-integrity-");
+		dir = mkdtempSync(join(tmpdir(), "claude-bridge-integrity-"));
 		diagPath = join(dir, "diag.log");
 		process.env.CLAUDE_BRIDGE_DIAG_PATH = diagPath;
 		notifications = [];
