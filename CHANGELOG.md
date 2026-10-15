@@ -2,6 +2,14 @@
 
 Notable changes to this fork, newest first. The fork has no version numbers yet, so changes are grouped by the date they landed on main (Pacific time). A change that took several days to finish sits under the day it was finished. Each entry says what was wrong or missing, and what the bridge does now. Most entries list the commits behind them.
 
+## 2026-10-15
+
+### Fixed
+
+- **A turn that takes several Claude calls no longer counts its context once per call.**
+  - **Before:** when one Pi reply took several Claude requests, because Claude Code ran a claude.ai connector or `ToolSearch` call itself or a steer was replayed after the reply, the bridge reported the sum of every request's tokens on it. Pi reads a reply's usage as the size of the context that request saw, so its context figure, its threshold compaction and its overflow check counted the same context once per request: two requests over a 56k-token context read as 112k, and a long session compacted early.
+  - **Now:** the reply reports its latest request alone, whose prompt already holds the earlier requests and their replies. Pi's session token totals no longer include the earlier requests (the debug log's `usage:` lines still list each one); Pi's cost is unchanged, since the bridge's models cost nothing there.
+
 ## 2026-10-14
 
 ### Fixed
