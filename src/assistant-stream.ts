@@ -23,11 +23,10 @@ type SdkUsage = {
 
 function updateUsage(output: AssistantMessage, usage: SdkUsage, model: Model<any>, c: QueryContext): void {
 	// Anthropic reports per-message counters and RE-reports them as the message
-	// grows, so the in-flight message's figures replace, never accumulate. What
-	// accumulates is every child message already finished in this Pi turn — see
-	// `turnUsageCarry` in query-state.ts for why a turn can span several.
+	// grows, so the in-flight message's figures replace, never accumulate. The
+	// Pi message reports the latest child message alone, even when its turn
+	// spans several: see `currentMessageUsage` in query-state.ts.
 	const current = c.currentMessageUsage;
-	const carry = c.turnUsageCarry;
 	if (usage.input_tokens != null) current.input = usage.input_tokens;
 	if (usage.output_tokens != null) current.output = usage.output_tokens;
 	if (usage.cache_read_input_tokens != null) current.cacheRead = usage.cache_read_input_tokens;
@@ -36,13 +35,12 @@ function updateUsage(output: AssistantMessage, usage: SdkUsage, model: Model<any
 	// added to the total or cost.
 	const thinking = usage.output_tokens_details?.thinking_tokens;
 	if (thinking != null) current.reasoning = thinking;
-	output.usage.input = carry.input + current.input;
-	output.usage.output = carry.output + current.output;
-	output.usage.cacheRead = carry.cacheRead + current.cacheRead;
-	output.usage.cacheWrite = carry.cacheWrite + current.cacheWrite;
-	if (carry.reasoning !== undefined || current.reasoning !== undefined) {
-		output.usage.reasoning = (carry.reasoning ?? 0) + (current.reasoning ?? 0);
-	}
+	output.usage.input = current.input;
+	output.usage.output = current.output;
+	output.usage.cacheRead = current.cacheRead;
+	output.usage.cacheWrite = current.cacheWrite;
+	if (current.reasoning !== undefined) output.usage.reasoning = current.reasoning;
+	else delete output.usage.reasoning;
 	output.usage.totalTokens = output.usage.input + output.usage.output + output.usage.cacheRead + output.usage.cacheWrite;
 	calculateCost(model, output.usage);
 	if (!DEBUG) return;
@@ -855,12 +853,10 @@ export function processStreamEvent(
 		// handler (see reapStaleQueuedResults).
 		reapStaleQueuedResults(c);
 		c.resetToolTracking();
-		// Another child message begins: bank what the previous one billed before
-		// its counters are replaced. No-op on the turn's first, and no-op if this
-		// same message was already declared (see beginChildMessage). A retry
-		// replaces the abandoned attempt instead of following it.
-		if (retry) c.replaceChildMessage(event.message?.id);
-		else c.beginChildMessage(event.message?.id);
+		// Another child message begins, a retry's included: its counters start
+		// from zero. No-op if this same message was already declared (see
+		// beginChildMessage).
+		c.beginChildMessage(event.message?.id);
 		c.streamAttempt = { id: typeof event.message?.id === "string" ? event.message.id : undefined, open: true, slots: [] };
 		updateTurnResponseModel(event.message?.model, c);
 		if (event.message?.usage) updateUsage(c.turnOutput, event.message.usage, model, c);
@@ -1240,7 +1236,7 @@ function renderNonStreamingReplacement(assistantMsg: any, model: Model<any>, cus
 	const reyield = id === c.fallbackMessageId;
 	if (!reyield) {
 		discardAbandonedAttempt(c, "non-streaming-fallback", id);
-		c.replaceChildMessage(id);
+		c.beginChildMessage(id);
 		c.fallbackMessageId = id;
 		c.streamAttempt = null;
 	}

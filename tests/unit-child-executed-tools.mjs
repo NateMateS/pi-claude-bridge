@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import { noteChildExecutedToolResults, processAssistantMessage, processStreamEvent } from "../src/assistant-stream.ts";
 import { isChildExecutedTool, isChildInternalTool, isConnectorTool } from "../src/connectors.ts";
 import { QueryContext, ctx, resetStack } from "../src/query-state.ts";
+import { isContextOverflow } from "@earendil-works/pi-ai";
+import { DEFAULT_COMPACTION_SETTINGS, calculateContextTokens, shouldCompact } from "@earendil-works/pi-coding-agent";
 
 const model = {
 	api: "claude-bridge",
@@ -456,7 +458,15 @@ describe("child-executed tools are never mirrored as Pi tool calls", () => {
 describe("usage across a Pi turn that spans several child messages", () => {
 	beforeEach(() => resetStack());
 
-	it("accumulates what each finished child message billed", () => {
+	// Pi reads an assistant message's usage as the size of the context that
+	// request saw. The latest call's prompt already holds every earlier call's
+	// prompt and reply, so the Pi message reports that call alone.
+	function usageOf(c) {
+		const { input, output, cacheRead, cacheWrite, totalTokens } = c.turnOutput.usage;
+		return { input, output, cacheRead, cacheWrite, totalTokens };
+	}
+
+	it("reports the latest child message, whose prompt already holds the earlier ones", () => {
 		const c = ctx();
 		c.resetTurnState(model);
 		installFakeStream();
@@ -468,18 +478,63 @@ describe("usage across a Pi turn that spans several child messages", () => {
 		}), new Map(), model);
 		processStreamEvent(streamEvent({ type: "message_delta", delta: {}, usage: { output_tokens: 3 } }), new Map(), model);
 
-		// Child message 2: the answer. Its own separate billed call.
+		// Child message 2: the answer. Its prompt (55,719) is message 1's prompt
+		// (55,695), its reply and the connector's result.
 		processStreamEvent(streamEvent({
 			type: "message_start",
 			message: { id: "msg_2", model: model.id, usage: { input_tokens: 5, output_tokens: 0, cache_read_input_tokens: 53631, cache_creation_input_tokens: 2083 } },
 		}), new Map(), model);
 		processStreamEvent(streamEvent({ type: "message_delta", delta: {}, usage: { output_tokens: 110 } }), new Map(), model);
 
-		assert.equal(c.turnOutput.usage.input, 15, "both calls' input is billed");
-		assert.equal(c.turnOutput.usage.output, 113);
-		assert.equal(c.turnOutput.usage.cacheRead, 53631);
-		assert.equal(c.turnOutput.usage.cacheWrite, 57768, "the first message's cache write must not be dropped");
-		assert.equal(c.turnOutput.usage.totalTokens, 15 + 113 + 53631 + 57768);
+		assert.deepEqual(usageOf(c), { input: 5, output: 110, cacheRead: 53631, cacheWrite: 2083, totalTokens: 55829 });
+		assert.equal(calculateContextTokens(c.turnOutput.usage), 55829,
+			"Pi's context figure is what the last request saw, not 111,527 for two calls over one context");
+	});
+
+	it("keeps Pi's compaction and overflow checks on the context, not on how many calls read it", () => {
+		const c = ctx();
+		c.resetTurnState(model);
+		installFakeStream();
+		const contextWindow = 200000;
+
+		// Two calls over one 120k-token context: a connector call and the answer.
+		processStreamEvent(streamEvent({
+			type: "message_start",
+			message: { id: "msg_1", model: model.id, usage: { input_tokens: 2, output_tokens: 0, cache_read_input_tokens: 120000 } },
+		}), new Map(), model);
+		processStreamEvent(streamEvent({ type: "message_delta", delta: {}, usage: { output_tokens: 40 } }), new Map(), model);
+		processStreamEvent(streamEvent({
+			type: "message_start",
+			message: { id: "msg_2", model: model.id, usage: { input_tokens: 3, output_tokens: 0, cache_read_input_tokens: 120000, cache_creation_input_tokens: 300 } },
+		}), new Map(), model);
+		processStreamEvent(streamEvent({ type: "message_delta", delta: {}, usage: { output_tokens: 200 } }), new Map(), model);
+
+		assert.equal(c.turnOutput.stopReason, "stop");
+		assert.equal(isContextOverflow(c.turnOutput, contextWindow), false, "Pi's silent-overflow check reads input + cacheRead");
+		assert.equal(shouldCompact(calculateContextTokens(c.turnOutput.usage), contextWindow, DEFAULT_COMPACTION_SETTINGS), false,
+			"Pi's threshold compaction reads the context figure");
+	});
+
+	it("moves on to a deferred continuation's reply", () => {
+		// Deferred replay of a steer runs another query inside the same Pi
+		// message (prepareContinuation). Its reply's prompt holds the first one.
+		const c = ctx();
+		c.resetTurnState(model);
+		installFakeStream();
+
+		processStreamEvent(streamEvent({
+			type: "message_start",
+			message: { id: "msg_1", model: model.id, usage: { input_tokens: 10, output_tokens: 0, cache_read_input_tokens: 1000 } },
+		}), new Map(), model);
+		processStreamEvent(streamEvent({ type: "message_delta", delta: {}, usage: { output_tokens: 50 } }), new Map(), model);
+		c.prepareContinuation();
+		processStreamEvent(streamEvent({
+			type: "message_start",
+			message: { id: "msg_2", model: model.id, usage: { input_tokens: 4, output_tokens: 0, cache_read_input_tokens: 1100, cache_creation_input_tokens: 60 } },
+		}), new Map(), model);
+		processStreamEvent(streamEvent({ type: "message_delta", delta: {}, usage: { output_tokens: 20 } }), new Map(), model);
+
+		assert.deepEqual(usageOf(c), { input: 4, output: 20, cacheRead: 1100, cacheWrite: 60, totalTokens: 1184 });
 	});
 
 	it("replaces rather than doubles within one child message", () => {
@@ -510,21 +565,29 @@ describe("usage across a Pi turn that spans several child messages", () => {
 		}), new Map(), model);
 		processStreamEvent(streamEvent({ type: "message_delta", delta: {}, usage: { output_tokens: 30, output_tokens_details: { thinking_tokens: 12 } } }), new Map(), model);
 		processStreamEvent(streamEvent({ type: "message_delta", delta: {}, usage: { output_tokens: 50, output_tokens_details: { thinking_tokens: 20 } } }), new Map(), model);
+		assert.equal(c.turnOutput.usage.reasoning, 20, "replaced within a message");
 		processStreamEvent(streamEvent({
 			type: "message_start",
 			message: { id: "msg_2", model: model.id, usage: { input_tokens: 5, output_tokens: 0 } },
 		}), new Map(), model);
 		processStreamEvent(streamEvent({ type: "message_delta", delta: {}, usage: { output_tokens: 9, output_tokens_details: { thinking_tokens: 4 } } }), new Map(), model);
 
-		assert.equal(c.turnOutput.usage.reasoning, 24, "replaced within a message, summed across messages");
-		assert.equal(c.turnOutput.usage.output, 59);
-		assert.equal(c.turnOutput.usage.totalTokens, 15 + 59, "reasoning is a subset of output");
+		assert.equal(c.turnOutput.usage.reasoning, 4, "the latest message's, like every other counter");
+		assert.equal(c.turnOutput.usage.output, 9);
+		assert.equal(c.turnOutput.usage.totalTokens, 5 + 9, "reasoning is a subset of output");
+
+		processStreamEvent(streamEvent({
+			type: "message_start",
+			message: { id: "msg_3", model: model.id, usage: { input_tokens: 6, output_tokens: 0 } },
+		}), new Map(), model);
+		processStreamEvent(streamEvent({ type: "message_delta", delta: {}, usage: { output_tokens: 2 } }), new Map(), model);
+		assert.equal("reasoning" in c.turnOutput.usage, false, "a message with no breakdown does not keep an earlier one's");
 	});
 
-	it("accumulates on the no-stream-events path too", () => {
+	it("follows the latest message on the no-stream-events path too", () => {
 		// The SDK can deliver a turn as complete `assistant` messages with no
-		// stream events. That path begins the following child message, so
-		// it must bank the previous one exactly as `message_start` does.
+		// stream events. That path begins the following child message exactly
+		// as `message_start` does.
 		const c = ctx();
 		c.resetTurnState(model);
 		installFakeStream();
@@ -538,22 +601,22 @@ describe("usage across a Pi turn that spans several child messages", () => {
 			message: { id: "msg_2", content: [{ type: "text", text: "second" }], usage: { input_tokens: 5, output_tokens: 7 } },
 		}, model, new Map());
 
-		assert.equal(c.turnOutput.usage.input, 15);
-		assert.equal(c.turnOutput.usage.output, 27, "the first assistant message's output must not be dropped");
+		assert.equal(c.turnOutput.usage.input, 5);
+		assert.equal(c.turnOutput.usage.output, 7);
 	});
 
-	it("does not double-count a message whose message_start already streamed", () => {
-		// A child message that emits message_start but
-		// NO content blocks leaves `turnSawStreamEvent` false, so the SDK's completed
-		// copy of that SAME message lands on the no-stream-events path. Banking per
-		// call site counted it twice; banking per message id does not.
+	it("does not restart a message whose message_start already streamed", () => {
+		// A child message that emits message_start but NO content blocks leaves
+		// `turnSawStreamEvent` false, so the SDK's completed copy of that SAME
+		// message lands on the no-stream-events path. Keyed on the message id, it
+		// keeps the counters the copy leaves out.
 		const c = ctx();
 		c.resetTurnState(model);
 		installFakeStream();
 
 		processStreamEvent(streamEvent({
 			type: "message_start",
-			message: { id: "msg_1", model: model.id, usage: { input_tokens: 10, output_tokens: 0 } },
+			message: { id: "msg_1", model: model.id, usage: { input_tokens: 10, output_tokens: 0, cache_read_input_tokens: 500 } },
 		}), new Map(), model);
 		processStreamEvent(streamEvent({ type: "message_delta", delta: {}, usage: { output_tokens: 40 } }), new Map(), model);
 		// The SDK's completed copy of the SAME message (same id).
@@ -562,11 +625,10 @@ describe("usage across a Pi turn that spans several child messages", () => {
 			message: { id: "msg_1", content: [{ type: "text", text: "hi" }], usage: { input_tokens: 10, output_tokens: 40 } },
 		}, model, new Map());
 
-		assert.equal(c.turnOutput.usage.input, 10, "one message must be billed once");
-		assert.equal(c.turnOutput.usage.output, 40);
+		assert.deepEqual(usageOf(c), { input: 10, output: 40, cacheRead: 500, cacheWrite: 0, totalTokens: 550 });
 	});
 
-	it("still accumulates when the SDK reports no message ids", () => {
+	it("takes each message as a new one when the SDK reports no ids", () => {
 		// Older/streamless shapes carry no id. Each call then means what it says.
 		const c = ctx();
 		c.resetTurnState(model);
@@ -578,11 +640,11 @@ describe("usage across a Pi turn that spans several child messages", () => {
 		}, model, new Map());
 		processAssistantMessage({
 			type: "assistant",
-			message: { content: [{ type: "text", text: "b" }], usage: { input_tokens: 3, output_tokens: 4 } },
+			message: { content: [{ type: "text", text: "b" }], usage: { input_tokens: 2, output_tokens: 1 } },
 		}, model, new Map());
 
-		assert.equal(c.turnOutput.usage.input, 6);
-		assert.equal(c.turnOutput.usage.output, 8);
+		assert.equal(c.turnOutput.usage.input, 2);
+		assert.equal(c.turnOutput.usage.output, 1);
 	});
 
 	it("starts fresh for the next Pi message", () => {
