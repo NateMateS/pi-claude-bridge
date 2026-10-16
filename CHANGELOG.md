@@ -6,6 +6,9 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ### Fixed
 
+- **Pi started from inside Claude Code no longer runs its Claude Code child as nested in that session, and the bridge no longer changes the environment of the commands Pi runs.**
+  - **Before:** the child inherited the variables a Claude Code session sets for its commands (`CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, its session id, its effort). With those set, the child ran under the CLI entrypoint instead of the SDK's, as if nested in the parent, and Claude Code resolved its login another way. Separately, the bridge set `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` on Pi's own process, so every command Pi ran saw it, and a `claude` started from Pi's `bash` skipped its update checks.
+  - **Now:** the child gets none of the parent session's variables, and the traffic setting goes to the child only. Logins and gateway settings (`CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_USE_*`) pass through as before.
 - **A rebuilt session no longer fails every turn when a failed tool result held an image.**
   - **Before:** a rebuild wrote a failed Pi tool result into Claude Code's transcript with its images, for example a script that showed a screenshot and then failed. The API refuses a failed tool result that holds anything but text, so every request in that session failed with a 400 until the next rebuild left the result out.
   - **Now:** a rebuild writes a failed result's text only, the same way Claude Code stores a failed result it received live, where Claude never saw the image either.

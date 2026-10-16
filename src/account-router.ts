@@ -120,17 +120,31 @@ export function subscriberProfileEnv(
 // `provider.inheritAnthropicEnv` opts in.
 const ANTHROPIC_ROUTING_ENV = ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
 
+// What a Claude Code session sets for the commands it runs. Pi started from
+// one (its Bash tool, or a script an agent there launched) passes them on, and
+// a child that inherits them runs as nested in that session: the SDK stamps
+// its own entrypoint only when CLAUDE_CODE_ENTRYPOINT is unset, and with
+// CLAUDECODE set Claude Code resolves its login another way.
+const PARENT_SESSION_ENV = [
+	"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT", "CLAUDE_CODE_CHILD_SESSION",
+	"CLAUDE_CODE_EXECPATH", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN",
+	"CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_SESSION_ID", "CLAUDE_EFFORT", "CLAUDE_PID",
+];
+
 /** Base environment for every Claude Code child; callers add bridge-owned
  *  overrides after it. A managed profile always gets `subscriberProfileEnv`'s
- *  stricter scrub, whatever `inheritAnthropicEnv` says. */
+ *  stricter scrub, whatever `inheritAnthropicEnv` says. Non-essential traffic
+ *  (update checks, MCP registry, telemetry) is off for the child only: set on
+ *  Pi's own process, it reached every command Pi runs. */
 export function claudeChildEnv(
 	profile: Pick<ClaudeAccountRoute, "configDir"> | undefined,
 	inheritAnthropicEnv: boolean | undefined,
 	base: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
-	if (profile) return subscriberProfileEnv(profile, base);
-	const env: NodeJS.ProcessEnv = { ...base };
-	if (!inheritAnthropicEnv) for (const key of ANTHROPIC_ROUTING_ENV) delete env[key];
+	const env = profile ? subscriberProfileEnv(profile, base) : { ...base };
+	if (!profile && !inheritAnthropicEnv) for (const key of ANTHROPIC_ROUTING_ENV) delete env[key];
+	for (const key of PARENT_SESSION_ENV) delete env[key];
+	env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
 	return env;
 }
 

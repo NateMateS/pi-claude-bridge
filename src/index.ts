@@ -1971,8 +1971,6 @@ export default function (pi: ExtensionAPI) {
 	logVersions();
 	// Claude sessions an earlier Pi process left to delete (retirement-journal.ts).
 	scheduleRetirementJournalSweep();
-	// Disable non-essential Claude Code traffic (update checks, MCP registry, telemetry)
-	process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
 
 	const config = loadConfig(process.cwd());
 	// The replacement is prompt text the user wrote: the log gets its length.

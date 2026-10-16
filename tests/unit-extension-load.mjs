@@ -26,6 +26,12 @@ describe("loading the extension", () => {
 		assert.deepEqual(load().tools, []);
 	});
 
+	it("leaves the environment of the commands Pi runs alone", () => {
+		delete process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC;
+		load();
+		assert.equal(process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, undefined);
+	});
+
 	it("answers /pi-claude incidents as an unknown argument", async () => {
 		const notices = [];
 		await load().commands.get("pi-claude").handler("incidents", { ui: { notify: (message, level) => notices.push([message, level]) }, cwd: process.cwd() });
