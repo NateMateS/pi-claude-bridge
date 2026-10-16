@@ -355,6 +355,18 @@ describe("message structure", () => {
 		assert.equal(convert(msgs)[0].content[0].is_error, true);
 	});
 
+	it("a failed toolResult keeps only its text, as the API requires and Claude Code stores it", () => {
+		const failed = (content) => convert([{ role: "toolResult", toolCallId: "id1", isError: true, content }])[0].content[0];
+		const withImage = failed([
+			{ type: "text", text: "shown the screenshot\n" },
+			{ type: "image", data: "aGk=", mimeType: "image/png" },
+			{ type: "text", text: "ENOENT: no such file" },
+		]);
+		assert.equal(withImage.is_error, true);
+		assert.equal(withImage.content, "shown the screenshot\n\nENOENT: no such file");
+		assert.equal(failed([{ type: "image", data: "aGk=", mimeType: "image/png" }]).content, "Command failed with no output");
+	});
+
 	it("multiple tool results in sequence", () => {
 		const msgs = [
 			{ role: "assistant", content: [

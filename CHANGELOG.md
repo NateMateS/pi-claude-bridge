@@ -6,6 +6,9 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ### Fixed
 
+- **A rebuilt session no longer fails every turn when a failed tool result held an image.**
+  - **Before:** a rebuild wrote a failed Pi tool result into Claude Code's transcript with its images, for example a script that showed a screenshot and then failed. The API refuses a failed tool result that holds anything but text, so every request in that session failed with a 400 until the next rebuild left the result out.
+  - **Now:** a rebuild writes a failed result's text only, the same way Claude Code stores a failed result it received live, where Claude never saw the image either.
 - **A long `bash` command is no longer killed after two minutes.**
   - **Before:** the bridge added `timeout: 120` to every `bash` call Claude made without a timeout. Pi's `bash` tool has no default timeout and its schema says so, so Claude wrote long builds and test runs expecting none, and Pi stopped them at 120 seconds without Claude knowing why.
   - **Now:** a `bash` call reaches Pi with exactly the arguments Claude sent. A session started before this change reads its prompt cache only up to its first old `bash` call on its next rebuild, because Pi's history holds the added timeout and Claude Code's transcript does not.

@@ -24,7 +24,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync } from "fs";
 import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isChildExecutedTool } from "./connectors.ts";
-import { PROVIDER_ID, convertPiMessages, isSkippedAssistant, sanitizeToolId, toolResultContentToAnthropic, unreplayableTrailingTurns, userMessageToAnthropic } from "./convert.ts";
+import { PROVIDER_ID, convertPiMessages, failedToolResultText, isSkippedAssistant, sanitizeToolId, toolResultContentToAnthropic, unreplayableTrailingTurns, userMessageToAnthropic } from "./convert.ts";
 import { debug } from "./debug.ts";
 import { toolResultToMcpContent } from "./extract-tool-results.ts";
 import type { SystemNotes } from "./system-notes.ts";
@@ -153,9 +153,8 @@ function promptForm(messages: PiMessage[], notes?: SystemNotes): unknown {
  *  result as one string: the text blocks joined by newlines and trimmed, or
  *  "Command failed with no output" when that is empty (claude 2.1.296). */
 function deliveredResultForm(message: PiMessage, toolName: string | undefined): unknown {
+	if ((message as { isError?: boolean }).isError === true) return failedToolResultText(message.content as Parameters<typeof failedToolResultText>[0]);
 	const blocks = toolResultToMcpContent(message.content as Parameters<typeof toolResultToMcpContent>[0]);
-	const failed = (message as { isError?: boolean }).isError === true;
-	if (failed) return blocks.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n").trim() || "Command failed with no output";
 	if (toolName !== undefined && blocks.every((block) => block.type === "text" && block.text.trim() === "")) return `(${toolName} completed with no output)`;
 	return blocks.map((block) =>
 		block.type === "text"

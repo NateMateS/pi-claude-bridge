@@ -110,13 +110,26 @@ export function userMessageToAnthropic(msg: PiMessage): SessionMessage {
 }
 
 function toolResultToAnthropicBlock(msg: PiMessage, sanitizedIds: Map<string, string>): ContentBlock {
-	const content = toolResultContentToAnthropic(msg.content as string | Array<{ type: string; text?: string; data?: string; mimeType?: string }>);
+	const failed = (msg as { isError?: boolean }).isError === true;
+	const content = failed
+		? failedToolResultText(msg.content as Parameters<typeof failedToolResultText>[0])
+		: toolResultContentToAnthropic(msg.content as string | Array<{ type: string; text?: string; data?: string; mimeType?: string }>);
 	return {
 		type: "tool_result",
 		tool_use_id: sanitizeToolId((msg as { toolCallId: string }).toolCallId, sanitizedIds),
 		content: content || "",
 		is_error: (msg as { isError?: boolean }).isError,
 	} as ContentBlock;
+}
+
+/** A failed tool result as Claude Code stores one it received over MCP: the
+ *  text blocks joined by newlines and trimmed, or "Command failed with no
+ *  output" when that is empty (claude 2.1.296). The API refuses a request
+ *  whose failed tool_result holds anything but text, so a rebuild that
+ *  imported a failed result's image would fail every turn after it. */
+export function failedToolResultText(content: string | Array<{ type: string; text?: string }>): string {
+	const texts = typeof content === "string" ? [content] : Array.isArray(content) ? content.flatMap((block) => block.type === "text" && block.text ? [block.text] : []) : [];
+	return texts.join("\n").trim() || "Command failed with no output";
 }
 
 function hasToolUse(msg: PiMessage): boolean {
