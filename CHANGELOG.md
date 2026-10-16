@@ -2,6 +2,14 @@
 
 Notable changes to this fork, newest first. The fork has no version numbers yet, so changes are grouped by the date they landed on main (Pacific time). A change that took several days to finish sits under the day it was finished. Each entry says what was wrong or missing, and what the bridge does now. Most entries list the commits behind them.
 
+## 2026-10-16
+
+### Fixed
+
+- **A long `bash` command is no longer killed after two minutes.**
+  - **Before:** the bridge added `timeout: 120` to every `bash` call Claude made without a timeout. Pi's `bash` tool has no default timeout and its schema says so, so Claude wrote long builds and test runs expecting none, and Pi stopped them at 120 seconds without Claude knowing why.
+  - **Now:** a `bash` call reaches Pi with exactly the arguments Claude sent. A session started before this change reads its prompt cache only up to its first old `bash` call on its next rebuild, because Pi's history holds the added timeout and Claude Code's transcript does not.
+
 ## 2026-10-15
 
 ### Fixed
