@@ -233,6 +233,10 @@ function storedResultForm(content: unknown): unknown {
 	return placed;
 }
 
+function isPersistedOutputNotice(content: unknown): boolean {
+	return typeof content === "string" && content.startsWith("<persisted-output>\n") && content.endsWith("\n</persisted-output>");
+}
+
 /** `stored` and `form` with each image pair reduced to its place where Claude
  *  Code's stored image is what it made of Pi's. Claude Code re-encodes a large
  *  image it receives (a PNG stored as JPEG at the same size) and may scale it,
@@ -273,11 +277,19 @@ function promptMatches(record: TranscriptRecord, message: PiMessage): boolean {
 // `notes`, it matches only Pi's content followed by those notes: a running
 // query sends the notes for system messages after a turn's results with one
 // of them.
-function toolResultMatches(block: Record<string, unknown>, message: PiMessage, toolName: string | undefined, transcriptPath: string, notes: string[] = []): boolean {
+function toolResultMatches(block: Record<string, unknown>, message: PiMessage, toolName: string | undefined, transcriptPath: string, notes: string[] = [], received?: unknown): boolean {
 	if ((block.is_error === true) !== ((message as { isError?: boolean }).isError === true)) return false;
 	const content = message.content as Parameters<typeof toolResultContentToAnthropic>[0];
-	const stored = storedResultForm(block.content);
 	const own = typeof content === "string" ? [{ type: "text", text: content }] : content;
+	// Claude Code keeps a successful result over its size limit in a file and
+	// stores a notice naming the file, with a preview, in its place (claude
+	// 2.1.301). The record's toolUseResult holds what it received: the
+	// result matches when that is what the MCP handler delivered for Pi's.
+	if (block.is_error !== true && isPersistedOutputNotice(block.content)) {
+		const delivered = toolResultToMcpContent(notes.length > 0 ? [...own, ...notes.map((text) => ({ type: "text", text }))] : content);
+		return received !== undefined && isDeepStrictEqual(received, delivered);
+	}
+	const stored = storedResultForm(block.content);
 	const expected = notes.length > 0
 		? [deliveredResultForm({ ...message, content: [...own, ...notes.map((text) => ({ type: "text", text }))] } as PiMessage, toolName)]
 		: [deliveredResultForm(message, toolName), toolResultContentToAnthropic(content) || ""];
@@ -633,6 +645,8 @@ export function planNativePrefix(
 			const answers = (record: TranscriptRecord): boolean => {
 				const content = record.type === "user" ? recordMessage(record).content : undefined;
 				if (!Array.isArray(content) || content.length === 0 || !content.every((block) => isObject(block) && block.type === "tool_result")) return false;
+				// toolUseResult is the record's one result as Claude Code received it.
+				const received = content.length === 1 ? (record as { toolUseResult?: unknown }).toolUseResult : undefined;
 				for (const block of content as Array<Record<string, unknown>>) {
 					const id = block.tool_use_id;
 					if (typeof id === "string" && own.has(id)) {
@@ -642,8 +656,8 @@ export function planNativePrefix(
 					}
 					const result = typeof id === "string" ? results.get(id) : undefined;
 					if (!result || answered.has(id as string)) return false;
-					if (!toolResultMatches(block, result, callNames.get(id as string), transcriptPath)) {
-						if (notesCarried || resultNotes.length === 0 || !toolResultMatches(block, result, callNames.get(id as string), transcriptPath, resultNotes)) return false;
+					if (!toolResultMatches(block, result, callNames.get(id as string), transcriptPath, [], received)) {
+						if (notesCarried || resultNotes.length === 0 || !toolResultMatches(block, result, callNames.get(id as string), transcriptPath, resultNotes, received)) return false;
 						notesCarried = true;
 					}
 					answered.add(id as string);

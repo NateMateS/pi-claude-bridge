@@ -83,11 +83,14 @@ export function piPriors({ prompt1 = PROMPT_1, result1 = "one\n", signature1 = "
  *  `imageType1`, to its output with the note Claude Code writes after an
  *  image it received, naming `imageFile1` as where it saved what it got.
  *  `wrongToolCall1` puts a call to a tool Claude Code doesn't have, and the
- *  error it answers that call with, inside the first reply. `noteResult1` adds that
+ *  error it answers that call with, inside the first reply. `persistedResult1`
+ *  stores the first tool's output as that notice, the way Claude Code stores
+ *  an output over its size limit, keeping what it received in toolUseResult.
+ *  `noteResult1` adds that
  *  text after the first tool's output, as a note the bridge sent with it. `prompt2`
  *  replaces the second prompt's text, as when the bridge joined several of
  *  Pi's user messages into it. */
-export function nativeTranscript(sessionId, cwd, { offChainText, parallel = false, steer, tiedResult = false, thinkingTail = "", signature1 = "sig-a1", emptyResult1, imageResult1, imageType1 = "image/png", imageFile1 = "/fixture/tool-results/mcp-custom-tools-blob-1.png", wrongToolCall1 = false, noteResult1, prompt2 = PROMPT_2 } = {}) {
+export function nativeTranscript(sessionId, cwd, { offChainText, parallel = false, steer, tiedResult = false, thinkingTail = "", signature1 = "sig-a1", emptyResult1, imageResult1, imageType1 = "image/png", imageFile1 = "/fixture/tool-results/mcp-custom-tools-blob-1.png", wrongToolCall1 = false, persistedResult1, noteResult1, prompt2 = PROMPT_2 } = {}) {
 	const records = [];
 	let next = 0;
 	let parent = null;
@@ -145,7 +148,7 @@ export function nativeTranscript(sessionId, cwd, { offChainText, parallel = fals
 		{ type: "text", text: `[Image: source: ${imageFile1}]` },
 	]).concat(noteResult1 === undefined ? [] : [{ type: "text", text: noteResult1 }]);
 	toolResult(
-		{ tool_use_id: "toolu_fixture_1", type: "tool_result", content: emptyResult1 === undefined ? output1 : "(mcp__custom-tools__bash completed with no output)" },
+		{ tool_use_id: "toolu_fixture_1", type: "tool_result", content: persistedResult1 ?? (emptyResult1 === undefined ? output1 : "(mcp__custom-tools__bash completed with no output)") },
 		{ toolUseResult: [{ type: "text", text: emptyResult1 ?? "one\n" }], sourceToolAssistantUUID: a1 },
 	);
 	reminder({ type: "total_tokens_reminder", text: "<total_tokens>900 tokens left</total_tokens>" }, "<total_tokens>900 tokens left</total_tokens>");

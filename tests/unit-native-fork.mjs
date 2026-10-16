@@ -231,6 +231,29 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		assert.equal(result.sync.forked, 1, "only the first prompt is Claude Code's own");
 	});
 
+	const PERSISTED = "<persisted-output>\nOutput too large (51.2KB). Full output saved to: /fixture/tool-results/toolu_fixture_1.json\n\nPreview (first 2KB):\none\n\n</persisted-output>";
+
+	it("forks past a result Claude Code stored as a saved-output notice of Pi's result", async () => {
+		const old = writeOldTranscript(claudeDir, { persistedResult1: PERSISTED });
+		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
+
+		const result = await syncSharedSession([...piPriors(), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+
+		assert.equal(result.sync.forked, 7, "the notice is what Claude Code made of Pi's result");
+		const chain = mainChain(sessionRecords(result.sessionId));
+		const kept = nativeThrough(old.records, old.coveredEnd);
+		assert.deepEqual(chain.slice(0, kept.length).map(rendered), kept.map(rendered), "the prefix carries the notice Claude saw");
+	});
+
+	it("ends the prefix at a saved-output notice when Pi's result changed since", async () => {
+		writeOldTranscript(claudeDir, { persistedResult1: PERSISTED });
+		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
+
+		const result = await syncSharedSession([...piPriors({ result1: "[pruned]" }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+
+		assert.equal(result.sync.forked, 1, "only the first prompt is Claude Code's own");
+	});
+
 	// Older Pi history recorded a connector call as a Pi tool call; an import
 	// writes it, so in the import form it is Pi's call, not Claude Code's own.
 	it("forks past an imported turn whose call Pi holds under a name the stream does not forward", async () => {

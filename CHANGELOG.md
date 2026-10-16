@@ -6,6 +6,9 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ### Fixed
 
+- **A rebuild keeps the prompt cache past a large tool output.**
+  - **Before:** Claude Code saves a Pi tool output over its size limit (about 50 KB, the most Pi's `bash` returns) to a file and shows Claude a 2 KB preview naming it. A rebuild after Esc or `/tree` couldn't match that record to Pi's full output, so it stopped copying Claude Code's transcript there and re-sent everything after it uncached. About 3% of sessions had such an output.
+  - **Now:** the record matches when what Claude Code received is exactly Pi's result, and the copy goes on past it. Claude keeps the preview it saw, as before the rebuild; the saved file goes with the old session.
 - **Pi started from inside Claude Code no longer runs its Claude Code child as nested in that session, and the bridge no longer changes the environment of the commands Pi runs.**
   - **Before:** the child inherited the variables a Claude Code session sets for its commands (`CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, its session id, its effort). With those set, the child ran under the CLI entrypoint instead of the SDK's, as if nested in the parent, and Claude Code resolved its login another way. Separately, the bridge set `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` on Pi's own process, so every command Pi ran saw it, and a `claude` started from Pi's `bash` skipped its update checks.
   - **Now:** the child gets none of the parent session's variables, and the traffic setting goes to the child only. Logins and gateway settings (`CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_USE_*`) pass through as before.
