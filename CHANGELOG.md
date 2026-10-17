@@ -6,6 +6,9 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ### Fixed
 
+- **A session no longer resumes turns another process added to its Claude Code transcript.**
+  - **Before:** the bridge checked only that Pi's history still matched what it had sent, never the transcript itself. When something else added turns to it (a second Pi running the same session file, `claude --resume` on the bridge's session, or a copied session file before the fix below), the next turn resumed the transcript and Claude took those turns for its own history.
+  - **Now:** each turn records where its reply left the transcript. When a prompt or a reply was added after that point, the bridge copies the part that matches Pi's history into a new Claude Code session and leaves the file to whoever wrote it. Sessions saved before this change start the check after their next reply.
 - **A copy of a Pi session file no longer writes into, or deletes, the original session's Claude Code transcript.**
   - **Before:** a copied session file, such as one a replay harness runs or a backup opened in Pi, carries the original's session id and the bridge's markers. The bridge took it for the original: it resumed the original's Claude Code transcript and added the copy's turns to it, which the original then resumed as its own history, and a rebuild in the copy deleted that transcript.
   - **Now:** the marker records the session file it was written to. A copy opened from another file treats the original's transcript like a fork treats its parent's: its first rebuild copies the matching part into a session of its own, and the original's file is never resumed, rewritten or removed. Sessions saved before this change carry no file name and keep the old behavior.

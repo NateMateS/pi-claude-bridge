@@ -74,6 +74,7 @@ const TOLD = {
 	unreplayable_turn_imported_as_note: { sentence: "A rebuild could not replay Claude's latest reply exactly because part of its thinking was unsigned, so it imported that reply and its tool results as a text note.", errorShown: false },
 	partial_tool_calls_pruned: { sentence: "A response ended with tool calls whose arguments never finished; the bridge dropped them.", errorShown: false },
 	deferred_user_messages_dropped: { sentence: "Mid-turn messages that were waiting for delivery were dropped.", errorShown: false },
+	transcript_written_elsewhere: { sentence: "Claude Code's transcript for this session held turns this session never sent (another Pi process or a copied session file wrote them), so the bridge rebuilt the session from Pi's history instead of resuming it.", errorShown: false },
 } as const satisfies Record<string, { sentence: string; errorShown: boolean }>;
 
 export type AnomalyKind = keyof typeof TOLD;

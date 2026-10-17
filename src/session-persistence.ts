@@ -1,7 +1,7 @@
 import { type AssistantMessage, type Context } from "@earendil-works/pi-ai";
-import { createSession, deleteSession, openSession, repairToolPairing, serializeRecord, type JsonlRecord } from "cc-session-io";
+import { createSession, deleteSession, getSessionPath, openSession, repairToolPairing, serializeRecord, type JsonlRecord } from "cc-session-io";
 import { createHash } from "crypto";
-import { closeSync, mkdirSync, openSync, realpathSync, rmSync, statSync, writeFileSync } from "fs";
+import { closeSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "fs";
 import { dirname, resolve as pathResolve } from "path";
 import { REBUILD_MARKS, getExtensionApi, getSharedSession, reportSyntheticToolResultRepair, safeNotify, setSharedSession, type RebuildMark, type SessionState } from "./bridge-state.ts";
 import { displayPath } from "./config.ts";
@@ -10,7 +10,7 @@ import { debug, diagDump, diagGuidance, parseErrorShape } from "./debug.ts";
 import { noteAnomaly } from "./agent-notice.ts";
 import { UNVERIFIED_HISTORY_DIGEST, historyDigest, sharedHistoryMatches } from "./history-digest.ts";
 import { carrySavedImages, forkNativePrefix, planNativePrefix, type ForkedPrefix, type NativePrefix } from "./native-fork.ts";
-import { ownSession } from "./session-ledger.ts";
+import { forgetSession, ownSession } from "./session-ledger.ts";
 import { retireSession } from "./session-retirement.ts";
 import { stepEnd, stepStart, type SyncTiming } from "./request-timing.ts";
 import { verifyWrittenSession as _verifyWrittenSession } from "./session-verify.ts";
@@ -281,6 +281,7 @@ export function restoreSharedSessionFromPi(ctx: { sessionManager?: unknown; cwd?
 		// on older markers, where the next REUSE adopts one (history-digest.ts).
 		...(typeof persisted.historyDigest === "string" ? { historyDigest: persisted.historyDigest } : {}),
 		...(typeof persisted.trailingAssistantDigest === "string" ? { trailingAssistantDigest: persisted.trailingAssistantDigest } : {}),
+		...(typeof persisted.transcriptLeaf === "string" ? { transcriptLeaf: persisted.transcriptLeaf } : {}),
 		// A rebuild the record still owed must survive the restart: without it
 		// the next turn would resume a transcript known to differ from Pi's.
 		...(persisted.needsRebuild === true ? {
@@ -590,6 +591,78 @@ function debugSessionPaths(label: string, cwd: string, jsonlPath: string, claude
 	debug(`${label}: selected.CLAUDE_CONFIG_DIR=${claudeDir ?? "(unset)"} HOME=${process.env.HOME ?? "(unset)"}`);
 }
 
+/** What something other than the record's own queries recorded in its
+ *  transcript after `leaf`: a prompt, or a reply that is not Claude Code's
+ *  `<synthetic>` notice. Claude Code's own writes after a query's last reply
+ *  are attachments, system and meta records, tool results, and its
+ *  interruption notes. Undefined when there is none, or no transcript to
+ *  read (the resume then fails as it always did). */
+function writtenAfterLeaf(path: string, leaf: string): string | undefined {
+	const marker = `"uuid":"${leaf}"`;
+	let text: string;
+	let at: number;
+	try {
+		// The leaf is near the end: read the tail, and the whole file only when
+		// the leaf is not in it.
+		const size = statSync(path).size;
+		const fd = openSync(path, "r");
+		try {
+			const tail = Buffer.alloc(Math.min(size, TRANSCRIPT_TAIL_BYTES));
+			readSync(fd, tail, 0, tail.length, size - tail.length);
+			text = tail.toString("utf8");
+		} finally {
+			closeSync(fd);
+		}
+		at = text.lastIndexOf(marker);
+		if (at < 0 && size > TRANSCRIPT_TAIL_BYTES) {
+			text = readFileSync(path, "utf8");
+			at = text.lastIndexOf(marker);
+		}
+	} catch {
+		return undefined;
+	}
+	if (at < 0) return "its last reply is gone";
+	// A leaf with no newline after it is a record still being written.
+	const end = text.indexOf("\n", at);
+	if (end < 0) return undefined;
+	for (const line of text.slice(end + 1).split("\n")) {
+		let record: { type?: unknown; isMeta?: unknown; message?: { content?: unknown; model?: unknown } };
+		try {
+			record = JSON.parse(line);
+		} catch {
+			continue; // empty, or the record a writer is still adding
+		}
+		if (record.type === "assistant" && record.message?.model !== "<synthetic>") return "a reply";
+		if (record.type !== "user" || record.isMeta === true) continue;
+		const content = record.message?.content;
+		const texts = typeof content === "string" ? [content] : Array.isArray(content) ? content.flatMap((block) => block?.type === "text" && typeof block.text === "string" ? [block.text] : []) : [];
+		// Claude Code's own note is the whole text; the user's words after it are a prompt.
+		if (texts.some((part) => !/^\[Request interrupted[^\]\n]*\]$/.test(part.trim()))) return "a prompt";
+	}
+	return undefined;
+}
+
+const TRANSCRIPT_TAIL_BYTES = 256 * 1024;
+
+/** Marks the record inherited and owed a rebuild when its transcript holds
+ *  history its own queries did not write. That history belongs to another
+ *  writer, which may still be using the file: the rebuild copies the part
+ *  Pi's history shares into a new session and leaves the file alone. */
+function markTranscriptWrittenElsewhere(account: AccountSessionScope | undefined): void {
+	const record = getSharedSession();
+	if (!record?.transcriptLeaf || record.needsRebuild || record.inherited) return;
+	if (record.accountProfileId !== account?.accountProfileId || record.claudeConfigDir !== account?.claudeConfigDir) return;
+	const claudeDir = account?.claudeConfigDir ?? process.env.CLAUDE_CONFIG_DIR;
+	const written = writtenAfterLeaf(getSessionPath(record.sessionId, record.cwd, claudeDir), record.transcriptLeaf);
+	if (!written) return;
+	debug(`syncSharedSession: transcript ${record.sessionId.slice(0, 8)} holds ${written} recorded after its last query — rebuilding into a new session, leaving the file`);
+	diagDump("transcript_written_elsewhere", { sessionId: record.sessionId, written });
+	noteAnomaly("transcript_written_elsewhere");
+	// No longer this process's to retire: the other writer may resume it.
+	forgetSession(record.sessionId);
+	setSharedSession({ ...record, needsRebuild: true, rebuildReason: "transcript-written", inherited: true });
+}
+
 // Two semantic paths:
 //   REUSE — pi's history is in sync with the existing sharedSession, drifted
 //     only by an optional trailing assistant message (the final-assistant pi
@@ -645,6 +718,7 @@ export function syncSharedSession(
 	account?: AccountSessionScope,
 	options: SyncOptions = {},
 ): SyncResult | Promise<SyncResult> {
+	markTranscriptWrittenElsewhere(account);
 	const sharedSession = getSharedSession();
 	// Everything before this query's prompt. A rebuild imports it and the
 	// prompt delivers the rest (user-prompt.ts promptRunStart).

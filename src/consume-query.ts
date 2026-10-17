@@ -206,6 +206,7 @@ export async function consumeQuery(
 		if (next.done) break;
 		const message = next.value as SDKMessage;
 		queryCtx.timing?.phase("firstSdkMessage");
+		if (message.type === "assistant" && typeof message.uuid === "string") queryCtx.transcriptLeaf = message.uuid;
 		if (wasAborted()) {
 			await Promise.race([iterator.return?.(undefined), abandoned]);
 			break;

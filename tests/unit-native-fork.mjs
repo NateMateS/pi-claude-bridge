@@ -754,7 +754,7 @@ describe("a copied Pi session file", () => {
 	async function markersIn(file, messages) {
 		const entries = [];
 		setExtensionApi({ appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }) });
-		setSharedSession({ sessionId: OLD, cursor: messages.length, cwd });
+		setSharedSession({ sessionId: OLD, cursor: messages.length, cwd, transcriptLeaf: "leaf-uuid" });
 		schedulePersistSharedSession({ sessionManager: { buildSessionContext: () => ({ messages }), getSessionId: () => "pi-A", getSessionFile: () => file } });
 		await new Promise((resolve) => setTimeout(resolve, 10));
 		setExtensionApi(undefined);
@@ -783,6 +783,77 @@ describe("a copied Pi session file", () => {
 		openFile(await markersIn(file, piPriors()), piPriors(), file);
 		assert.equal(getSharedSession().sessionId, OLD);
 		assert.equal(getSharedSession().inherited, undefined);
+		assert.equal(getSharedSession().transcriptLeaf, "leaf-uuid", "the leaf travels with the marker");
+	});
+});
+
+// Something other than the record's own queries (a second Pi on the same
+// session file, `claude --resume`) can add turns to its transcript.
+describe("a transcript written after the record's last query", () => {
+	const lastReply = (records) => records.filter((record) => record.type === "assistant").at(-1).uuid;
+	const reuse = (leaf) => {
+		setSharedSession({ sessionId: OLD, cursor: piPriors().length, cwd, transcriptLeaf: leaf });
+		return syncSharedSession([...piPriors(), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+	};
+	const line = (record) => `${JSON.stringify({ parentUuid: null, isSidechain: false, sessionId: OLD, cwd, timestamp: "2026-01-02T00:00:00.000Z", ...record })}\n`;
+
+	it("resumes it when only Claude Code's own records follow its last reply", async () => {
+		const old = writeOldTranscript();
+		appendFileSync(old.path, line({ type: "system", subtype: "turn_duration", uuid: "00000000-0000-4000-8000-0000000000e1" }));
+		const result = await reuse(lastReply(old.records));
+		assert.equal(result.sync.path, "reuse");
+		assert.equal(result.sessionId, OLD);
+	});
+
+	it("copies Pi's part into a session of its own and leaves the file when another writer prompted it", async () => {
+		const old = writeOldTranscript();
+		const tip = old.records.filter((record) => ["user", "assistant", "attachment", "system"].includes(record.type)).at(-1).uuid;
+		appendFileSync(old.path, line({ type: "user", parentUuid: tip, uuid: "00000000-0000-4000-8000-0000000000e2", message: { role: "user", content: [{ type: "text", text: "a replayed prompt" }] } }));
+		appendFileSync(old.path, line({ type: "assistant", parentUuid: "00000000-0000-4000-8000-0000000000e2", uuid: "00000000-0000-4000-8000-0000000000e3", message: { id: "msg_other", role: "assistant", model: "claude-haiku-4-5-20251001", content: [{ type: "text", text: "a replayed reply" }] } }));
+		const before = readFileSync(old.path, "utf8");
+
+		const result = await reuse(lastReply(old.records));
+		await __testRetirementsSettled();
+		assert.equal(result.sync.path, "rebuild");
+		assert.notEqual(result.sessionId, OLD);
+		assert.equal(result.sync.forked, 7, "the part Pi's history shares is copied");
+		assert.equal(readFileSync(old.path, "utf8"), before, "the other writer's transcript is untouched");
+	});
+
+	it("resumes it when Claude Code's interruption note is the whole of a record after the leaf, and not when the user's text follows the note", async () => {
+		const note = (text, n) => line({ type: "user", uuid: `00000000-0000-4000-8000-0000000000f${n}`, message: { role: "user", content: [{ type: "text", text }] } });
+		let old = writeOldTranscript();
+		appendFileSync(old.path, note("[Request interrupted by user]", 1));
+		assert.equal((await reuse(lastReply(old.records))).sync.path, "reuse");
+
+		old = writeOldTranscript();
+		appendFileSync(old.path, note("[Request interrupted by user]\n\nnow do the other thing", 2));
+		assert.equal((await reuse(lastReply(old.records))).sync.path, "rebuild");
+	});
+
+	it("checks nothing while the leaf is a record Claude Code is still writing", async () => {
+		const old = writeOldTranscript();
+		// The fixture's last chain record, cut off before its newline.
+		const records = old.records.filter((record) => record.type !== "last-prompt" && record.type !== "mode");
+		writeFileSync(old.path, records.map((record) => JSON.stringify(record)).join("\n"));
+		assert.equal((await reuse(records.at(-1).uuid)).sync.path, "reuse");
+	});
+
+	it("records where the query's last reply left the transcript, and nothing for a query that relayed none", async () => {
+		const system = { role: "system", content: "Pi instructions", toolsAdded: [BASH_TOOL], timestamp: 0 };
+		const replies = [[{ type: "assistant", uuid: "leaf-of-turn-1", session_id: "S1", message: { id: "msg_1", role: "assistant", model: MODEL_ID, content: [{ type: "text", text: "one" }] } }], []];
+		__testSetSdkQueryFactory(() => {
+			const messages = replies.shift();
+			return fakeQuery(async function* () {
+				yield { type: "system", subtype: "init", session_id: "S1" };
+				yield* messages;
+				yield { type: "result", subtype: "success", result: "ok" };
+			});
+		});
+		await collect(streamClaudeAgentSdk(MODEL, { messages: [system, user("first")] }, { cwd }));
+		assert.equal(getSharedSession().transcriptLeaf, "leaf-of-turn-1");
+		await collect(streamClaudeAgentSdk(MODEL, { messages: [system, user("first"), user("second")] }, { cwd }));
+		assert.equal(getSharedSession().transcriptLeaf, undefined);
 	});
 });
 

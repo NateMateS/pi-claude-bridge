@@ -13,6 +13,7 @@ import { summarizeMissingToolNames, type MissingToolResult } from "./tool-pairin
 export const REBUILD_MARKS = [
 	"abort", "idle-timeout", "history-replaced", "history-rewritten", "user-unresolved",
 	"dropped-steers", "steering-write", "steering-failed", "tool-results-outstanding", "orphan-unverified", "system-note-undelivered", "inherited",
+	"transcript-written",
 ] as const;
 export type RebuildMark = typeof REBUILD_MARKS[number];
 
@@ -83,6 +84,13 @@ export interface SessionState {
 	// shares with it into a new session; nothing resumes, persists, rewrites
 	// or removes it. Set with needsRebuild.
 	inherited?: boolean;
+	// The transcript record uuid of the last reply the query that wrote this
+	// record relayed: where it left Claude Code's transcript. A prompt or a
+	// reply recorded after it was written by something else (a second Pi on
+	// the same session file, `claude --resume`), so REUSE rebuilds instead
+	// of handing Claude that history. Absent when the query relayed no
+	// reply, and on older records: nothing is checked then.
+	transcriptLeaf?: string;
 }
 
 // Claude session state is scoped to Pi's provider `sessionId`. Parent and child

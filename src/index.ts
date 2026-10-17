@@ -1091,6 +1091,7 @@ function streamRequestInLane(
 	ctx().systemNoteUndelivered = false;
 	ctx().committedOutput = false;
 	ctx().apiResponded = false;
+	ctx().transcriptLeaf = undefined;
 	ctx().piHistoryReplaced = false;
 	ctx().historyReplacedAfterQuery = false;
 	ctx().reportedHistoryRestartDecline = false;
@@ -1481,6 +1482,9 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 				replaced = { ...replaced, historyDigest: persistedHistoryDigest(replaced.cursor), ...(reply ? { trailingAssistantDigest: reply } : {}) };
 			}
 		}
+		// A record this query wrote names where the transcript then ends; one
+		// it saw no reply in names nothing, so the next REUSE checks nothing.
+		if (replaced && abortCtx.transcriptLeaf) replaced = { ...replaced, transcriptLeaf: abortCtx.transcriptLeaf };
 		setSharedSession(Boolean(replaced) && Boolean(conversationFp) ? { conversationFingerprint: conversationFp, ...replaced } : replaced);
 	};
 	const markRebuildForThisQuery = (opts: { reason: RebuildMark; forceRotate?: boolean }): void => {

@@ -549,6 +549,10 @@ export class QueryContext {
 	/** The API began a response in this query: Claude Code relayed a stream
 	 *  event. Query-scoped like committedOutput. */
 	apiResponded = false;
+	/** The transcript record uuid of the last assistant message Claude Code
+	 *  relayed in this query: where the transcript ends when the query does
+	 *  (SessionState.transcriptLeaf). Query-scoped like committedOutput. */
+	transcriptLeaf: string | undefined = undefined;
 	/** True when this query holds NO claim on the module-level shared session
 	 *  record: a foreign-conversation one-shot, or a query quarantined after
 	 *  an abort or stream-idle timeout.
