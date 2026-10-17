@@ -748,6 +748,44 @@ describe("a forked Pi session", () => {
 	});
 });
 
+// A copy of a Pi session file (a replay, a backup opened in Pi) carries the
+// original's id and markers; the original's Claude Code transcript is not its.
+describe("a copied Pi session file", () => {
+	async function markersIn(file, messages) {
+		const entries = [];
+		setExtensionApi({ appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }) });
+		setSharedSession({ sessionId: OLD, cursor: messages.length, cwd });
+		schedulePersistSharedSession({ sessionManager: { buildSessionContext: () => ({ messages }), getSessionId: () => "pi-A", getSessionFile: () => file } });
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		setExtensionApi(undefined);
+		setSharedSession(null);
+		return entries;
+	}
+	const openFile = (entries, messages, file) => restoreSharedSessionFromPi({
+		cwd,
+		sessionManager: { getEntries: () => entries, getSessionId: () => "pi-A", getCwd: () => cwd, getSessionFile: () => file, buildSessionContext: () => ({ messages }) },
+	});
+
+	it("copies the original's transcript into a session of its own and never writes or removes the original", async () => {
+		const old = writeOldTranscript();
+		openFile(await markersIn(join(root, "original.jsonl"), piPriors()), piPriors(), join(root, "copy.jsonl"));
+
+		const result = await syncSharedSession([...piPriors(), user("replayed prompt")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		await __testRetirementsSettled();
+		assert.equal(result.sync.forked, 7);
+		assert.notEqual(result.sessionId, OLD);
+		assert.equal(readFileSync(old.path, "utf8"), old.text, "the original's transcript is untouched");
+	});
+
+	it("still resumes the transcript when the same file is opened again", async () => {
+		writeOldTranscript();
+		const file = join(root, "original.jsonl");
+		openFile(await markersIn(file, piPriors()), piPriors(), file);
+		assert.equal(getSharedSession().sessionId, OLD);
+		assert.equal(getSharedSession().inherited, undefined);
+	});
+});
+
 describe("the transcript a rotated rebuild replaced", () => {
 	for (const [path, fork] of [["forked", true], ["fully imported", false]]) {
 		it(`is deleted once its writer had time to exit (${path} rebuild)`, async () => {

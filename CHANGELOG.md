@@ -6,6 +6,9 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ### Fixed
 
+- **A copy of a Pi session file no longer writes into, or deletes, the original session's Claude Code transcript.**
+  - **Before:** a copied session file, such as one a replay harness runs or a backup opened in Pi, carries the original's session id and the bridge's markers. The bridge took it for the original: it resumed the original's Claude Code transcript and added the copy's turns to it, which the original then resumed as its own history, and a rebuild in the copy deleted that transcript.
+  - **Now:** the marker records the session file it was written to. A copy opened from another file treats the original's transcript like a fork treats its parent's: its first rebuild copies the matching part into a session of its own, and the original's file is never resumed, rewritten or removed. Sessions saved before this change carry no file name and keep the old behavior.
 - **A rebuild keeps the prompt cache past a large tool output.**
   - **Before:** Claude Code saves a Pi tool output over its size limit (about 50 KB, the most Pi's `bash` returns) to a file and shows Claude a 2 KB preview naming it. A rebuild after Esc or `/tree` couldn't match that record to Pi's full output, so it stopped copying Claude Code's transcript there and re-sent everything after it uncached. About 3% of sessions had such an output.
   - **Now:** the record matches when what Claude Code received is exactly Pi's result, and the copy goes on past it. Claude keeps the preview it saw, as before the rebuild; the saved file goes with the old session.

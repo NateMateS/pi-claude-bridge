@@ -34,6 +34,9 @@ const BRIDGE_SESSION_CUSTOM_TYPE = "claude-bridge-session";
 interface PersistedBridgeSessionState extends Omit<SessionState, "claudeConfigDir"> {
 	fingerprint: string;
 	piSessionId?: string;
+	// The Pi session file the marker was written to. A copy of that file
+	// carries the same id and markers; only its path tells it apart.
+	piSessionFile?: string;
 	updatedAt: string;
 }
 
@@ -194,13 +197,18 @@ function canonicalize(p: string | undefined): string | undefined {
 // for diagnostic logging. Old entries without piSessionId always reject, which
 // degrades safely to the rebuild path.
 export function shouldRestorePersistedBridgeEntry(
-	persisted: { piSessionId?: string; cwd: string },
+	persisted: { piSessionId?: string; piSessionFile?: string; cwd: string },
 	currentPiSessionId: string | undefined,
 	currentCwd: string | undefined,
+	currentSessionFile?: string,
 ): string | undefined {
 	if (!persisted.piSessionId) return "missing piSessionId";
 	if (currentPiSessionId && persisted.piSessionId !== currentPiSessionId) {
 		return `piSessionId mismatch (persisted=${persisted.piSessionId} current=${currentPiSessionId})`;
+	}
+	// A marker from before the path was recorded is accepted, as before.
+	if (persisted.piSessionFile && currentSessionFile && canonicalize(persisted.piSessionFile) !== canonicalize(currentSessionFile)) {
+		return `session file mismatch (persisted=${persisted.piSessionFile} current=${currentSessionFile})`;
 	}
 	if (currentCwd && canonicalize(persisted.cwd) !== canonicalize(currentCwd)) {
 		return `cwd mismatch (persisted=${persisted.cwd} current=${currentCwd})`;
@@ -213,11 +221,13 @@ export function restoreSharedSessionFromPi(ctx: { sessionManager?: unknown; cwd?
 	if (!persisted) return;
 	const currentPiSessionId = typeof (ctx.sessionManager as any)?.getSessionId === "function" ? (ctx.sessionManager as any).getSessionId() : undefined;
 	const currentCwd = typeof (ctx.sessionManager as any)?.getCwd === "function" ? (ctx.sessionManager as any).getCwd() : ctx.cwd;
-	const rejection = shouldRestorePersistedBridgeEntry(persisted, currentPiSessionId, currentCwd);
+	const currentSessionFile = typeof (ctx.sessionManager as any)?.getSessionFile === "function" ? (ctx.sessionManager as any).getSessionFile() : undefined;
+	const rejection = shouldRestorePersistedBridgeEntry(persisted, currentPiSessionId, currentCwd, currentSessionFile);
 	// A fork copies its parent's markers, and the newest names the parent's
-	// Claude session. It is never this session's to resume, but the first
-	// rebuild may copy from it (SessionState.inherited).
-	const inherited = rejection?.startsWith("piSessionId mismatch") === true;
+	// Claude session; a copied session file carries the original's. Neither
+	// is this session's to resume, write or delete, but the first rebuild may
+	// copy from it (SessionState.inherited).
+	const inherited = rejection?.startsWith("piSessionId mismatch") === true || rejection?.startsWith("session file mismatch") === true;
 	if (rejection && !inherited) {
 		debug(`restoreSharedSession: ${rejection} — forcing rebuild`);
 		return;
@@ -348,6 +358,7 @@ export function schedulePersistSharedSession(ctxLike?: { sessionManager?: unknow
 				cursor,
 				fingerprint: fingerprintMessages(built.messages.slice(0, cursor)),
 				piSessionId: typeof (sessionManager as any)?.getSessionId === "function" ? (sessionManager as any).getSessionId() : undefined,
+				piSessionFile: typeof (sessionManager as any)?.getSessionFile === "function" ? (sessionManager as any).getSessionFile() : undefined,
 				updatedAt: new Date().toISOString(),
 			};
 			extensionApi?.appendEntry(BRIDGE_SESSION_CUSTOM_TYPE, data);
