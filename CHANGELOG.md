@@ -2,6 +2,17 @@
 
 Notable changes to this fork, newest first. The fork has no version numbers yet, so changes are grouped by the date they landed on main (Pacific time). A change that took several days to finish sits under the day it was finished. Each entry says what was wrong or missing, and what the bridge does now. Most entries list the commits behind them.
 
+## 2026-10-21
+
+### Added
+
+- **An extension can ask about the live conversation from its prompt cache without adding to it.**
+  - **Before:** an extension's one-off request about the conversation, such as a compaction summary, ran as a new Claude Code conversation. It re-sent the whole history uncached, and a request that carried the session's own id would have been taken for the session's next turn.
+  - **Now:** a request with the header `x-claude-bridge-fork: 1` runs on a copy of the session's Claude Code transcript, made the way a rebuild copies it, so it reads the conversation's prompt cache. The session's own conversation is only read, and the copy is deleted when the request ends. Requests without the header are routed as before.
+- **Pi now sees which cache lifetime Claude Code wrote.**
+  - **Before:** usage reported the cache write as one number.
+  - **Now:** usage also carries `cacheWrite1h`, the part written to the 1-hour cache, as Pi's own Anthropic provider reports it. Claude Code uses the 1-hour cache on a subscription within plan usage and the 5-minute cache otherwise, so an extension can tell how long the conversation stays cached.
+
 ## 2026-10-16
 
 ### Fixed

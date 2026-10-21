@@ -240,6 +240,7 @@ interface UsageCounters {
 	output: number;
 	cacheRead: number;
 	cacheWrite: number;
+	cacheWrite1h?: number;
 	reasoning?: number;
 }
 
@@ -1233,9 +1234,15 @@ export function requestLaneFor(
 		: otherConversation(sessionId) ? "its lane holds another conversation"
 		: undefined;
 	if (reason === undefined) return sessionId;
+	const forkId = openForkLane(sessionId);
+	debug(`provider: request (session ${sessionId === undefined ? "none" : sessionId.slice(0, 8)}) is not its lane's callback and ${reason}; running it as its own query in ${forkId}`);
+	return forkId;
+}
+
+/** A new fork lane of the lane keyed by `sessionId`. */
+export function openForkLane(sessionId: string | undefined): string {
 	const forkId = `${FORK_LANE_PREFIX}${randomUUID()}`;
 	forkLaneStore().set(forkId, { base: sessionId });
-	debug(`provider: request (session ${sessionId === undefined ? "none" : sessionId.slice(0, 8)}) is not its lane's callback and ${reason}; running it as its own query in ${forkId}`);
 	return forkId;
 }
 

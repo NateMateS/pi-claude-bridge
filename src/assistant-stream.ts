@@ -18,6 +18,7 @@ type SdkUsage = {
 	output_tokens?: number | null;
 	cache_read_input_tokens?: number | null;
 	cache_creation_input_tokens?: number | null;
+	cache_creation?: { ephemeral_1h_input_tokens?: number | null } | null;
 	output_tokens_details?: { thinking_tokens?: number | null } | null;
 };
 
@@ -31,6 +32,10 @@ function updateUsage(output: AssistantMessage, usage: SdkUsage, model: Model<any
 	if (usage.output_tokens != null) current.output = usage.output_tokens;
 	if (usage.cache_read_input_tokens != null) current.cacheRead = usage.cache_read_input_tokens;
 	if (usage.cache_creation_input_tokens != null) current.cacheWrite = usage.cache_creation_input_tokens;
+	// The 1-hour share of cacheWrite, as Pi's Anthropic provider reports it: it
+	// tells an extension which cache lifetime Claude Code requested.
+	const oneHourWrite = usage.cache_creation?.ephemeral_1h_input_tokens;
+	if (oneHourWrite != null) current.cacheWrite1h = oneHourWrite;
 	// Thinking tokens are a subset of output: reported for Pi's display, never
 	// added to the total or cost.
 	const thinking = usage.output_tokens_details?.thinking_tokens;
@@ -39,6 +44,8 @@ function updateUsage(output: AssistantMessage, usage: SdkUsage, model: Model<any
 	output.usage.output = current.output;
 	output.usage.cacheRead = current.cacheRead;
 	output.usage.cacheWrite = current.cacheWrite;
+	if (current.cacheWrite1h !== undefined) output.usage.cacheWrite1h = current.cacheWrite1h;
+	else delete output.usage.cacheWrite1h;
 	if (current.reasoning !== undefined) output.usage.reasoning = current.reasoning;
 	else delete output.usage.reasoning;
 	output.usage.totalTokens = output.usage.input + output.usage.output + output.usage.cacheRead + output.usage.cacheWrite;

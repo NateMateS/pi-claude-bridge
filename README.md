@@ -99,6 +99,19 @@ A rebuild keeps as much of Claude Code's own transcript as it can. When that tra
 
 The bridge saves which Claude Code session belongs to the Pi session in the Pi session file, so reopening a Pi session resumes the same Claude Code conversation. Every other Claude Code session the bridge starts is deleted once it is no longer used and the Claude Code process writing it has exited; a deletion still pending when Pi exits is finished by the next Pi process. When Pi compacts or rewrites the history during a Pi tool call, the bridge restarts from Pi's new history with the completed tool results. A query that used one of Claude Code's own connectors finishes first, and the next turn uses Pi's new history.
 
+### Fork requests from extensions
+
+An extension can ask a question about the live conversation without adding to it, for example to write a compaction summary from the prompt cache. It calls the model with the session's own `sessionId`, `cacheRetention: "none"` and the request header `x-claude-bridge-fork: 1`, sending Pi's history plus its own last message. A bridge from before this feature treats such a request as a one-shot and runs it apart from the session, without the cache.
+
+```
+request with x-claude-bridge-fork: 1
+  └─ copy of the session's Claude Code transcript (the rebuild above)
+       └─ prompt: the extension's last message → reply → the copy is deleted
+the session's own Claude Code conversation is only read, never resumed
+```
+
+The copy sends the same request bytes as the conversation, so the reply reads its prompt cache. Requests without the header are unaffected. The pi-cached-compaction extension uses this for its summaries.
+
 ## Install
 
 Let Pi clone the repository and install its dependencies:

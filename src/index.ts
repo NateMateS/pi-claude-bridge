@@ -20,7 +20,7 @@ import { leadingSystemCount, systemPromptNotes, type SystemNotes } from "./syste
 import { buildModels, modelDisplayName } from "./models.ts";
 import { MCP_SERVER_NAME, MCP_TOOL_PREFIX } from "./skills.ts";
 import { extractAllToolResults as _extractAllToolResults, type McpResult } from "./extract-tool-results.ts";
-import { QueryContext, ctx, deleteQueryLane, detachContext, drainPendingToolCalls, isForkLane, laneInUse, peekCtx, releaseForkLane, requestLaneFor, sessionQueryContexts, strandedToolCallResult, summarizeDroppedUserMessages, takeQueuedOrParkedResult, toolCallDrainCause, type ClaimedToolCall, type DeferredUserMessage, type QueryRestartRequest, type ToolUseIdClaim } from "./query-state.ts";
+import { QueryContext, ctx, deleteQueryLane, detachContext, drainPendingToolCalls, isForkLane, laneInUse, openForkLane, peekCtx, releaseForkLane, requestLaneFor, sessionQueryContexts, strandedToolCallResult, summarizeDroppedUserMessages, takeQueuedOrParkedResult, toolCallDrainCause, type ClaimedToolCall, type DeferredUserMessage, type QueryRestartRequest, type ToolUseIdClaim } from "./query-state.ts";
 import { answersKnownCall, deliverSteerBeforeResults, resolveToolResults } from "./tool-result-delivery.ts";
 import { abortSdkQuery, closeSdkQuery, teardownQuery } from "./query-teardown.ts";
 import { loadConfig, recordProjectTrust } from "./config.ts";
@@ -625,10 +625,57 @@ function verifiedHeldSuffix(
  *  carry no cacheRetention: in the session's lane it would continue or
  *  replace the session's record, and its release would then delete it. */
 export function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: SimpleStreamOptions): AssistantMessageEventStream {
+	if (forkRequested(options)) {
+		// An extension also marks the request a one-shot (cacheRetention "none")
+		// so that a bridge without fork requests runs it apart from the session.
+		// Here it continues the session's conversation, so it takes the
+		// session's system prompt (systemPromptOrigin); its fork lane is
+		// released when it settles all the same.
+		const forkOptions = { ...options, cacheRetention: undefined };
+		return runInRequestLane(openSessionFork(options?.sessionId), () => streamClaudeAgentSdkInLane(model, context, forkOptions));
+	}
 	const oneShot = options?.cacheRetention === "none";
 	const laneId = requestLaneFor(options?.sessionId, context.messages, (lane) =>
 		(oneShot && lane !== undefined && isLivePiSession(lane)) || runInRequestLane(lane, () => isForeignConversation(getSharedSession(), context.messages)));
 	return runInRequestLane(laneId, () => streamClaudeAgentSdkInLane(model, context, options));
+}
+
+/** Request header (value `1`) that runs one request as a fork of its Pi
+ *  session's Claude Code conversation: an extension's summary of the live
+ *  conversation reads that conversation's prompt cache, and nothing the
+ *  request does reaches the session. Requests without it route as before.
+ *  Extensions send it with cacheRetention "none", which a bridge without
+ *  this header already runs apart from the session. */
+export const FORK_REQUEST_HEADER = "x-claude-bridge-fork";
+
+function forkRequested(options: SimpleStreamOptions | undefined): boolean {
+	return Object.entries(options?.headers ?? {}).some(([name, value]) => name.toLowerCase() === FORK_REQUEST_HEADER && value === "1");
+}
+
+/** A fork lane of `sessionId`'s lane whose record is an inherited copy of
+ *  that lane's: the request's rebuild copies the verified prefix of the
+ *  session's transcript into a new session (native-fork.ts), which the
+ *  lane's release retires. The session's own record and transcript are only
+ *  read, as for a forked Pi session (SessionState.inherited). With no record
+ *  to copy, the fork imports Pi's history like any first turn. */
+function openSessionFork(sessionId: string | undefined): string {
+	const record = runInRequestLane(sessionId, () => getSharedSession());
+	const forkLane = openForkLane(sessionId);
+	debug(`provider: fork request (session ${sessionId === undefined ? "none" : sessionId.slice(0, 8)}) runs in ${forkLane}${record ? `, copying from ${record.sessionId.slice(0, 8)}` : ", no Claude session to copy from"}`);
+	if (record) {
+		runInRequestLane(forkLane, () => setSharedSession({
+			sessionId: record.sessionId,
+			cursor: record.cursor,
+			cwd: record.cwd,
+			needsRebuild: true,
+			rebuildReason: "inherited",
+			inherited: true,
+			...(record.systemNotes === true ? { systemNotes: true } : {}),
+			...(record.accountProfileId ? { accountProfileId: record.accountProfileId } : {}),
+			...(record.claudeConfigDir ? { claudeConfigDir: record.claudeConfigDir } : {}),
+		}));
+	}
+	return forkLane;
 }
 
 /** `inherited`: a re-entry (restart, account retry) answers on another
