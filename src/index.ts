@@ -40,7 +40,7 @@ import { REPEATED_STALL_ERROR_MESSAGE, STREAM_IDLE_BACKOFF_HINT_MS, activeStream
 import { noteUnsavedLane, ownSession, sessionCreated } from "./session-ledger.ts";
 import { endPiSessionLane, journalLaneSessions, noteQueryRunning, retireLaneSessions, retireUnheldSessions } from "./session-retirement.ts";
 import { scheduleRetirementJournalSweep } from "./retirement-journal.ts";
-import { RATE_LIMIT_TOKEN, formatResetTimestamp } from "./rate-limit.ts";
+import { RATE_LIMIT_TOKEN, claimRateLimitNotice, formatResetTimestamp } from "./rate-limit.ts";
 import { mapToolArgs, markAuthoritativeManifest, mcpToolAliases } from "./tool-mapping.ts";
 import { ABORTED_MESSAGE, endStreamForFailure, finalizeCurrentStream, finalizeToolUseTurnFromMcpInvocation, markContinuationStart, scheduleToolUseTurnEnd, terminalMessage, updateTurnResponseModel, withdrawCancelledToolCall, type FailureEnding } from "./assistant-stream.ts";
 import {
@@ -1784,7 +1784,9 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 				...(Number.isFinite(resetAtMs) ? { resetAtMs } : {}),
 				source: "claude-bridge", status: "rejected",
 			});
-			safeNotify(`${RATE_LIMIT_TOKEN} Claude ${failure.message} — resets ${formatResetTimestamp(resetAtMs ?? resetAt)}`, "warning");
+			if (claimRateLimitNotice("rejected", rateLimitTypeFromInfo(info), resetAtMs ?? resetAt)) {
+				safeNotify(`${RATE_LIMIT_TOKEN} Claude ${failure.message} — resets ${formatResetTimestamp(resetAtMs ?? resetAt)}`, "warning");
+			}
 		}
 		// Without an account router, a rejected rate limit only toasted: if the
 		// attempt then failed some other way, the limit is still the cause.

@@ -4,6 +4,7 @@ import { noteAnomaly } from "./agent-notice.ts";
 import { UNVERIFIED_HISTORY_DIGEST } from "./history-digest.ts";
 import { notePiSessionEnded, notePiSessionStarted } from "./pi-sessions.ts";
 import { type QueryContext } from "./query-state.ts";
+import { __testClearRateLimitNotices } from "./rate-limit.ts";
 import { currentRequestLaneId } from "./request-lane.ts";
 import { __testClearSessionLedger, ownSession } from "./session-ledger.ts";
 import { summarizeMissingToolNames, type MissingToolResult } from "./tool-pairing-audit.ts";
@@ -419,7 +420,11 @@ export function reportToolResultMismatch(
 }
 
 export function __testSetBridgeIntegrityState(state: { ui?: Pick<ExtensionUIContext, "notify"> | null; sharedSession?: SessionState | null }): void {
-	if ("ui" in state) piUI = state.ui as ExtensionUIContext | undefined;
+	if ("ui" in state) {
+		piUI = state.ui as ExtensionUIContext | undefined;
+		// A new notification sink has been told nothing yet.
+		__testClearRateLimitNotices();
+	}
 	if ("sharedSession" in state) {
 		const next = state.sharedSession ?? null;
 		if (currentRequestLaneId() === undefined) {

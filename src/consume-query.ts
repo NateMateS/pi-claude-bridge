@@ -21,7 +21,7 @@ import { debug, diagDump } from "./debug.ts";
 import { noteAnomaly } from "./agent-notice.ts";
 import { modelDisplayName, unlistedModels } from "./models.ts";
 import { type QueryContext } from "./query-state.ts";
-import { RATE_LIMIT_AUTO_RESUME_EVENT, RATE_LIMIT_TOKEN, formatAllowedRateLimitWarning, formatResetTimestamp, isUsageLimitMessage, uniqueNonEmptyLines } from "./rate-limit.ts";
+import { RATE_LIMIT_AUTO_RESUME_EVENT, RATE_LIMIT_TOKEN, claimRateLimitNotice, formatAllowedRateLimitWarning, formatResetTimestamp, isUsageLimitMessage, uniqueNonEmptyLines } from "./rate-limit.ts";
 import { abortSdkQuery, sdkQueryAbandoned } from "./query-teardown.ts";
 import { activeStreamIdleWatchdogs } from "./stream-idle-watchdog.ts";
 import { logClaudeCodeVersion } from "./versions.ts";
@@ -492,12 +492,12 @@ export async function consumeQuery(
 							source: "claude-bridge",
 							status: "rejected",
 						});
-						safeNotify(`${RATE_LIMIT_TOKEN} Claude ${reason} hit — resets ${resetsAt}`, "warning");
+						if (claimRateLimitNotice("rejected", rateLimitType, resetAtMs ?? resetAt)) safeNotify(`${RATE_LIMIT_TOKEN} Claude ${reason} hit — resets ${resetsAt}`, "warning");
 					}
 				} else if (info?.status === "allowed_warning") {
 					const warning = formatAllowedRateLimitWarning(info);
-					if (warning) safeNotify(warning, "warning");
-					else debug("consumeQuery: suppressed low/ambiguous allowed_warning rate_limit_event", JSON.stringify(info).slice(0, 300));
+					if (!warning) debug("consumeQuery: suppressed low/ambiguous allowed_warning rate_limit_event", JSON.stringify(info).slice(0, 300));
+					else if (claimRateLimitNotice("allowed_warning", rateLimitTypeFromInfo(info), rateLimitResetMs(info) ?? rateLimitResetFromInfo(info))) safeNotify(warning, "warning");
 				}
 				break;
 			}

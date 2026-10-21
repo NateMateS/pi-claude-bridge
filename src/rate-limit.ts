@@ -96,3 +96,39 @@ export function formatAllowedRateLimitWarning(info: { status?: unknown; utilizat
 	if (utilization === undefined || utilization < ALLOWED_RATE_LIMIT_WARNING_UTILIZATION_THRESHOLD) return undefined;
 	return `Claude rate limit warning: nearing ${rateLimitTypeLabel(info.rateLimitType)} limit; check Claude Code /usage for exact utilization.`;
 }
+
+// The rate-limit states the user has been told about, for the whole process.
+// Every Claude Code child reports the account's state on its own, so Pi
+// sessions and subagents running at once, and each request of one session,
+// all see the same warning or rejection. Parent and in-process child agents
+// can load separate copies of this module, so the registry lives on
+// globalThis under a versioned symbol.
+const RATE_LIMIT_NOTICES_KEY = Symbol.for("pi-claude-bridge.rate-limit-notices.v1");
+
+function shownRateLimitNotices(): Map<string, string> {
+	const host = globalThis as Record<symbol, unknown>;
+	let shown = host[RATE_LIMIT_NOTICES_KEY] as Map<string, string> | undefined;
+	if (!shown) {
+		shown = new Map();
+		host[RATE_LIMIT_NOTICES_KEY] = shown;
+	}
+	return shown;
+}
+
+/** Whether a pop-up about this rate-limit state is due: true when the reset
+ *  time for `status` and `rateLimitType` differs from the one last shown,
+ *  and the state is then recorded as shown. */
+export function claimRateLimitNotice(status: string, rateLimitType: unknown, resetAt: unknown): boolean {
+	const type = typeof rateLimitType === "string" && rateLimitType.trim() ? rateLimitType.trim() : "unknown";
+	const reset = String(resetTimestampMs(resetAt) ?? resetAt ?? "unknown");
+	const slot = `${status}\u0000${type}`;
+	const shown = shownRateLimitNotices();
+	if (shown.get(slot) === reset) return false;
+	shown.set(slot, reset);
+	return true;
+}
+
+/** Test seam: forget every rate-limit state shown so far. */
+export function __testClearRateLimitNotices(): void {
+	shownRateLimitNotices().clear();
+}
