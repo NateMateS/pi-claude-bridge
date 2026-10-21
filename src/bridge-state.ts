@@ -13,7 +13,7 @@ import { summarizeMissingToolNames, type MissingToolResult } from "./tool-pairin
 export const REBUILD_MARKS = [
 	"abort", "idle-timeout", "history-replaced", "history-rewritten", "user-unresolved",
 	"dropped-steers", "steering-write", "steering-failed", "tool-results-outstanding", "orphan-unverified", "system-note-undelivered", "inherited",
-	"transcript-written",
+	"transcript-written", "failed-reply-retry",
 ] as const;
 export type RebuildMark = typeof REBUILD_MARKS[number];
 

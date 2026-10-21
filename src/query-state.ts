@@ -315,6 +315,19 @@ export class QueryContext {
 	 *  query died on "Prompt is too long" and Pi compacted), which no query
 	 *  will continue, so it restarts the turn on the new history. */
 	historyReplacedAfterQuery = false;
+	/** The tool results the request on the live Pi stream delivers: a
+	 *  tool-result callback's own, or those a query continuing a failed reply
+	 *  answers. Empty for a prompt. */
+	callbackResultIds = new Set<string>();
+	/** A failure ended the message of a request that delivered these tool
+	 *  results, after this lane's query took them. Pi's auto-retry drops the
+	 *  failed message and sends the same history again, ending in those
+	 *  results; no query will answer them, so that request continues the turn
+	 *  from them instead of ending it (index.ts FAILED_REPLY_RETRY_PROMPT).
+	 *  Set on the lane's current context, which a quarantine has replaced;
+	 *  routes such a request into this lane (requestLaneFor). Taken by the next
+	 *  request that ends in a tool result, cleared at fresh-query setup. */
+	failedCallback: { toolCallIds: Set<string> } | null = null;
 	reportedHistoryRestartDecline = false;
 	restartRequest: QueryRestartRequest | null = null;
 	latestCursor = 0;
@@ -1202,9 +1215,10 @@ function contextToolCallIds(messages: ReadonlyArray<unknown>): string[] {
 	return ids;
 }
 
-/** Whether `queryCtx`'s query handed Pi one of `ids`. */
+/** Whether `queryCtx`'s query handed Pi one of `ids`, or a failure ended the
+ *  request that delivered one (QueryContext.failedCallback): Pi retrying it. */
 function handedToPi(queryCtx: QueryContext, ids: readonly string[]): boolean {
-	return ids.some((id) => queryCtx.forwardedToolCallIds.has(id));
+	return ids.some((id) => queryCtx.forwardedToolCallIds.has(id) || queryCtx.failedCallback?.toolCallIds.has(id) === true);
 }
 
 /** The lane a provider request with `sessionId` and `messages` runs in:

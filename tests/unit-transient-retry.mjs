@@ -14,7 +14,9 @@ import { createSession, getSessionPath, openSession } from "cc-session-io";
 import { isRetryableAssistantError, Type } from "@earendil-works/pi-ai";
 import { runAgentLoop } from "../node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-agent-core/dist/index.js";
 
-import { streamClaudeAgentSdk } from "../src/index.ts";
+import { FAILED_REPLY_RETRY_PROMPT, streamClaudeAgentSdk } from "../src/index.ts";
+import { getSharedSession } from "../src/bridge-state.ts";
+import { runInRequestLane } from "../src/request-lane.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { collect, fakeQuery, useClaudeDirTestEnv } from "./lib/stream-harness.mjs";
 import { model } from "./lib/model.mjs";
@@ -105,25 +107,48 @@ describe("a transient failure before Claude answers a prompt", () => {
 describe("a transient failure before Claude answers tool results", () => {
 	const MYTOOL = { name: "mytool", label: "My tool", description: "test tool", parameters: Type.Object({}) };
 
+	/** Claude Code's transcript of `session`, as it writes it: `write` adds
+	 *  this query's records. */
+	function writeTranscript(session, write) {
+		const opts = { sessionId: session, projectPath: process.cwd(), claudeDir: env.dir };
+		const transcript = existsSync(getSessionPath(session, process.cwd(), env.dir)) ? openSession(opts) : createSession(opts);
+		write(transcript);
+		transcript.save();
+	}
+
 	/** Pi's real loop runs the opening prompt: Claude Code calls mytool, Pi
 	 *  runs it and answers, and `afterResult` is what Claude Code does then.
-	 *  Later queries answer "continued". */
-	async function failAfterToolResult(sessionId, afterResult) {
+	 *  Each later query fails before output while `laterFailures` lasts, then
+	 *  answers "continued". Every query records the transcript it starts on. */
+	async function failAfterToolResult(sessionId, afterResult, { signal = new AbortController().signal, laterFailures = 0 } = {}) {
 		const queries = [];
 		__testSetSdkQueryFactory(({ prompt, options }) => {
-			queries.push({ options, prompt });
-			if (queries.length > 1) {
+			const session = sessionOf(options);
+			queries.push({ options, prompt, transcript: transcriptText(session) });
+			const n = queries.length;
+			if (n > 1) {
 				return fakeQuery(async function* () {
-					yield { type: "system", subtype: "init", session_id: sessionOf(options) };
-					yield* reply("continued");
+					yield { type: "system", subtype: "init", session_id: session };
+					const fails = n - 1 <= laterFailures;
+					writeTranscript(session, (transcript) => {
+						transcript.addUserMessage(typeof prompt === "string" ? prompt : "(blocks)");
+						transcript.addAssistantMessage([{ type: "text", text: fails ? OVERLOADED : "continued" }], fails ? { model: "<synthetic>" } : {});
+					});
+					if (fails) yield* apiFailure;
+					else yield* reply("continued");
 				});
 			}
 			let wake;
 			return fakeQuery(async function* () {
-				yield { type: "system", subtype: "init", session_id: sessionOf(options) };
+				yield { type: "system", subtype: "init", session_id: session };
+				writeTranscript(session, (transcript) => {
+					transcript.addUserMessage(String(prompt));
+					transcript.addAssistantMessage([{ type: "tool_use", id: "call-1", name: "mcp__custom-tools__mytool", input: {} }]);
+				});
 				yield* toolTurn("call-1");
 				await options.mcpServers["custom-tools"].instance._registeredTools.mytool.handler({}, { _meta: { "claudecode/toolUseId": "call-1" } });
-				yield* await afterResult(new Promise((resolve) => { wake = resolve; }));
+				writeTranscript(session, (transcript) => transcript.addToolResults([{ toolUseId: "call-1", content: "REAL RESULT" }]));
+				yield* await afterResult(new Promise((resolve) => { wake = resolve; }), session);
 			}, () => wake?.([]));
 		});
 		const history = await runAgentLoop(
@@ -131,31 +156,44 @@ describe("a transient failure before Claude answers tool results", () => {
 			{ messages: [], tools: [{ ...MYTOOL, async execute() { return { content: [{ type: "text", text: "REAL RESULT" }], details: {} }; } }] },
 			{ model, convertToLlm: (messages) => messages, sessionId },
 			async () => {},
-			new AbortController().signal,
+			signal,
 			(m, context, options) => streamClaudeAgentSdk(m, context, options),
 		);
 		return { history, queries };
 	}
 
-	async function assertRetryContinues(sessionId, { history, queries }, errorPattern) {
+	/** Claude Code reports the API failure and writes it to the transcript. */
+	const failsAfterResult = async (_closed, session) => {
+		writeTranscript(session, (transcript) => transcript.addAssistantMessage([{ type: "text", text: OVERLOADED }], { model: "<synthetic>" }));
+		return apiFailure;
+	};
+
+	// Pi's retry: a new run, the failed reply dropped, the tool result last.
+	const piRetry = (sessionId, messages, signal = new AbortController().signal) => collect(streamClaudeAgentSdk(model, { messages }, { sessionId, signal }));
+
+	function assertFailedRetryably(history, errorPattern) {
 		assert.deepEqual(history.filter((message) => message.role !== "system").map((message) => message.role), ["user", "assistant", "toolResult", "assistant"]);
 		const failed = history.at(-1);
 		assert.equal(failed.stopReason, "error");
 		assert.match(failed.errorMessage, errorPattern);
 		assert.equal(isRetryableAssistantError(failed), true, "Pi's auto-retry takes it");
-		await new Promise((resolve) => setTimeout(resolve, 50));
+	}
 
-		// Pi's retry: a new run, the failed reply dropped, the tool result last.
-		const retry = await collect(streamClaudeAgentSdk(model, { messages: history.slice(0, -1) }, { sessionId, signal: new AbortController().signal }));
+	async function assertRetryContinues(sessionId, { history, queries }, errorPattern) {
+		assertFailedRetryably(history, errorPattern);
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		const retry = await piRetry(sessionId, history.slice(0, -1));
 		const final = retry.at(-1).message ?? retry.at(-1).error;
 		assert.equal(queries.length, 2, `the retry asks Claude to go on from the tool result (Pi got ${retry.at(-1).type}/${final.stopReason}, content ${JSON.stringify(final.content)})`);
 		assert.equal(retry.at(-1).type, "done");
 		assert.deepEqual(final.content.map((block) => block.text), ["continued"]);
+		assert.equal(queries[1].prompt, FAILED_REPLY_RETRY_PROMPT, "the retry's prompt tells Claude what happened");
+		return retry.at(-1).message;
 	}
 
 	it("an API error: Pi's retry goes on from the tool result instead of ending the turn empty", { timeout: 10_000 }, async () => {
 		const sessionId = "transient-after-result";
-		const run = await failAfterToolResult(sessionId, async () => apiFailure);
+		const run = await failAfterToolResult(sessionId, failsAfterResult);
 		await assertRetryContinues(sessionId, run, /529 Overloaded/);
 	});
 
@@ -165,5 +203,67 @@ describe("a transient failure before Claude answers tool results", () => {
 		// Claude Code took the result, then the API never answers.
 		const run = await failAfterToolResult(sessionId, (closed) => closed);
 		await assertRetryContinues(sessionId, run, /stream idle timeout/);
+	});
+
+	it("a retry that fails again is retried with its prompt in Claude's history once", { timeout: 10_000 }, async () => {
+		const sessionId = "retry-fails-again";
+		const run = await failAfterToolResult(sessionId, failsAfterResult, { laterFailures: 1 });
+		assertFailedRetryably(run.history, /529 Overloaded/);
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		const first = await piRetry(sessionId, run.history.slice(0, -1));
+		assert.equal(first.at(-1).type, "error");
+		assert.equal(isRetryableAssistantError(first.at(-1).error), true);
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		const second = await piRetry(sessionId, run.history.slice(0, -1));
+		assert.equal(second.at(-1).type, "done");
+		assert.deepEqual(second.at(-1).message.content.map((block) => block.text), ["continued"]);
+		assert.equal(run.queries.length, 3);
+		const delivered = `${run.queries[2].transcript}\n${String(run.queries[2].prompt)}`;
+		assert.equal(delivered.split(FAILED_REPLY_RETRY_PROMPT).length - 1, 1, "the retry prompt reaches Claude once");
+		assert.equal(delivered.split("REAL RESULT").length - 1, 1, "the tool result is there, once");
+	});
+
+	it("a successful retry leaves the record the next turn resumes warm", { timeout: 10_000 }, async () => {
+		const sessionId = "retry-then-next-turn";
+		const run = await failAfterToolResult(sessionId, failsAfterResult);
+		const reply = await assertRetryContinues(sessionId, run, /529 Overloaded/);
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		const piHistory = run.history.slice(0, -1);
+		const record = runInRequestLane(sessionId, () => getSharedSession());
+		assert.equal(record.cursor, piHistory.length, "the cursor counts Pi's messages, not the bridge's prompt");
+		assert.equal(record.needsRebuild, undefined);
+		const next = await collect(streamClaudeAgentSdk(model, { messages: [...piHistory, reply, { role: "user", content: "NEXT-PROMPT", timestamp: Date.now() }] }, { sessionId }));
+		assert.equal(next.at(-1).type, "done");
+		assert.equal(run.queries.length, 3);
+		assert.equal(run.queries[2].options.resume, sessionOf(run.queries[1].options), "it resumes the retry's session");
+		assert.equal(run.queries[2].prompt, "NEXT-PROMPT");
+		assert.ok(run.queries[2].transcript.includes(FAILED_REPLY_RETRY_PROMPT), "the transcript was resumed, not rebuilt");
+	});
+
+	it("a cancelled reply to a tool result still ends the turn, and starts no query", { timeout: 10_000 }, async () => {
+		const sessionId = "cancelled-after-result";
+		const run = new AbortController();
+		const { history, queries } = await failAfterToolResult(sessionId, (closed) => {
+			// Esc while Claude answers the tool result.
+			run.abort();
+			return closed;
+		}, { signal: run.signal });
+		assert.equal(history.at(-1).stopReason, "aborted");
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		const after = await piRetry(sessionId, history.slice(0, -1));
+		assert.deepEqual([after.at(-1).type, after.at(-1).reason], ["done", "stop"]);
+		assert.deepEqual(after.at(-1).message.content, []);
+		assert.equal(queries.length, 1, "no query continues a cancelled turn");
+	});
+
+	it("a retry whose run is already cancelled starts no query", { timeout: 10_000 }, async () => {
+		const sessionId = "retry-cancelled";
+		const run = await failAfterToolResult(sessionId, failsAfterResult);
+		assertFailedRetryably(run.history, /529 Overloaded/);
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		const cancelled = new AbortController();
+		cancelled.abort();
+		await piRetry(sessionId, run.history.slice(0, -1), cancelled.signal);
+		assert.equal(run.queries.length, 1);
 	});
 });

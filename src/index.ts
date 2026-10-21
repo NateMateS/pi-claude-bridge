@@ -42,7 +42,7 @@ import { endPiSessionLane, journalLaneSessions, noteQueryRunning, retireLaneSess
 import { scheduleRetirementJournalSweep } from "./retirement-journal.ts";
 import { RATE_LIMIT_TOKEN, formatResetTimestamp } from "./rate-limit.ts";
 import { mapToolArgs, markAuthoritativeManifest, mcpToolAliases } from "./tool-mapping.ts";
-import { ABORTED_MESSAGE, endStreamForFailure, finalizeCurrentStream, finalizeToolUseTurnFromMcpInvocation, markContinuationStart, scheduleToolUseTurnEnd, terminalMessage, updateTurnResponseModel, withdrawCancelledToolCall } from "./assistant-stream.ts";
+import { ABORTED_MESSAGE, endStreamForFailure, finalizeCurrentStream, finalizeToolUseTurnFromMcpInvocation, markContinuationStart, scheduleToolUseTurnEnd, terminalMessage, updateTurnResponseModel, withdrawCancelledToolCall, type FailureEnding } from "./assistant-stream.ts";
 import {
 	accountSessionScope,
 	classifyClaudeFailure,
@@ -132,6 +132,10 @@ function extractAllToolResults(context: Context): McpResult[] {
 		debug(`extractAllToolResults: result[${r}] id=${results[r].toolCallId}${results[r].isError ? " ERROR" : ""} content: ${contentShape(results[r].content)}`);
 	}
 	return results;
+}
+
+function resultIdsOf(results: McpResult[]): Set<string> {
+	return new Set(results.flatMap((result) => typeof result.toolCallId === "string" ? [result.toolCallId] : []));
 }
 
 export interface DeferredUserReplayPlan {
@@ -546,6 +550,10 @@ function restartContext(context: Context): Context {
 	};
 }
 
+/** The prompt of a query that continues a turn after Pi's auto-retry of a
+ *  failed tool-result callback (QueryContext.failedCallback). */
+export const FAILED_REPLY_RETRY_PROMPT = "[Claude bridge: your previous reply failed before it finished, and Pi is retrying it. The tool results above are complete. Continue from them, and do not repeat a tool call whose result is already above.]";
+
 /** Pi's compaction or tree navigation invalidates the running Claude query's
  *  history. A restart rotates the session id because the killed child may
  *  still be writing its previous transcript. */
@@ -769,6 +777,7 @@ function streamRequestInLane(
 		activeStreamIdleWatchdogs.get(queryCtx)?.refresh();
 		const allResults = extractAllToolResults(context);
 		debug(`provider: tool results, ${allResults.length} results, ${queryCtx.pendingToolCalls.size} waiting handlers, ctx.msgs=${context.messages.length}`);
+		queryCtx.callbackResultIds = resultIdsOf(allResults);
 		syncServedTools(queryCtx, context);
 		const toolsSettling = queryCtx.servedToolsSettling;
 		// Results THIS callback delivers: new input, never an anchor for the
@@ -987,6 +996,25 @@ function streamRequestInLane(
 		context = restartContext(context);
 	}
 
+	// Pi's auto-retry of a request a failure ended after this lane's query
+	// took its tool results (QueryContext.failedCallback): Pi dropped the
+	// failed message and sends the same history, ending in those results, and
+	// no query will answer them. The turn continues from them in a fresh
+	// query whose prompt is FAILED_REPLY_RETRY_PROMPT. The prompt is not a
+	// message of Pi's, so only the sync and the prompt see it
+	// (promptContext): the cursor and digest this query writes cover Pi's
+	// history, and the next turn resumes warm. Taken whatever happens.
+	const failedCallback = ctx().failedCallback;
+	const trailingMessage = context.messages[lastConversationIndex(context.messages)];
+	const trailingResultId = trailingMessage?.role === "toolResult" ? (trailingMessage as { toolCallId?: unknown }).toolCallId : undefined;
+	if (trailingResultId !== undefined) ctx().failedCallback = null;
+	const continuesFailedReply = failedCallback !== null && typeof trailingResultId === "string"
+		&& failedCallback.toolCallIds.has(trailingResultId) && !options?.signal?.aborted;
+	const promptContext: Context = continuesFailedReply
+		? { ...context, messages: [...context.messages, { role: "user", content: FAILED_REPLY_RETRY_PROMPT, timestamp: Date.now() }] }
+		: context;
+	if (continuesFailedReply) debug(`provider: Pi is retrying a failed reply to tool result [${trailingResultId}]; continuing the turn from its results`);
+
 	// --- Orphaned tool result (e.g. user aborted a tool call) ---
 	// The query is gone but pi still delivered the result. Report the failure
 	// that ended the query after this tool turn, if one did (never an abort);
@@ -1000,7 +1028,7 @@ function streamRequestInLane(
 	const steeredResultId = lastMsg?.role !== "toolResult" && heldForRun && options?.signal && !options.signal.aborted && heldForRun.runSignals.has(options.signal)
 		? extractAllToolResults(context).map((result) => result.toolCallId).find((id) => id !== undefined && heldForRun.toolCallIds.has(id))
 		: undefined;
-	if (lastMsg?.role === "toolResult" || steeredResultId !== undefined) {
+	if (!continuesFailedReply && (lastMsg?.role === "toolResult" || steeredResultId !== undefined)) {
 		if (timing) {
 			timing.kind = "continuation";
 			attachRequestTiming(ctx(), timing);
@@ -1042,6 +1070,9 @@ function streamRequestInLane(
 			});
 		}
 		const c = ctx();  // capture current context for the microtask
+		// Reported here as this request's error: Pi's auto-retry of it sends
+		// these results again, and that request continues the turn.
+		if (lateFailure) c.failedCallback = { toolCallIds: resultIdsOf(extractAllToolResults(context)) };
 		queueMicrotask(() => {
 			c.resetTurnState(model);
 			if (lateFailure) {
@@ -1141,6 +1172,10 @@ function streamRequestInLane(
 	ctx().transcriptLeaf = undefined;
 	ctx().piHistoryReplaced = false;
 	ctx().historyReplacedAfterQuery = false;
+	ctx().failedCallback = null;
+	// A query continuing a failed reply answers that request's tool results,
+	// so a failure of its own is retried the same way.
+	ctx().callbackResultIds = continuesFailedReply ? resultIdsOf(extractAllToolResults(context)) : new Set();
 	ctx().reportedHistoryRestartDecline = false;
 	ctx().servedToolsSettling = null;
 	// A foreign-conversation one-shot sets it below once syncSharedSession has
@@ -1255,7 +1290,7 @@ function streamRequestInLane(
 	}).prompt;
 	const systemNotes = systemPromptNotes(context.messages, renderSystemPrompt);
 	const fresh: FreshQuery = {
-		model, context, options, laneId, releaseEphemeralLane, stream, timing, cwd, lastMsg, router, rotationState, account,
+		model, context, promptContext, continuesFailedReply, options, laneId, releaseEphemeralLane, stream, timing, cwd, lastMsg, router, rotationState, account,
 		queryModel, attemptCtx, attemptBuffer, mcpTools, customToolNameToPi, bridgeConfig, providerSettings, claudeExecutable,
 		claudeExecutablePreflight, accountScope, cursorBeforeSync, systemNotes, renderSystemPrompt,
 	};
@@ -1263,7 +1298,7 @@ function streamRequestInLane(
 	// a session shutdown may have ended its lane (a new context replaced this
 	// request's).
 	const requestEnded = (): boolean => options?.signal?.aborted === true || peekCtx() !== attemptCtx;
-	const synced = syncSharedSession(context.messages, cwd, customToolNameToSdk, queryModel.id, accountScope, {
+	const synced = syncSharedSession(promptContext.messages, cwd, customToolNameToSdk, queryModel.id, accountScope, {
 		cancelled: requestEnded,
 		customToolNameToPi,
 		systemNotes,
@@ -1291,6 +1326,10 @@ interface FreshQuery {
 	timing: RequestTiming | undefined;
 	cwd: string;
 	lastMsg: Context["messages"][number] | undefined;
+	/** `context` plus a prompt of the bridge's own, which only the sync and
+	 *  the prompt see (FAILED_REPLY_RETRY_PROMPT); else `context`. */
+	promptContext: Context;
+	continuesFailedReply: boolean;
 	router: ReturnType<typeof resolveClaudeAccountRouter>;
 	rotationState: RotationRequestState;
 	account: ClaudeAccountRoute | undefined;
@@ -1361,7 +1400,7 @@ function awaitForkedRebuild(fresh: FreshQuery, synced: Promise<SyncResult>, requ
  *  start the query, and wire its stream, abort and teardown. */
 function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMessageEventStream {
 	const {
-		model, context, options, laneId, releaseEphemeralLane, stream, timing, cwd, lastMsg, router, rotationState, account,
+		model, context, promptContext, continuesFailedReply, options, laneId, releaseEphemeralLane, stream, timing, cwd, lastMsg, router, rotationState, account,
 		queryModel, attemptCtx, attemptBuffer, mcpTools, customToolNameToPi, bridgeConfig, providerSettings, claudeExecutable,
 		claudeExecutablePreflight, accountScope, cursorBeforeSync, systemNotes, renderSystemPrompt,
 	} = fresh;
@@ -1381,7 +1420,7 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 	// so the record created by a Case-1 clean start is protected from the very
 	// next idle-window foreign query.
 	const conversationFp = foreignContext ? undefined : conversationFingerprint(context.messages);
-	const promptMessages = context.messages.slice(promptStart);
+	const promptMessages = promptContext.messages.slice(promptStart);
 	// A session that holds Pi's later system messages as notes keeps the
 	// system prompt Pi's leading system messages render; one created before
 	// notes gets Pi's current prompt and no notes (SessionState.systemNotes).
@@ -1549,6 +1588,18 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 		detachContext(abortCtx);
 		abortCtx.detachedFromSharedSession = true;
 	};
+	// A failure that ended, as an error, the message of a request delivering
+	// tool results this query took: Pi's auto-retry of it continues the turn
+	// (QueryContext.failedCallback). The mark goes on the lane's current
+	// context, which a quarantine has already replaced, unless a newer query
+	// owns the lane by then.
+	const noteFailedCallback = (ending: FailureEnding): void => {
+		if (ending !== "error" || abortCtx.callbackResultIds.size === 0 || abortCtx.sessionEnded) return;
+		const current = peekCtx();
+		if (!current || (current !== abortCtx && (current.activeQuery !== null || current.forkSyncPending))) return;
+		current.failedCallback = { toolCallIds: new Set(abortCtx.callbackResultIds) };
+		debug(`provider: a failure ended the reply to tool result(s) ${[...abortCtx.callbackResultIds].join(",")}; Pi's retry of it continues the turn`);
+	};
 	//  invariant: a deferred (mid-query) user message may be dropped only
 	// LOUDLY — the cursor already advanced over it on the promise of replay.
 	// Callers that keep a session record after a non-empty drop must persist it
@@ -1678,6 +1729,7 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 				// its own notice when it does; Pi shows the turn's error. A kept
 				// reply was reported by the ender; a cancelled request needs no
 				// report.
+				noteFailedCallback(ending);
 				if (ending !== "error" && ending !== "held") {
 					debug(`provider: stream idle timeout ended the request as ${ending}; no retry follows`);
 				}
@@ -1733,7 +1785,7 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 			});
 			safeNotify(`${RATE_LIMIT_TOKEN} Claude ${failure.message} — resets ${formatResetTimestamp(resetAtMs ?? resetAt)}`, "warning");
 		}
-		endStreamForFailure(abortCtx, { errorMessage: failure.message });
+		noteFailedCallback(endStreamForFailure(abortCtx, { errorMessage: failure.message }));
 	};
 
 	// Background consumer — runs until this attempt's query ends. Before any
@@ -1785,7 +1837,10 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 				if (failedSessionId) {
 					const cursor = Math.max(context.messages.length, abortCtx.latestCursor, activeSession?.cursor ?? 0);
 					debug(`provider: terminal failure, persisting session=${failedSessionId.slice(0, 8)}, cursor=${cursor}, account=${account?.label ?? "legacy"}, droppedSteers=${droppedSteers.length}`);
-					persistSession({ sessionId: failedSessionId, cursor, cwd, ...accountScope, ...(droppedSteers.length > 0 ? { needsRebuild: true, rebuildReason: "dropped-steers" } : {}) });
+					// A failed continuation of a failed reply left its prompt in the
+					// transcript: the next retry rebuilds, so the prompt is there once.
+					const rebuildReason: RebuildMark | undefined = droppedSteers.length > 0 ? "dropped-steers" : continuesFailedReply ? "failed-reply-retry" : undefined;
+					persistSession({ sessionId: failedSessionId, cursor, cwd, ...accountScope, ...(rebuildReason ? { needsRebuild: true, rebuildReason } : {}) });
 				}
 				return;
 			}
@@ -1979,6 +2034,12 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 				return;
 			}
 			debug(`provider: starting account retry after ${retryFailure?.kind ?? "failure"}; excluded=${[...rotationState.excludedProfileIds].join(",")}`);
+			// The retry re-enters with Pi's context, which ends in the results this
+			// query was continuing from: it continues the same way.
+			if (continuesFailedReply) {
+				const current = peekCtx();
+				if (current) current.failedCallback = { toolCallIds: new Set(abortCtx.callbackResultIds) };
+			}
 			const retryStream = runInRequestLane(laneId, () => streamClaudeAgentSdkInLane(model, context, {
 				...(options ?? {}),
 				[ROTATION_STATE_KEY]: rotationState,

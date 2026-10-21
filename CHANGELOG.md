@@ -15,6 +15,9 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ### Fixed
 
+- **Pi's retry after a failure while Claude answers tool results now continues the turn.**
+  - **Before:** when Claude Code failed after taking tool results (an overloaded API, a dropped connection, a stalled stream), Pi got a retryable error and retried. The retry sent the same history ending in those results, no query was left to answer them, and the bridge ended the turn with an empty reply, so the agent stopped mid-task without a word.
+  - **Now:** the retry starts a query that continues from the tool results, with a short note telling Claude its previous reply failed and not to repeat a call whose result it has. The note reaches Claude once however many times Pi retries, and the next turn resumes the session as usual.
 - **Claude's progress notes between tool calls show as text, not as reasoning.**
   - **Before:** Claude 5 models (Opus 5.5, Sonnet 5.5, Fable 5.1) send the short notes they write to the user between tool calls as thinking blocks of their own. The bridge passed them to Pi as thinking, so the notes appeared inside the reasoning block, or not at all while Pi hid thinking.
   - **Now:** the bridge reads each block's kind from its signature, the same marker Claude Code uses, and gives Pi a progress note as text that keeps the signature. Reasoning stays thinking. A thinking block's kind is known only when it ends, so the bridge shows a block once it ends, and a block that grows past 1,000 characters (well past the longest note seen, 585) as thinking from then on, as it streams. Short reasoning therefore appears whole when it ends instead of word by word. When a session is rebuilt or copied, the note goes back to Claude Code exactly as Claude Code recorded it, so the prompt cache still holds. Another provider in the same Pi session reads the note as plain text.
