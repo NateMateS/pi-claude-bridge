@@ -58,7 +58,7 @@ import {
 } from "./account-router.ts";
 import { BRIDGE_ACCOUNT_HOST } from "./account-host.ts";
 import { registerBridgeCommands } from "./bridge-commands.ts";
-import { consumeQuery, emitRateLimitEvent, type ClaudeAttemptFailure } from "./consume-query.ts";
+import { consumeQuery, emitRateLimitEvent, rejectedLimitFailureMessage, type ClaudeAttemptFailure } from "./consume-query.ts";
 import { buildClaudeQueryOptions, outboundSystemPrompt } from "./query-options.ts";
 import { sdkQuery as startSdkQuery } from "./sdk-query.ts";
 import { UserMessageLedger, type ClassifyOptions } from "./user-message-ledger.ts";
@@ -1786,7 +1786,11 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 			});
 			safeNotify(`${RATE_LIMIT_TOKEN} Claude ${failure.message} — resets ${formatResetTimestamp(resetAtMs ?? resetAt)}`, "warning");
 		}
-		noteFailedCallback(endStreamForFailure(abortCtx, { errorMessage: failure.message }));
+		// Without an account router, a rejected rate limit only toasted: if the
+		// attempt then failed some other way, the limit is still the cause.
+		const rejection = account ? undefined : abortCtx.rateLimitRejection;
+		const errorMessage = rejection && failure.message !== ABORTED_MESSAGE ? rejectedLimitFailureMessage(rejection, failure.message) : failure.message;
+		noteFailedCallback(endStreamForFailure(abortCtx, { errorMessage }));
 	};
 
 	// Background consumer — runs until this attempt's query ends. Before any

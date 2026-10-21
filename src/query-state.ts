@@ -320,6 +320,12 @@ export class QueryContext {
 	 *  (stream-idle-watchdog.ts) and consumeQuery gives it a short settle
 	 *  grace to end the query. Reset when consumeQuery starts a query. */
 	resultSeen = false;
+	/** A rejected rate_limit_event of the SDK query being consumed, on a
+	 *  route with no account router. A successful result clears it; a failure
+	 *  of the attempt is reported as that limit
+	 *  (consume-query.ts rejectedLimitFailureMessage). Reset when consumeQuery
+	 *  starts a query. */
+	rateLimitRejection: Record<string, unknown> | undefined = undefined;
 	/** The tool results the request on the live Pi stream delivers: a
 	 *  tool-result callback's own, or those a query continuing a failed reply
 	 *  answers. Empty for a prompt. */

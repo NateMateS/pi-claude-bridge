@@ -106,6 +106,24 @@ export const USAGE_CREDITS_STOP_MESSAGE = "Claude bridge billing stop: Claude Co
 	+ "instead of your plan, so the bridge ended it before Claude Code could send more. To stay on your plan, turn off usage "
 	+ "credits at claude.ai/settings/usage. To allow them, set provider.allowUsageCredits to true in the user claude-bridge.json.";
 
+/** Pi's error for a request an attempt's rejected rate limit stopped, which
+ *  then failed some other way (no account router; a managed route keeps the
+ *  rejection as its failure). The limit resets in hours, so the wording must
+ *  stay out of Pi's auto-retry whatever the other error says: "quota
+ *  exceeded" is one of pi-ai's non-retryable patterns, which
+ *  isRetryableAssistantError checks before its retryable ones (utils/retry.ts).
+ *  Claude Code's own limit copy (isUsageLimitMessage) already says it, and
+ *  is kept as it is; so is the bridge's own billing stop. */
+export function rejectedLimitFailureMessage(info: Record<string, unknown>, original: string): string {
+	if (isUsageLimitMessage(original) || original === USAGE_CREDITS_STOP_MESSAGE) return original;
+	const type = rateLimitTypeFromInfo(info);
+	const limit = typeof type === "string" && type.trim() ? `the ${type.trim()} limit` : "the usage limit";
+	const resetsAt = formatResetTimestamp(rateLimitResetMs(info) ?? rateLimitResetFromInfo(info));
+	const resets = resetsAt === "unknown" ? "" : `, resets ${resetsAt}`;
+	const detail = original.trim() ? ` (${original.trim()})` : "";
+	return `Claude usage quota exceeded: ${limit} is spent${resets}.${detail}`;
+}
+
 export interface ConsumeQueryResult {
 	capturedSessionId?: string;
 	failure?: ClaudeAttemptFailure;
@@ -220,6 +238,7 @@ export async function consumeQuery(
 	let usageCreditsStop = false;
 	let childSettled: Promise<void> | undefined;
 	queryCtx.resultSeen = false;
+	queryCtx.rateLimitRejection = undefined;
 	for (;;) {
 		const pending = iterator.next();
 		// Once the result ended the turn, its outcome is known: a child that
@@ -317,6 +336,8 @@ export async function consumeQuery(
 				// visible output is its rendered blocks, and only a result that is not
 				// itself the error (is_error) recovered.
 				const legacyRecovered = !account && !(message as any).is_error && queryBlocks(queryCtx).length > 0;
+				// The attempt answered after all: the rejection did not stop it.
+				if (message.subtype === "success" && !(message as any).is_error) queryCtx.rateLimitRejection = undefined;
 				if (failure && message.subtype === "success" && (queryCtx.committedOutput || legacyRecovered)) {
 					debug(`consumeQuery: clearing informational ${failure.kind ?? "unclassified"} failure — query recovered with committed output`);
 					holdFailure(undefined);
@@ -457,6 +478,9 @@ export async function consumeQuery(
 						// Legacy: notify once and set NO failure state. The SDK's own
 						// fallback-model path may still stream a successful recovery, and
 						// that turn must complete exactly like any other success.
+						// If the attempt fails instead, the rejection is what Pi is told
+						// (rejectedLimitFailureMessage).
+						queryCtx.rateLimitRejection = info;
 						const resetsAt = formatResetTimestamp(resetAtMs ?? resetAt);
 						emitRateLimitEvent({
 							model: model.id,
