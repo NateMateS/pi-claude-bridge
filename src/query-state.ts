@@ -682,6 +682,10 @@ export class QueryContext {
 	/** Id of the non-streamed replacement message rendered in this Pi turn, so
 	 *  its re-yields render only the blocks not rendered yet. */
 	fallbackMessageId: string | undefined;
+	/** A streamed thinking block not yet in the Pi message: its kind is known
+	 *  only from the signature at its close (assistant-stream.ts
+	 *  releaseHeldThinking). It keeps its stream `index` while held. */
+	heldThinking: { type: "thinking"; thinking: string; thinkingSignature: string; index?: number } | null = null;
 	/**
 	 * This Pi message as the running deferred continuation found it
 	 * (markContinuationStart in assistant-stream.ts): the blocks earlier SDK
@@ -735,6 +739,7 @@ export class QueryContext {
 		this.streamAttempt = null;
 		this.fallbackMessageId = undefined;
 		this.continuationStart = null;
+		this.heldThinking = null;
 		// A fresh pi message means the previous turn's stream is done with; an
 		// armed end-timer for it must not fire into this turn's state.
 		if (this.scheduledToolUseEnd) {

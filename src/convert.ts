@@ -5,6 +5,7 @@ import type { AssistantMessage, Message as PiMessage } from "@earendil-works/pi-
 import type { ContentBlock, Message as SessionMessage } from "cc-session-io";
 import { pascalCase } from "change-case";
 import { isChildExecutedTool } from "./connectors.ts";
+import { isNarrationSignature } from "./narration.ts";
 import type { SystemNotes } from "./system-notes.ts";
 
 export const PROVIDER_ID = "pi-claude";
@@ -329,7 +330,11 @@ export function convertPiMessages(
 			const provenance = assistantProvenancePrefix(msg);
 			if (provenance) blocks.push({ type: "text", text: provenance });
 			for (const block of content) {
-				if (block.type === "text" && block.text) {
+				if (block.type === "text" && isClaudeAssistant(msg) && isNarrationSignature(block.textSignature)) {
+					// A progress note the stream showed as text: Claude Code recorded
+					// it as this signed thinking block.
+					blocks.push({ type: "thinking", thinking: block.text, signature: block.textSignature });
+				} else if (block.type === "text" && block.text) {
 					blocks.push({ type: "text", text: block.text });
 				} else if (block.type === "thinking") {
 					const thinking = isClaudeAssistant(msg) ? claudeThinkingToAnthropic(block) : undefined;

@@ -26,6 +26,7 @@ import { restoreSharedSessionFromPi, schedulePersistSharedSession, syncSharedSes
 import { __testRetirementsSettled, __testSetChildExitMs, noteQueryRunning } from "../src/session-retirement.ts";
 import { BASH_TOOL, PI_TOOL_NAMES, READ_TOOL, TOOL_NAMES, mainChain, nativeTranscript, piPriors, rendered, shape, user } from "./fixtures/native-transcript.mjs";
 import { collect, fakeQuery } from "./lib/stream-harness.mjs";
+import { narrationSignature } from "./lib/block-signature.mjs";
 
 const OLD = "11111111-2222-4333-8444-555555555555";
 // Two extension messages Pi held in a row, as the bridge joined them into one prompt.
@@ -196,6 +197,21 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 			const chain = mainChain(sessionRecords(result.sessionId));
 			const kept = nativeThrough(old.records, old.coveredEnd);
 			assert.deepEqual(chain.slice(0, kept.length).map(rendered), kept.map(rendered), "the prefix is Claude Code's records, its thinking text included");
+		});
+	}
+
+	for (const [what, note1] of [["as text carrying its signature", true], ["as thinking, as an older bridge recorded it", false]]) {
+		it(`forks past a progress note Pi holds ${what}`, async () => {
+			const signature1 = narrationSignature("fork");
+			const old = writeOldTranscript(claudeDir, { signature1 });
+			setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
+
+			const result = await syncSharedSession([...piPriors({ signature1, note1 }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+
+			assert.equal(result.sync.forked, 7, "the turn with the note is Claude Code's own");
+			const chain = mainChain(sessionRecords(result.sessionId));
+			const kept = nativeThrough(old.records, old.coveredEnd);
+			assert.deepEqual(chain.slice(0, kept.length).map(rendered), kept.map(rendered), "the prefix is Claude Code's records, the note's signed thinking block included");
 		});
 	}
 

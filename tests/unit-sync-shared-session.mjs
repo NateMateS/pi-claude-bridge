@@ -11,7 +11,7 @@
  */
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { conversationFingerprint, syncSharedSession } from "../src/session-persistence.js";
@@ -20,6 +20,7 @@ import { historyDigest } from "../src/history-digest.js";
 import { __testGetBridgeIntegrityState, setSharedSession } from "../src/bridge-state.js";
 import { findUnpairedToolUses } from "../src/tool-pairing-audit.js";
 import { extractUserPrompt } from "../src/user-prompt.js";
+import { narrationSignature } from "./lib/block-signature.mjs";
 
 const user = (text) => ({ role: "user", content: text });
 const assistant = () => ({ role: "assistant", content: [] });
@@ -516,6 +517,37 @@ describe("syncSharedSession REBUILD after replies that failed or were cut off by
 					["user", "first"],
 					["assistant", [{ type: "text", text: "answer" }]],
 				]);
+			} finally {
+				rmSync(cwd, { recursive: true, force: true });
+			}
+		});
+	});
+});
+
+describe("syncSharedSession REBUILD of a progress note Pi holds as text", () => {
+	it("imports it as the signed thinking block Claude Code recorded, byte for byte", () => {
+		withTempClaudeDir((claudeDir) => {
+			const cwd = mkdtempSync(join(tmpdir(), "bridge-sync-cwd-"));
+			try {
+				const NOTE = "Checking the log first — then the config.\n\n";
+				const sig = narrationSignature("rebuild");
+				const messages = [
+					user("check the log"),
+					{ role: "assistant", provider: "pi-claude", api: "claude-bridge", model: "claude-opus-5-5", stopReason: "toolUse", content: [
+						{ type: "text", text: NOTE, textSignature: sig },
+						{ type: "toolCall", id: "toolu_n", name: "read", arguments: { path: "app.log" } },
+					] },
+					{ role: "toolResult", toolCallId: "toolu_n", toolName: "read", content: "ok" },
+					user("next"),
+				];
+
+				const result = syncSharedSession(messages, cwd);
+
+				const original = { type: "thinking", thinking: NOTE, signature: sig };
+				const text = readFileSync(getSessionPath(result.sessionId, cwd, claudeDir), "utf8");
+				const reply = text.split("\n").filter(Boolean).map((line) => JSON.parse(line)).find((record) => record.type === "assistant");
+				assert.deepEqual(reply.message.content[0], original);
+				assert.ok(text.includes(JSON.stringify(original)), "the transcript holds the block's exact bytes");
 			} finally {
 				rmSync(cwd, { recursive: true, force: true });
 			}

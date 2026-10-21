@@ -13,6 +13,12 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
   - **Before:** usage reported the cache write as one number.
   - **Now:** usage also carries `cacheWrite1h`, the part written to the 1-hour cache, as Pi's own Anthropic provider reports it. Claude Code uses the 1-hour cache on a subscription within plan usage and the 5-minute cache otherwise, so an extension can tell how long the conversation stays cached.
 
+### Fixed
+
+- **Claude's progress notes between tool calls show as text, not as reasoning.**
+  - **Before:** Claude 5 models (Opus 5.5, Sonnet 5.5, Fable 5.1) send the short notes they write to the user between tool calls as thinking blocks of their own. The bridge passed them to Pi as thinking, so the notes appeared inside the reasoning block, or not at all while Pi hid thinking.
+  - **Now:** the bridge reads each block's kind from its signature, the same marker Claude Code uses, and gives Pi a progress note as text that keeps the signature. Reasoning stays thinking. A thinking block's kind is known only when it ends, so the bridge shows a block once it ends, and a block that grows past 1,000 characters (well past the longest note seen, 585) as thinking from then on, as it streams. Short reasoning therefore appears whole when it ends instead of word by word. When a session is rebuilt or copied, the note goes back to Claude Code exactly as Claude Code recorded it, so the prompt cache still holds. Another provider in the same Pi session reads the note as plain text.
+
 ## 2026-10-16
 
 ### Fixed

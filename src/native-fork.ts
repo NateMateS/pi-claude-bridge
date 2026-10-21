@@ -27,6 +27,7 @@ import { isChildExecutedTool } from "./connectors.ts";
 import { PROVIDER_ID, convertPiMessages, failedToolResultText, isSkippedAssistant, sanitizeToolId, toolResultContentToAnthropic, unreplayableTrailingTurns, userMessageToAnthropic } from "./convert.ts";
 import { debug } from "./debug.ts";
 import { toolResultToMcpContent } from "./extract-tool-results.ts";
+import { isNarrationSignature } from "./narration.ts";
 import type { SystemNotes } from "./system-notes.ts";
 import { isPiDispatchable, mapToolArgs, mapToolName } from "./tool-mapping.ts";
 import { extractUserPrompt, extractUserPromptBlocks } from "./user-prompt.ts";
@@ -301,14 +302,19 @@ function toolResultMatches(block: Record<string, unknown>, message: PiMessage, t
 
 /** The block the bridge's stream records in Pi for a block of Claude Code's
  *  assistant message (assistant-stream.ts processStreamEvent and
- *  renderCompletedBlocks): text and thinking as they arrived, and a tool_use
- *  as a toolCall named by mapToolName with its input through mapToolArgs, the
- *  same calls the stream makes. Undefined for a block the stream does not
- *  mirror into Pi (a child-executed or non-dispatchable tool, redacted
- *  thinking, server tools): Pi's message then lacks it. */
+ *  renderCompletedBlocks): text and thinking as they arrived, a thinking
+ *  block whose signature names a progress note as a text block carrying that
+ *  signature, and a tool_use as a toolCall named by mapToolName with its input
+ *  through mapToolArgs, the same calls the stream makes. Undefined for a
+ *  block the stream does not mirror into Pi (a child-executed or
+ *  non-dispatchable tool, redacted thinking, server tools): Pi's message then
+ *  lacks it. */
 function streamedPiBlock(block: unknown, customToolNameToPi: Map<string, string> | undefined): unknown {
 	if (!isObject(block)) return undefined;
 	if (block.type === "text" && typeof block.text === "string") return { type: "text", text: block.text };
+	if (block.type === "thinking" && typeof block.thinking === "string" && isNarrationSignature(block.signature)) {
+		return { type: "text", text: block.thinking, textSignature: block.signature };
+	}
 	if (block.type === "thinking" && typeof block.thinking === "string") {
 		return { type: "thinking", thinking: block.thinking, thinkingSignature: block.signature };
 	}
@@ -322,7 +328,7 @@ function streamedPiBlock(block: unknown, customToolNameToPi: Map<string, string>
 function storedPiBlock(block: unknown): unknown {
 	if (!isObject(block)) return block;
 	switch (block.type) {
-		case "text": return { type: "text", text: block.text };
+		case "text": return typeof block.textSignature === "string" ? { type: "text", text: block.text, textSignature: block.textSignature } : { type: "text", text: block.text };
 		case "thinking": return block.redacted === true ? block : { type: "thinking", thinking: block.thinking, thinkingSignature: block.thinkingSignature };
 		case "toolCall": return { type: "toolCall", id: block.id, name: block.name, arguments: block.arguments };
 		default: return block;
@@ -336,12 +342,16 @@ function storedPiBlock(block: unknown): unknown {
  * colored "Thinking:" label. The signature is the API's identity for the
  * block, so the block is the same one; the fork then carries Claude Code's
  * bytes, which are what Claude saw. Without a signature nothing identifies
- * the block, so it never matches this way.
+ * the block, so it never matches this way. Pi holds a progress note as text
+ * carrying the signature in `textSignature`, or, in a session an older bridge
+ * recorded, as thinking.
  */
 function sameSignedThinking(native: unknown, stored: unknown): boolean {
-	if (!isObject(native) || !isObject(stored) || native.type !== "thinking" || stored.type !== "thinking" || stored.redacted === true) return false;
+	if (!isObject(native) || !isObject(stored) || native.type !== "thinking") return false;
 	const signature = native.signature;
-	return typeof signature === "string" && signature !== "" && stored.thinkingSignature === signature;
+	if (typeof signature !== "string" || signature === "") return false;
+	if (stored.type === "text") return stored.textSignature === signature;
+	return stored.type === "thinking" && stored.redacted !== true && stored.thinkingSignature === signature;
 }
 
 /** Whether Pi's assistant message is what the bridge's stream recorded for

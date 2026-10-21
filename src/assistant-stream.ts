@@ -6,6 +6,7 @@ import { isChildExecutedTool } from "./connectors.ts";
 import { DEBUG, debug, diagDump } from "./debug.ts";
 import { noteAnomaly } from "./agent-notice.ts";
 import { deliveredAssistantDigest } from "./history-digest.ts";
+import { NARRATION_HOLD_CHARS, isNarrationSignature } from "./narration.ts";
 import { ctx, failStrandedToolCall, type QueryContext } from "./query-state.ts";
 import { DEFAULT_STREAM_IDLE_TIMEOUT_MS } from "./stream-idle-watchdog.ts";
 import { thirdPartyAppHintFor, withThirdPartyAppHint, withoutThirdPartyAppHint } from "./third-party-rejection.ts";
@@ -312,10 +313,68 @@ function isLiveBlock(block: unknown): boolean {
 
 /** Append `block` to this Pi message and return its content index. */
 function addTurnBlock(c: QueryContext, block: any): number {
+	// A held thinking block came first: it takes its place before this one.
+	if (c.heldThinking) releaseHeldThinking(c);
 	c.turnBlocks.push(block);
 	const idx = c.turnBlocks.length - 1;
 	if (c.streamAttempt?.open) c.streamAttempt.slots.push(idx);
 	return idx;
+}
+
+// --- Held thinking blocks ---
+//
+// A streamed thinking block may be a progress note for the user, and its kind
+// is known only from the signature that arrives just before its
+// content_block_stop (narration.ts). Pi cannot retype a block it has seen (see
+// the append-only note above), so the block stays out of the Pi message while
+// it streams and enters it at its close, as text or as thinking. One that
+// grows past NARRATION_HOLD_CHARS is released as thinking and streams live
+// from then on, so long reasoning never waits. Anything else that adds to the
+// Pi message or ends it while a block is held (another stream event, a block
+// from a completed message, the turn's end) releases the block as thinking
+// first, so blocks keep their order and an unclosed block reaches Pi as it
+// would have streamed live.
+
+/** Put the held thinking block into the Pi message as thinking, with what it
+ *  holds so far. It keeps its stream index, so its remaining deltas and its
+ *  stop take the live path. */
+function releaseHeldThinking(c: QueryContext): void {
+	const block = c.heldThinking;
+	if (!block) return;
+	c.heldThinking = null;
+	// A delivered message never changes.
+	if (!c.currentPiStream || !c.turnOutput) return;
+	pushHeldBlock(c, block, block.thinking);
+}
+
+/** Add `block`, whose text is `text`, to the Pi message as it would have
+ *  streamed: empty at its start event, then its text as one delta. */
+function pushHeldBlock(c: QueryContext, block: any, text: string): number {
+	const field = block.type === "text" ? "text" : "thinking";
+	block[field] = "";
+	const idx = addTurnBlock(c, block);
+	c.currentPiStream!.push({ type: `${field}_start`, contentIndex: idx, partial: c.turnOutput! });
+	block[field] = text;
+	if (text) c.currentPiStream!.push({ type: `${field}_delta`, contentIndex: idx, delta: text, partial: c.turnOutput! });
+	return idx;
+}
+
+/** The held thinking block closed: add it to the Pi message whole, as a text
+ *  block carrying its signature when the signature names a progress note,
+ *  and as thinking otherwise. */
+function closeHeldThinking(c: QueryContext): void {
+	const block = c.heldThinking;
+	if (!block) return;
+	c.heldThinking = null;
+	if (!c.currentPiStream || !c.turnOutput) return;
+	delete block.index;
+	if (isNarrationSignature(block.thinkingSignature)) {
+		const idx = pushHeldBlock(c, { type: "text", text: "", textSignature: block.thinkingSignature }, block.thinking);
+		c.currentPiStream.push({ type: "text_end", contentIndex: idx, content: block.thinking, partial: c.turnOutput });
+		return;
+	}
+	const idx = pushHeldBlock(c, block, block.thinking);
+	c.currentPiStream.push({ type: "thinking_end", contentIndex: idx, content: block.thinking, partial: c.turnOutput });
 }
 
 /** Mark the open attempt's blocks discarded and forget their tool calls.
@@ -331,6 +390,8 @@ function addTurnBlock(c: QueryContext, block: any): number {
  *  `replacementId` is the message that replaced it. */
 function discardAbandonedAttempt(c: QueryContext, why: "restreamed" | "non-streaming-fallback", replacementId: string | undefined): void {
 	const attempt = c.streamAttempt;
+	// A block the attempt was still writing is part of it.
+	if (attempt?.open) releaseHeldThinking(c);
 	if (!attempt?.open) return;
 	attempt.open = false;
 	// A turn that already ended holds a message Pi owns; leave it untouched.
@@ -487,6 +548,8 @@ function dropUnclosedBlocksAtMessageStop(c: QueryContext): boolean {
  *  pruned still-partial calls. `maxTokensStop` is set when the message ends at
  *  a max-tokens stop. */
 export function terminalMessage(c: QueryContext, { prunePartialCalls = true, maxTokensStop = false } = {}): { message: AssistantMessage; prunedIds: string[] } {
+	// A thinking block still held never closed: it ends the message as thinking.
+	releaseHeldThinking(c);
 	const output = c.turnOutput!;
 	const content = output.content as Array<any>;
 	const isPartialCall = (b: any): boolean => prunePartialCalls && b?.type === "toolCall" && "partialJson" in b;
@@ -842,6 +905,10 @@ export function processStreamEvent(
 	const event = (message as SDKMessage & { event: any }).event;
 	if (event?.type === "ping") return;
 	noteToolUseStreamActivity(c);
+	// Only the held block's own deltas and stop leave it held.
+	const held = c.heldThinking;
+	const heldEvent = held !== null && (event?.type === "content_block_delta" || event?.type === "content_block_stop") && event.index === held.index;
+	if (held && !heldEvent) releaseHeldThinking(c);
 	if (event?.type === "message_stop" && c.streamAttempt) c.streamAttempt.open = false;
 	if (event?.type === "message_stop" && !c.turnSawToolCall) {
 		debug("processStreamEvent: ignoring bare message_stop with no streamed content/tool call");
@@ -897,8 +964,9 @@ export function processStreamEvent(
 			const idx = addTurnBlock(c, { type: "text", text: "", index: event.index });
 			c.currentPiStream!.push({ type: "text_start", contentIndex: idx, partial: c.turnOutput });
 		} else if (event.content_block?.type === "thinking") {
-			const idx = addTurnBlock(c, { type: "thinking", thinking: "", thinkingSignature: "", index: event.index });
-			c.currentPiStream!.push({ type: "thinking_start", contentIndex: idx, partial: c.turnOutput });
+			// Held until its signature tells a progress note from reasoning (see
+			// releaseHeldThinking).
+			c.heldThinking = { type: "thinking", thinking: "", thinkingSignature: "", index: event.index };
 		} else if (event.content_block?.type === "tool_use") {
 			const streamedId: unknown = event.content_block.id;
 			if (typeof streamedId === "string" && (c.forwardedToolCallIds.has(streamedId) || c.deadToolCallIds.has(streamedId))) {
@@ -944,6 +1012,18 @@ export function processStreamEvent(
 			c.turnSawStreamEvent = true;
 			return;
 		}
+		if (held && heldEvent) {
+			c.turnSawStreamEvent = true;
+			if (event.delta?.type === "thinking_delta") {
+				held.thinking += event.delta.thinking;
+				if (held.thinking.length > NARRATION_HOLD_CHARS) releaseHeldThinking(c);
+			} else if (event.delta?.type === "signature_delta") {
+				held.thinkingSignature += event.delta.signature;
+			} else {
+				debug("processStreamEvent: unhandled content_block_delta type", event.delta?.type);
+			}
+			return;
+		}
 		const index = c.turnBlocks.findIndex((b: any) => b.index === event.index);
 		const block = c.turnBlocks[index];
 		if (!block) {
@@ -974,6 +1054,11 @@ export function processStreamEvent(
 		// to seal and nothing unmatched about it.
 		if (c.childExecutedStreamIndexes.has(event.index) || c.suppressedStreamIndexes.has(event.index)) {
 			c.turnSawStreamEvent = true;
+			return;
+		}
+		if (held && heldEvent) {
+			c.turnSawStreamEvent = true;
+			closeHeldThinking(c);
 			return;
 		}
 		const index = c.turnBlocks.findIndex((b: any) => b.index === event.index);
@@ -1170,6 +1255,15 @@ function renderCompletedBlocks(c: QueryContext, content: Array<any>, customToolN
 			c.currentPiStream?.push({ type: "text_start", contentIndex: idx, partial: c.turnOutput });
 			c.currentPiStream?.push({ type: "text_delta", contentIndex: idx, delta: block.text, partial: c.turnOutput });
 			c.currentPiStream?.push({ type: "text_end", contentIndex: idx, content: block.text, partial: c.turnOutput });
+		} else if (block.type === "thinking" && isNarrationSignature(block.signature)) {
+			// A progress note: text, as the streamed path shows it (closeHeldThinking).
+			const text = block.thinking ?? "";
+			if (alreadyRendered("text", text)) continue;
+			ensureTurnStarted(c);
+			const idx = addTurnBlock(c, { type: "text", text, textSignature: block.signature });
+			c.currentPiStream?.push({ type: "text_start", contentIndex: idx, partial: c.turnOutput });
+			if (text) c.currentPiStream?.push({ type: "text_delta", contentIndex: idx, delta: text, partial: c.turnOutput });
+			c.currentPiStream?.push({ type: "text_end", contentIndex: idx, content: text, partial: c.turnOutput });
 		} else if (block.type === "thinking") {
 			if (alreadyRendered("thinking", block.thinking ?? "")) continue;
 			ensureTurnStarted(c);

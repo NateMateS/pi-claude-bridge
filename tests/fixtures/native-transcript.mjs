@@ -36,14 +36,16 @@ const result = (toolCallId, toolName, text, isError = false) => ({ role: "toolRe
  *  while that turn's calls ran, after their results. `prompt2` lists the
  *  texts of the user messages in a row that Pi holds for the second prompt,
  *  each a text block as Pi's convertToLlm makes of an extension's message,
- *  or a message Pi holds among them as it is. */
-export function piPriors({ prompt1 = PROMPT_1, result1 = "one\n", signature1 = "sig-a1", image1, afterResult1 = [], failure2 = "File not found: notes.md", labelThinking = false, parallel = false, result4 = "two\n", steer, prompt2 } = {}) {
+ *  or a message Pi holds among them as it is. `note1` holds the first
+ *  thinking block as the text block the stream makes of a progress note, its
+ *  signature in `textSignature`. */
+export function piPriors({ prompt1 = PROMPT_1, result1 = "one\n", signature1 = "sig-a1", note1 = false, image1, afterResult1 = [], failure2 = "File not found: notes.md", labelThinking = false, parallel = false, result4 = "two\n", steer, prompt2 } = {}) {
 	const think = (text, signature) => thinking(labelThinking ? `\x1b[38;2;254;188;56mThinking:\x1b[39m \x1b[38;2;119;125;136m${text}\x1b[39m` : text, signature);
 	const first = result("toolu_fixture_1", "bash", result1);
 	if (image1) first.content.push({ type: "image", data: image1, mimeType: "image/png" });
 	return [
 		user(prompt1),
-		claude("toolUse", [think("Run it.", signature1), bash("toolu_fixture_1", "echo one")]),
+		claude("toolUse", [note1 ? { type: "text", text: "Run it.", textSignature: signature1 } : think("Run it.", signature1), bash("toolu_fixture_1", "echo one")]),
 		first,
 		...afterResult1,
 		claude("toolUse", [read("toolu_fixture_2", "notes.md")]),
