@@ -315,6 +315,11 @@ export class QueryContext {
 	 *  query died on "Prompt is too long" and Pi compacted), which no query
 	 *  will continue, so it restarts the turn on the new history. */
 	historyReplacedAfterQuery = false;
+	/** The SDK query being consumed sent the result that ends its turn: the
+	 *  child owes no more messages, so its silence is no stall
+	 *  (stream-idle-watchdog.ts) and consumeQuery gives it a short settle
+	 *  grace to end the query. Reset when consumeQuery starts a query. */
+	resultSeen = false;
 	/** The tool results the request on the live Pi stream delivers: a
 	 *  tool-result callback's own, or those a query continuing a failed reply
 	 *  answers. Empty for a prompt. */

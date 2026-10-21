@@ -1672,6 +1672,7 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 				currentPiStream: abortCtx.currentPiStream,
 				turnOutput: abortCtx.turnOutput,
 				waitingToolCalls: abortCtx.pendingToolCalls.size,
+				resultSeen: abortCtx.resultSeen,
 			}),
 			onTimeout: ({ idleMs, timeoutMs }) => {
 				if (streamIdleTimedOut || wasAborted || options?.signal?.aborted || !abortCtx.activeQuery) return;
@@ -1798,7 +1799,7 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 	// query's turn state and stream and skip this query's own teardown.
 	let reentryStream = stream;
 	consumeQuery(sdkQuery, abortCtx, customToolNameToPi, queryModel, bridgeConfig, () => wasAborted, account, router, attemptFailure)
-		.then(async ({ capturedSessionId, failure }) => {
+		.then(async ({ capturedSessionId, failure, childSettled: firstChildSettled }) => {
 			if (Boolean(abortCtx.restartRequest)) return;
 			debug(`provider: consumeQuery completed, stopReason=${abortCtx.turnOutput?.stopReason}, failure=${failure?.kind ?? "none"}, aborted=${wasAborted}`);
 			if (streamIdleTimedOut) {
@@ -1859,8 +1860,18 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 			if (account && router) safeRouterCall("recordSuccess", () => router.recordSuccess(account.profileId, options?.sessionId));
 
 			// --- Replay deferred user messages as continuation queries ---
+			// A continuation resumes the session the last query wrote. If that
+			// query's child hung after its result, it was closed; the continuation
+			// starts once the child is gone, never beside it.
+			let childSettled = firstChildSettled;
 			try {
 				while (abortCtx.deferredUserMessages.length > 0 && !wasAborted && !Boolean(abortCtx.restartRequest)) {
+					if (childSettled) {
+						debug("provider: waiting for the hung Claude Code child to exit before the continuation resumes its session");
+						await childSettled;
+						childSettled = undefined;
+						continue;
+					}
 					const steer = abortCtx.deferredUserMessages.shift()!;
 					const steerShape = contentShape(steer.blocks ?? steer.text);
 					debug(`provider: replaying deferred user message: ${steerShape}`);
@@ -1892,6 +1903,7 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 
 					try {
 						const continuation = await consumeQuery(contQuery, abortCtx, customToolNameToPi, queryModel, bridgeConfig, () => wasAborted, account, router);
+						childSettled = continuation.childSettled;
 						if (Boolean(abortCtx.restartRequest)) break;
 						if (continuation.failure) {
 							// Continuations never rotate: the original prompt already

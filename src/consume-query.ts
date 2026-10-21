@@ -22,11 +22,27 @@ import { noteAnomaly } from "./agent-notice.ts";
 import { modelDisplayName, unlistedModels } from "./models.ts";
 import { type QueryContext } from "./query-state.ts";
 import { RATE_LIMIT_AUTO_RESUME_EVENT, RATE_LIMIT_TOKEN, formatAllowedRateLimitWarning, formatResetTimestamp, isUsageLimitMessage, uniqueNonEmptyLines } from "./rate-limit.ts";
-import { sdkQueryAbandoned } from "./query-teardown.ts";
+import { abortSdkQuery, sdkQueryAbandoned } from "./query-teardown.ts";
 import { activeStreamIdleWatchdogs } from "./stream-idle-watchdog.ts";
 import { logClaudeCodeVersion } from "./versions.ts";
 
 const ABANDONED: unique symbol = Symbol("sdk-query-abandoned");
+const SETTLE_TIMED_OUT: unique symbol = Symbol("sdk-query-result-settle-timed-out");
+
+// How long Claude Code may take to end its query after the result that ends
+// its turn. The SDK documents that informational system messages may still
+// follow a result, and a healthy child exits within milliseconds of it in
+// single-prompt mode; a child still holding the iterator after 5 s is stuck
+// shutting down, and the turn's outcome is already known. Well under the
+// 90 s stream idle timeout, and as long as the settle grace an aborted child
+// gets (query-teardown.ts).
+const DEFAULT_RESULT_SETTLE_GRACE_MS = 5_000;
+let resultSettleGraceMs = DEFAULT_RESULT_SETTLE_GRACE_MS;
+
+/** Test seam: shorten the post-result settle grace. No argument restores the default. */
+export function __testSetResultSettleGraceMs(ms?: number): void {
+	resultSettleGraceMs = ms ?? DEFAULT_RESULT_SETTLE_GRACE_MS;
+}
 
 /** Silence an `api_retry` notice announces: the backoff before the retry,
  *  plus the retry's own wait for response headers after a no-response
@@ -93,6 +109,11 @@ export const USAGE_CREDITS_STOP_MESSAGE = "Claude bridge billing stop: Claude Co
 export interface ConsumeQueryResult {
 	capturedSessionId?: string;
 	failure?: ClaudeAttemptFailure;
+	/** Set when Claude Code did not end the query within the settle grace of
+	 *  its result: the query was closed, and this resolves once its iterator
+	 *  settles or the abort settle grace runs out (the child is gone by then).
+	 *  A query that resumes the same session must wait for it. */
+	childSettled?: Promise<void>;
 }
 
 /** Claude Code reports a tool_result only once a call is over, so a forwarded
@@ -197,14 +218,40 @@ export async function consumeQuery(
 	const iterator = sdkQuery[Symbol.asyncIterator]();
 	const abandoned = sdkQueryAbandoned(sdkQuery).then((): typeof ABANDONED => ABANDONED);
 	let usageCreditsStop = false;
+	let childSettled: Promise<void> | undefined;
+	queryCtx.resultSeen = false;
 	for (;;) {
-		const next = await Promise.race([iterator.next(), abandoned]);
+		const pending = iterator.next();
+		// Once the result ended the turn, its outcome is known: a child that
+		// then never ends the query (a hang while shutting down) gets the
+		// settle grace, not the request. A steer still being written may start
+		// another turn, so it waits as before.
+		let graceTimer: ReturnType<typeof setTimeout> | undefined;
+		const settleGrace = queryCtx.resultSeen && queryCtx.steeringWriteQuery !== sdkQuery
+			? new Promise<typeof SETTLE_TIMED_OUT>((resolve) => { graceTimer = setTimeout(() => resolve(SETTLE_TIMED_OUT), resultSettleGraceMs); })
+			: undefined;
+		let next;
+		try {
+			next = await Promise.race(settleGrace ? [pending, abandoned, settleGrace] : [pending, abandoned]);
+		} finally {
+			if (graceTimer !== undefined) clearTimeout(graceTimer);
+		}
+		if (next === SETTLE_TIMED_OUT) {
+			debug(`consumeQuery: Claude Code did not end its query within ${resultSettleGraceMs}ms of its result; closing it and finishing on the result`);
+			abortSdkQuery(sdkQuery);
+			childSettled = Promise.race([pending.then(() => {}, () => {}), sdkQueryAbandoned(sdkQuery)]);
+			break;
+		}
 		if (next === ABANDONED) {
 			debug("consumeQuery: SDK iterator did not settle after abort; abandoning it");
 			break;
 		}
 		if (next.done) break;
 		const message = next.value as SDKMessage;
+		// A result ends the turn unless Claude Code says more turns are queued;
+		// turn content after it means another turn started after all.
+		if (message.type === "result") queryCtx.resultSeen = !(Number((message as { queued_turn_count?: unknown }).queued_turn_count) > 0);
+		else if (message.type === "stream_event" || message.type === "assistant" || message.type === "user") queryCtx.resultSeen = false;
 		queryCtx.timing?.phase("firstSdkMessage");
 		if (message.type === "assistant" && typeof message.uuid === "string") queryCtx.transcriptLeaf = message.uuid;
 		if (wasAborted()) {
@@ -447,5 +494,5 @@ export async function consumeQuery(
 		]);
 	}
 	debug(`consumeQuery: for-await loop exited, wasAborted=${wasAborted()}, capturedSessionId=${capturedSessionId?.slice(0, 8) ?? "none"}, failure=${failure?.kind ?? "none"}`);
-	return { capturedSessionId, failure };
+	return { capturedSessionId, failure, ...(childSettled ? { childSettled } : {}) };
 }
