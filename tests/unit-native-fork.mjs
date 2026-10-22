@@ -248,6 +248,12 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 	});
 
 	const PERSISTED = "<persisted-output>\nOutput too large (51.2KB). Full output saved to: /fixture/tool-results/toolu_fixture_1.json\n\nPreview (first 2KB):\none\n\n</persisted-output>";
+	// A failed bash result of 15,033 characters, and the text Claude Code
+	// 2.1.307 stored for it: the first and last 5,000 around a marker.
+	const LONG_FAILURE = `${"0123456789 ".repeat(1364)}\n\n\nCommand exited with code 1`;
+	const LONG_FAILURE_STORED = `${LONG_FAILURE.slice(0, 5000)}\n\n... [5033 characters truncated] ...\n\n${LONG_FAILURE.slice(-5000)}`;
+	// Claude Code stores a failed result whole up to 11,024 characters.
+	const SHORTEST_CUT_FAILURE = "x".repeat(11025);
 
 	it("forks past a result Claude Code stored as a saved-output notice of Pi's result", async () => {
 		const old = writeOldTranscript(claudeDir, { persistedResult1: PERSISTED });
@@ -288,6 +294,22 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		assert.ok(result.sync.forked >= 4, `the imported turn and its result are copied (forked ${result.sync.forked})`);
 	});
 
+	it("forks past a long failed result an earlier rebuild imported whole", async () => {
+		const call = { type: "toolCall", id: "toolu_long_failure", name: "bash", arguments: { command: "make" } };
+		const history = [
+			user("Build it."),
+			{ role: "assistant", provider: "pi-claude", api: "anthropic", model: MODEL_ID, stopReason: "toolUse", content: [call], timestamp: 0 },
+			{ role: "toolResult", toolCallId: call.id, toolName: "bash", content: [{ type: "text", text: `${LONG_FAILURE}\n` }], isError: true, timestamp: 0 },
+			{ role: "assistant", provider: "pi-claude", api: "anthropic", model: MODEL_ID, stopReason: "stop", content: [{ type: "text", text: "It failed." }], timestamp: 0 },
+		];
+		await syncSharedSession([...history, user("next")], cwd, TOOL_NAMES, MODEL_ID);
+		setSharedSession({ ...getSharedSession(), needsRebuild: true, rebuildReason: "history-rewritten" });
+
+		const result = await syncSharedSession([...history, user("next"), { role: "assistant", provider: "pi-claude", api: "anthropic", model: MODEL_ID, stopReason: "stop", content: [{ type: "text", text: "ok" }], timestamp: 0 }, user("again")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+
+		assert.ok(result.sync.forked >= 4, `the imported failed result is copied (forked ${result.sync.forked})`);
+	});
+
 	// Deleting a session deletes the images Claude Code saved for it, so a
 	// rebuild carries them into the new session for the next rebuild to check.
 	it("still checks a re-encoded image after the session that saved it is deleted", async () => {
@@ -317,6 +339,8 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 
 	for (const [what, native, pi] of [
 		["a failed result Claude Code stored trimmed", {}, { failure2: "  File not found: notes.md\n" }],
+		["a long failed result Claude Code stored cut in the middle", { failure2: LONG_FAILURE_STORED }, { failure2: LONG_FAILURE }],
+		["a failed result one character over Claude Code's limit, stored cut", { failure2: `${"x".repeat(5000)}\n\n... [1025 characters truncated] ...\n\n${"x".repeat(5000)}` }, { failure2: SHORTEST_CUT_FAILURE }],
 		["an unchanged image with Claude Code's source note", { imageResult1: "aW1hZ2UtQQ==" }, { image1: "aW1hZ2UtQQ==" }],
 		// Claude Code stored a large PNG as JPEG; the file its note names holds the bytes Pi sent.
 		["an image Claude Code re-encoded, whose saved file is Pi's", { imageResult1: "aW1hZ2UgYXMgQ2xhdWRlIENvZGUgc3RvcmVkIGl0", imageType1: "image/jpeg", imageFile1: savedImage("aW1hZ2UgYXMgUGkgc2VudCBpdA==") }, { image1: "aW1hZ2UgYXMgUGkgc2VudCBpdA==" }],

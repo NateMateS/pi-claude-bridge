@@ -145,6 +145,23 @@ function promptForm(messages: PiMessage[], notes?: SystemNotes): unknown {
 	return blocks ?? extractUserPrompt(messages, notes);
 }
 
+/** A failed result's text as Claude Code stores it (`fu` in claude 2.1.308):
+ *  whole up to 11,024 characters, and past that its first and last 5,000
+ *  with a marker between them naming how many it dropped. Neither end splits
+ *  a surrogate pair, and a marker inside the dropped part adds the count it
+ *  carries in place of its own length. */
+function storedFailureText(text: string): string {
+	if (text.length <= 11_024) return text;
+	const head = text.slice(0, /[\uD800-\uDBFF]/.test(text[4_999]) ? 4_999 : 5_000);
+	const tail = text.slice(/[\uDC00-\uDFFF]/.test(text[text.length - 5_000]) ? 1 - 5_000 : -5_000);
+	let dropped = text.length - head.length - tail.length;
+	for (const marker of text.slice(5_000, -5_000).matchAll(/\n\n\.\.\. \[(\d+) characters truncated\] \.\.\.\n\n/g)) {
+		const count = marker[1].length <= 15 ? Number(marker[1]) : Number.NaN;
+		if (Number.isSafeInteger(count) && count >= marker[0].length) dropped += count - marker[0].length;
+	}
+	return `${head}\n\n... [${dropped} characters truncated] ...\n\n${tail}`;
+}
+
 /** A Pi tool result as the MCP handler delivered it to Claude Code
  *  (extract-tool-results.ts toolResultToMcpContent, as index.ts
  *  extractAllToolResults hands it to the handler), in the form Claude Code
@@ -152,9 +169,10 @@ function promptForm(messages: PiMessage[], notes?: SystemNotes): unknown {
  *  empty array or only text blocks of whitespace with "(<tool> completed
  *  with no output)", naming the tool as its call does. It stores a failed
  *  result as one string: the text blocks joined by newlines and trimmed, or
- *  "Command failed with no output" when that is empty (claude 2.1.296). */
+ *  "Command failed with no output" when that is empty (claude 2.1.296), cut
+ *  as storedFailureText cuts it. */
 function deliveredResultForm(message: PiMessage, toolName: string | undefined): unknown {
-	if ((message as { isError?: boolean }).isError === true) return failedToolResultText(message.content as Parameters<typeof failedToolResultText>[0]);
+	if ((message as { isError?: boolean }).isError === true) return storedFailureText(failedToolResultText(message.content as Parameters<typeof failedToolResultText>[0]));
 	const blocks = toolResultToMcpContent(message.content as Parameters<typeof toolResultToMcpContent>[0]);
 	if (toolName !== undefined && blocks.every((block) => block.type === "text" && block.text.trim() === "")) return `(${toolName} completed with no output)`;
 	return blocks.map((block) =>
@@ -291,9 +309,10 @@ function toolResultMatches(block: Record<string, unknown>, message: PiMessage, t
 		return received !== undefined && isDeepStrictEqual(received, delivered);
 	}
 	const stored = storedResultForm(block.content);
+	// An earlier rebuild imported a failed result whole, without Claude Code's cut.
 	const expected = notes.length > 0
 		? [deliveredResultForm({ ...message, content: [...own, ...notes.map((text) => ({ type: "text", text }))] } as PiMessage, toolName)]
-		: [deliveredResultForm(message, toolName), toolResultContentToAnthropic(content) || ""];
+		: [deliveredResultForm(message, toolName), toolResultContentToAnthropic(content) || "", ...(block.is_error === true ? [failedToolResultText(content)] : [])];
 	return expected.some((form) => {
 		const [native, own] = placedLike(stored, form, transcriptPath);
 		return sameContent(native, [own]);

@@ -2,6 +2,14 @@
 
 Notable changes to this fork, newest first. The fork has no version numbers yet, so changes are grouped by the date they landed on main (Pacific time). A change that took several days to finish sits under the day it was finished. Each entry says what was wrong or missing, and what the bridge does now. Most entries list the commits behind them.
 
+## 2026-10-22
+
+### Fixed
+
+- **A fork or rebuild keeps reading the prompt cache past a long failed tool result.**
+  - **Before:** Claude Code stores a failed tool result over 11,024 characters as its first and last 5,000 with a `[N characters truncated]` marker between them. The bridge compared Pi's whole text with that record, so the copied prefix ended there and everything after it was rebuilt from Pi's history. A compaction summary in a 500k-token session read 8% from the cache, against 100% for the turn before it.
+  - **Now:** the bridge cuts a failed result the way Claude Code 2.1.308 does before comparing, so the copy runs past it and the request reads the cache.
+
 ## 2026-10-21
 
 ### Added
