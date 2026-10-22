@@ -12,6 +12,15 @@ import type { SystemNotes } from "./system-notes.ts";
 /** Claude Code's own record of an Esc that cut off a reply. */
 export const INTERRUPTED_MARKER = "[Request interrupted by user]";
 
+/** The prompt of a query restarted on history Pi rewrote under it
+ *  (index.ts restartContext). Pi never holds it. */
+export const HISTORY_REPLACED_PROMPT = "The conversation above was rewritten by Pi (compaction or history navigation). It is the complete current history, including the results of every tool call that has already run. Continue the turn from there, and do not repeat a tool call whose result is already above.";
+
+/** The prompt of a query that continues a turn after Pi's auto-retry of a
+ *  failed tool-result callback (QueryContext.failedCallback). Pi never holds
+ *  it. */
+export const FAILED_REPLY_RETRY_PROMPT = "[Claude bridge: your previous reply failed before it finished, and Pi is retrying it. The tool results above are complete. Continue from them, and do not repeat a tool call whose result is already above.]";
+
 /** Where the prompt of a query that sends Pi's whole context starts: the
  *  trailing user messages, with any reply among them that failed or was cut
  *  off by Esc. The import drops such a reply (convert.ts isSkippedAssistant),

@@ -6,6 +6,18 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ### Fixed
 
+- **A fork request reads the prompt cache when a Pi extension changes the system prompt.**
+  - **Before:** an extension's fork request (such as a cached compaction summary) carries Pi's system prompt as Pi stores it. When a `before_agent_start` handler had changed the prompt for the session's turns, the fork rendered a different system prompt from the one Claude Code cached, so the request read only Claude Code's own opening block and wrote the whole conversation again (3,117 of 511k tokens read in a real session).
+  - **Now:** the fork sends the system prompt the session's latest query sent, so it reads the session's cache.
+
+- **A fork or rebuild keeps reading the prompt cache past a mid-run compaction.**
+  - **Before:** when Pi compacted while a query ran, the bridge restarted the query with a prompt of its own asking Claude to continue the turn. Pi never holds that prompt, so a later fork or rebuild stopped copying Claude Code's transcript there and imported the rest of the run from Pi's history. Claude Code had put its reminders into that part of the request, so the import differed from it and the request read nothing from the cache past the system prompt.
+  - **Now:** the bridge's own prompt, and the records Claude Code wrote after it, come along with the copy, which runs on through the turn. The same holds for the prompt that continues a turn after Pi retries a failed reply.
+
+- **A fork request made during a Pi session's first run copies that run's conversation.**
+  - **Before:** the bridge records which Claude Code session a Pi session uses only when its first query ends. A fork request sent while that query still ran, such as a compaction summary Pi starts mid-run, found nothing to copy, imported Pi's history, and read nothing from the cache.
+  - **Now:** the fork copies from the session the running query started, so it reads that run's cache.
+
 - **A fork or rebuild keeps reading the prompt cache past a long failed tool result.**
   - **Before:** Claude Code stores a failed tool result over 11,024 characters as its first and last 5,000 with a `[N characters truncated]` marker between them. The bridge compared Pi's whole text with that record, so the copied prefix ended there and everything after it was rebuilt from Pi's history. A compaction summary in a 500k-token session read 8% from the cache, against 100% for the turn before it.
   - **Now:** the bridge cuts a failed result the way Claude Code 2.1.308 does before comparing, so the copy runs past it and the request reads the cache.

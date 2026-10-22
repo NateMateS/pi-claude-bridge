@@ -639,6 +639,11 @@ export class QueryContext {
 	 *  Undefined until it arrives; the audit trail omits the field rather than
 	 *  guessing. */
 	childSessionId: string | undefined;
+	/** The Claude Code session this query runs in, as the bridge started it:
+	 *  the id it resumes or chose, its cwd and account. A fork request copies
+	 *  from it while the lane's first query runs, before the lane has a record
+	 *  (index.ts openSessionFork). */
+	claudeSession: { sessionId: string; cwd: string; accountProfileId?: string; claudeConfigDir?: string } | undefined;
 	/** Anthropic content-block indexes of the current assistant message that carry
 	 *  a child-executed tool_use. Scoped to one message: cleared at message_start,
 	 *  and an index is released as soon as another block starts there. */
@@ -1089,6 +1094,15 @@ interface QueryLaneState {
 	// lanes forked foreign requests still reads it, for example one whose
 	// query outlives a /reload.
 	stack: QueryContext[];
+	// The system prompt the lane's latest query sent. It outlives that query's
+	// context, so a fork request reads it between turns and after an abort.
+	sentSystemPrompt?: SentSystemPrompt;
+}
+
+/** A system prompt a query sent, and the model (`provider/id`) it ran. */
+export interface SentSystemPrompt {
+	prompt: string;
+	model: string;
 }
 
 interface QueryLaneStoreV1 {
@@ -1125,6 +1139,9 @@ function lane(): QueryLaneState {
 
 export function ctx(): QueryContext { return lane().current; }
 
+/** Records the system prompt the current lane's query sent. */
+export function noteSentSystemPrompt(sent: SentSystemPrompt): void { lane().sentSystemPrompt = sent; }
+
 /** The current lane's context, without creating the lane. */
 export function peekCtx(): QueryContext | undefined { return peekQueryContext(currentRequestLaneId()); }
 
@@ -1150,6 +1167,7 @@ export function deleteQueryLane(sessionId: string | undefined): void {
 	if (sessionId === undefined) {
 		store.defaultLane.current = new QueryContext();
 		store.defaultLane.stack.length = 0;
+		store.defaultLane.sentSystemPrompt = undefined;
 	} else store.sessionLanes.delete(sessionId);
 }
 
@@ -1158,6 +1176,7 @@ function clearQueryLanes(): void {
 	store.sessionLanes.clear();
 	store.defaultLane.current = new QueryContext();
 	store.defaultLane.stack.length = 0;
+	store.defaultLane.sentSystemPrompt = undefined;
 	forkLaneStore().clear();
 }
 
@@ -1189,15 +1208,21 @@ export function __testQueryLaneCount(): number {
 // caller's fingerprint check). Such a request gets a fork too, so it never
 // resets the idle conversation's query state or marks its record.
 
-/** Fork lane id -> the lane key it was opened from. Process-global like the
- *  lane store, for the same reason: parent and child agents can reach the
+/** Fork lane id -> the lane key it was opened from, and for a fork request's
+ *  lane the system prompt that lane's latest query sent. Process-global like
+ *  the lane store, for the same reason: parent and child agents can reach the
  *  bridge through different module instances. */
 const FORK_LANES_SYMBOL = Symbol.for("kendex.pi.claude-bridge.fork-lanes.v1");
 const FORK_LANE_PREFIX = "claude-bridge:fork:";
 
-function forkLaneStore(): Map<string, { base: string | undefined }> {
+interface ForkLane {
+	base: string | undefined;
+	systemPrompt?: SentSystemPrompt;
+}
+
+function forkLaneStore(): Map<string, ForkLane> {
 	const host = globalThis as Record<symbol, unknown>;
-	let store = host[FORK_LANES_SYMBOL] as Map<string, { base: string | undefined }> | undefined;
+	let store = host[FORK_LANES_SYMBOL] as Map<string, ForkLane> | undefined;
 	if (!store) {
 		store = new Map();
 		host[FORK_LANES_SYMBOL] = store;
@@ -1207,8 +1232,12 @@ function forkLaneStore(): Map<string, { base: string | undefined }> {
 
 /** The current context of lane `laneId`, without creating the lane. */
 function peekQueryContext(laneId: string | undefined): QueryContext | undefined {
+	return peekLane(laneId)?.current;
+}
+
+function peekLane(laneId: string | undefined): QueryLaneState | undefined {
 	const store = queryLaneStore();
-	return laneId === undefined ? store.defaultLane.current : store.sessionLanes.get(laneId)?.current;
+	return laneId === undefined ? store.defaultLane : store.sessionLanes.get(laneId);
 }
 
 /** Every tool-call id a provider context carries: assistant tool calls and
@@ -1269,11 +1298,20 @@ export function requestLaneFor(
 	return forkId;
 }
 
-/** A new fork lane of the lane keyed by `sessionId`. */
-export function openForkLane(sessionId: string | undefined): string {
+/** A new fork lane of the lane keyed by `sessionId`. A fork request's lane
+ *  (`inheritSystemPrompt`) continues that lane's conversation, so it keeps
+ *  the system prompt the lane's latest query sent, which Claude's cache of
+ *  that conversation starts with. */
+export function openForkLane(sessionId: string | undefined, inheritSystemPrompt = false): string {
 	const forkId = `${FORK_LANE_PREFIX}${randomUUID()}`;
-	forkLaneStore().set(forkId, { base: sessionId });
+	const systemPrompt = inheritSystemPrompt ? peekLane(sessionId)?.sentSystemPrompt : undefined;
+	forkLaneStore().set(forkId, { base: sessionId, ...(systemPrompt ? { systemPrompt } : {}) });
 	return forkId;
+}
+
+/** The system prompt fork lane `laneId` inherited (openForkLane), if any. */
+export function inheritedSystemPrompt(laneId: string | undefined): SentSystemPrompt | undefined {
+	return laneId === undefined ? undefined : forkLaneStore().get(laneId)?.systemPrompt;
 }
 
 /** The Pi session request lane `laneId` serves: a fork lane's base, else

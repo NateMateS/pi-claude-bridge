@@ -30,7 +30,7 @@ import { toolResultToMcpContent } from "./extract-tool-results.ts";
 import { isNarrationSignature } from "./narration.ts";
 import type { SystemNotes } from "./system-notes.ts";
 import { isPiDispatchable, mapToolArgs, mapToolName } from "./tool-mapping.ts";
-import { extractUserPrompt, extractUserPromptBlocks } from "./user-prompt.ts";
+import { FAILED_REPLY_RETRY_PROMPT, HISTORY_REPLACED_PROMPT, extractUserPrompt, extractUserPromptBlocks } from "./user-prompt.ts";
 
 type PiMessage = Context["messages"][number];
 
@@ -92,9 +92,18 @@ function isSyntheticAssistant(record: TranscriptRecord): boolean {
 	return record.type === "assistant" && recordMessage(record).model === "<synthetic>";
 }
 
+// A prompt the bridge itself sent, whole, which Pi never holds: the one a
+// query restarted on history Pi rewrote under it continues the turn with,
+// or the one continuing a turn Pi retried. Claude Code renders it and the
+// attachments it wrote after it into the request, so the fork carries them.
+function isBridgePrompt(record: TranscriptRecord): boolean {
+	return record.type === "user" && record.isMeta !== true && sameContent(recordMessage(record).content, [HISTORY_REPLACED_PROMPT, FAILED_REPLY_RETRY_PROMPT]);
+}
+
 // Claude Code's own records, which have no Pi counterpart: they ride along
 // after a group. A synthetic assistant record ("No response requested.") is
-// kept only in front of a group that matched, so the prefix never ends on it.
+// kept only in front of a group that matched, so the prefix never ends on it,
+// and so is a prompt of the bridge's own.
 function isTrailingCarry(record: TranscriptRecord): boolean {
 	if (isQueuedCommand(record)) return false;
 	return record.type === "attachment" || record.type === "system" || record.type === "progress" ||
@@ -102,7 +111,7 @@ function isTrailingCarry(record: TranscriptRecord): boolean {
 }
 
 function isLeadingCarry(record: TranscriptRecord): boolean {
-	return isTrailingCarry(record) || isSyntheticAssistant(record);
+	return isTrailingCarry(record) || isSyntheticAssistant(record) || isBridgePrompt(record);
 }
 
 /** Content blocks reduced to what a request carries, or undefined for a block

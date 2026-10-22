@@ -54,6 +54,9 @@ export interface BuildClaudeQueryOptionsInput {
 	/** Where the system prompt came from; without it the prompt is treated as
 	 * a caller's own and sent unchanged. */
 	systemPromptOrigin?: SystemPromptOrigin;
+	/** The system prompt a fork request's session sent last, which the fork
+	 * sends instead of one rendered from its own system messages. */
+	inheritedSystemPrompt?: string;
 	/** Pi reasoning level from the stream options, if any. */
 	reasoning?: string;
 	resumeSessionId: string | null;
@@ -67,8 +70,11 @@ export interface BuiltClaudeQueryOptions {
 	enableCloudMcp: boolean;
 	/** `pi-main:<evidence>` for Pi's main agent prompt, the only prompt a
 	 * configured replacement changes in full; `caller-pi-base` for another
-	 * prompt that carries Pi's default base; `caller` for any other prompt. */
-	systemPromptSource: "pi-main:sections" | "pi-main:session" | "caller-pi-base" | "caller";
+	 * prompt that carries Pi's default base; `caller` for any other prompt;
+	 * `inherited` for the prompt a fork request took from its session. */
+	systemPromptSource: "pi-main:sections" | "pi-main:session" | "caller-pi-base" | "caller" | "inherited";
+	/** The system prompt the query sends. */
+	systemPrompt: string;
 	effort?: EffortLevel;
 	fallbackModel?: string;
 }
@@ -102,7 +108,7 @@ export function outboundSystemPrompt(
 }
 
 export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): BuiltClaudeQueryOptions {
-	const { cwd, requestedModel, queryModel, account, bridgeConfig, systemPrompt, systemPromptOrigin, reasoning, resumeSessionId, mcpServers, claudeExecutable } = input;
+	const { cwd, requestedModel, queryModel, account, bridgeConfig, systemPrompt, systemPromptOrigin, inheritedSystemPrompt, reasoning, resumeSessionId, mcpServers, claudeExecutable } = input;
 	const providerSettings = bridgeConfig.provider ?? {};
 	const accountScope = accountSessionScope(account);
 	// Whether to expose the Claude account's claude.ai cloud MCP connectors
@@ -117,7 +123,9 @@ export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): Bu
 	// before the CLI has fetched them.
 	const connectorServers = enableCloudMcp ? connectorServersSnapshot(accountScope.claudeConfigDir) : {};
 	if (systemPrompt === undefined) throw new Error("pi-claude-bridge: missing Pi system prompt");
-	const outbound = outboundSystemPrompt({ queryModel, bridgeConfig, systemPrompt, systemPromptOrigin });
+	const outbound: OutboundSystemPrompt = inheritedSystemPrompt !== undefined
+		? { prompt: inheritedSystemPrompt, source: "inherited" }
+		: outboundSystemPrompt({ queryModel, bridgeConfig, systemPrompt, systemPromptOrigin });
 
 	// Non-connector queries load no Claude Code filesystem settings by default.
 	// Connector mode needs user settings for account connector discovery.
@@ -235,6 +243,7 @@ export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): Bu
 		queryOptions,
 		enableCloudMcp,
 		systemPromptSource: outbound.source,
+		systemPrompt: outbound.prompt,
 		...(effort ? { effort } : {}),
 		...(fallbackModel ? { fallbackModel } : {}),
 	};

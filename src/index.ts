@@ -15,12 +15,12 @@ import { type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { ContentBlockParam, MessageParam } from "@anthropic-ai/sdk/resources";
 import { PROVIDER_ID, lastConversationIndex } from "./convert.ts";
-import { extractUserPrompt, extractUserPromptBlocks, slashLed } from "./user-prompt.ts";
+import { FAILED_REPLY_RETRY_PROMPT, HISTORY_REPLACED_PROMPT, extractUserPrompt, extractUserPromptBlocks, slashLed } from "./user-prompt.ts";
 import { leadingSystemCount, systemPromptNotes, type SystemNotes } from "./system-notes.ts";
 import { buildModels, modelDisplayName } from "./models.ts";
 import { MCP_SERVER_NAME, MCP_TOOL_PREFIX } from "./skills.ts";
 import { extractAllToolResults as _extractAllToolResults, type McpResult } from "./extract-tool-results.ts";
-import { QueryContext, ctx, deleteQueryLane, detachContext, drainPendingToolCalls, isForkLane, laneInUse, openForkLane, peekCtx, releaseForkLane, requestLaneFor, sessionQueryContexts, strandedToolCallResult, summarizeDroppedUserMessages, takeQueuedOrParkedResult, toolCallDrainCause, type ClaimedToolCall, type DeferredUserMessage, type QueryRestartRequest, type ToolUseIdClaim } from "./query-state.ts";
+import { QueryContext, ctx, deleteQueryLane, detachContext, drainPendingToolCalls, inheritedSystemPrompt, isForkLane, laneInUse, noteSentSystemPrompt, openForkLane, peekCtx, releaseForkLane, requestLaneFor, sessionQueryContexts, strandedToolCallResult, summarizeDroppedUserMessages, takeQueuedOrParkedResult, toolCallDrainCause, type ClaimedToolCall, type DeferredUserMessage, type QueryRestartRequest, type ToolUseIdClaim } from "./query-state.ts";
 import { answersKnownCall, deliverSteerBeforeResults, resolveToolResults } from "./tool-result-delivery.ts";
 import { abortSdkQuery, closeSdkQuery, teardownQuery } from "./query-teardown.ts";
 import { loadConfig, recordProjectTrust } from "./config.ts";
@@ -541,18 +541,12 @@ function applyProviderRegistration(trigger: string): void {
 	}
 }
 
-export const HISTORY_REPLACED_PROMPT = "The conversation above was rewritten by Pi (compaction or history navigation). It is the complete current history, including the results of every tool call that has already run. Continue the turn from there, and do not repeat a tool call whose result is already above.";
-
 function restartContext(context: Context): Context {
 	return {
 		...context,
 		messages: [...context.messages, { role: "user", content: HISTORY_REPLACED_PROMPT, timestamp: Date.now() }],
 	};
 }
-
-/** The prompt of a query that continues a turn after Pi's auto-retry of a
- *  failed tool-result callback (QueryContext.failedCallback). */
-export const FAILED_REPLY_RETRY_PROMPT = "[Claude bridge: your previous reply failed before it finished, and Pi is retrying it. The tool results above are complete. Continue from them, and do not repeat a tool call whose result is already above.]";
 
 /** Pi's compaction or tree navigation invalidates the running Claude query's
  *  history. A restart rotates the session id because the killed child may
@@ -637,8 +631,8 @@ export function streamClaudeAgentSdk(model: Model<any>, context: Context, option
 		// An extension also marks the request a one-shot (cacheRetention "none")
 		// so that a bridge without fork requests runs it apart from the session.
 		// Here it continues the session's conversation, so it takes the
-		// session's system prompt (systemPromptOrigin); its fork lane is
-		// released when it settles all the same.
+		// session's system prompt (openForkLane, systemPromptOrigin); its fork
+		// lane is released when it settles all the same.
 		const forkOptions = { ...options, cacheRetention: undefined };
 		return runInRequestLane(openSessionFork(options?.sessionId), () => streamClaudeAgentSdkInLane(model, context, forkOptions));
 	}
@@ -665,11 +659,14 @@ function forkRequested(options: SimpleStreamOptions | undefined): boolean {
  *  session's transcript into a new session (native-fork.ts), which the
  *  lane's release retires. The session's own record and transcript are only
  *  read, as for a forked Pi session (SessionState.inherited). With no record
- *  to copy, the fork imports Pi's history like any first turn. */
+ *  to copy, the fork copies from the lane's running query, which is the
+ *  lane's first: a clean start gets its record only when its query ends. With
+ *  neither, it imports Pi's history like any first turn. */
 function openSessionFork(sessionId: string | undefined): string {
-	const record = runInRequestLane(sessionId, () => getSharedSession());
-	const forkLane = openForkLane(sessionId);
-	debug(`provider: fork request (session ${sessionId === undefined ? "none" : sessionId.slice(0, 8)}) runs in ${forkLane}${record ? `, copying from ${record.sessionId.slice(0, 8)}` : ", no Claude session to copy from"}`);
+	const own = runInRequestLane(sessionId, () => getSharedSession());
+	const record = own ?? runInRequestLane(sessionId, runningQueryRecord);
+	const forkLane = openForkLane(sessionId, true);
+	debug(`provider: fork request (session ${sessionId === undefined ? "none" : sessionId.slice(0, 8)}) runs in ${forkLane}${record ? `, copying from ${record.sessionId.slice(0, 8)}${own ? "" : " (its running query)"}` : ", no Claude session to copy from"}`);
 	if (record) {
 		runInRequestLane(forkLane, () => setSharedSession({
 			sessionId: record.sessionId,
@@ -684,6 +681,17 @@ function openSessionFork(sessionId: string | undefined): string {
 		}));
 	}
 	return forkLane;
+}
+
+/** The record of the current lane's running query, for a lane that has no
+ *  record yet. Its cursor is the query's latest claim; the fork's rebuild
+ *  verifies every group it copies against the transcript, and uses the
+ *  cursor only to count what it imports. A query whose session holds notes
+ *  (systemNotesFor) gets a record that says so when it ends. */
+function runningQueryRecord(): SessionState | null {
+	const queryCtx = peekCtx();
+	if (!queryCtx?.activeQuery || queryCtx.detachedFromSharedSession || !queryCtx.claudeSession) return null;
+	return { ...queryCtx.claudeSession, cursor: queryCtx.latestCursor, ...(queryCtx.systemNotesFor ? { systemNotes: true } : {}) };
 }
 
 /** `inherited`: a re-entry (restart, account retry) answers on another
@@ -1471,6 +1479,12 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 	// Pure SDK query-option assembly — see buildClaudeQueryOptions for the
 	// connector, system-prompt, setting-source, effort, and env rationale.
 	const systemMessages = noted ? context.messages.slice(0, leadingSystemCount(context.messages)) : context.messages;
+	// A fork request's system messages are Pi's, from before any
+	// before_agent_start handler projected the prompt its session's query sent
+	// (pi-sessions.ts piMainPromptEvidence): it sends that query's prompt,
+	// which Claude's cache of the conversation starts with.
+	const modelKey = `${queryModel.provider}/${queryModel.id}`;
+	const inherited = inheritedSystemPrompt(laneId);
 	const built = buildClaudeQueryOptions({
 		cwd,
 		requestedModel: model,
@@ -1479,12 +1493,14 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 		bridgeConfig,
 		systemPrompt: getCurrentSystemPrompt(systemMessages),
 		systemPromptOrigin: systemPromptOrigin(systemMessages, options),
+		...(inherited?.model === modelKey ? { inheritedSystemPrompt: inherited.prompt } : {}),
 		reasoning: options?.reasoning,
 		resumeSessionId,
 		mcpServers,
 		claudeExecutable,
 	});
 	const { queryOptions } = built;
+	noteSentSystemPrompt({ prompt: built.systemPrompt, model: modelKey });
 
 	debug("provider: fresh query",
 		`model=${queryModel.id} requested=${model.id} msgs=${context.messages.length} tools=${mcpTools.length}`,
@@ -1504,6 +1520,8 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 	journalLaneSessions(laneId);
 	const sdkQuery = startSdkQuery({ prompt, options: queryOptions });
 	ctx().activeQuery = sdkQuery;
+	const runsSessionId = queryOptions.resume ?? createdSessionId;
+	ctx().claudeSession = runsSessionId ? { sessionId: runsSessionId, cwd, ...accountScope } : undefined;
 	const queryClosed = noteQueryRunning();
 	timing?.noteQuery();
 

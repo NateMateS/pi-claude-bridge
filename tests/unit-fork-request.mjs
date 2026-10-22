@@ -92,6 +92,24 @@ describe("fork request", () => {
 		assert.deepEqual(transcripts, [], "the fork's Claude session is deleted with its lane");
 	});
 
+	it("sends the system prompt its session's last query sent, not one rendered from its own system messages", async () => {
+		const record = { sessionId: "live-claude-session", cursor: 3, cwd: env.dir };
+		runInRequestLane(SESSION, () => __testSetBridgeIntegrityState({ sharedSession: { ...record } }));
+		const queries = [];
+		answerWith("reply", queries);
+		// The session's turn carries the prompt a before_agent_start handler
+		// projected; the fork request carries Pi's system message as stored.
+		const projected = context();
+		projected.messages[0] = { ...projected.messages[0], content: "test system prompt\n\nA line a before_agent_start handler appended." };
+		await collect(streamClaudeAgentSdk(model, projected, { sessionId: SESSION }));
+
+		await collect(streamClaudeAgentSdk(model, context(), { sessionId: SESSION, cacheRetention: "none", headers: { [FORK_REQUEST_HEADER]: "1" } }));
+
+		assert.equal(queries.length, 2);
+		assert.match(queries[0].systemPrompt.prompt, /A line a before_agent_start handler appended\./);
+		assert.equal(queries[1].systemPrompt.prompt, queries[0].systemPrompt.prompt, "the fork sends the prompt Claude's cache of the conversation starts with");
+	});
+
 	it("is the session's own turn without the header", async () => {
 		const record = { sessionId: "live-claude-session", cursor: 3, cwd: env.dir };
 		runInRequestLane(SESSION, () => __testSetBridgeIntegrityState({ sharedSession: { ...record } }));

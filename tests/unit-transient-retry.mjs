@@ -14,7 +14,8 @@ import { createSession, getSessionPath, openSession } from "cc-session-io";
 import { isRetryableAssistantError, Type } from "@earendil-works/pi-ai";
 import { runAgentLoop } from "../node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-agent-core/dist/index.js";
 
-import { FAILED_REPLY_RETRY_PROMPT, streamClaudeAgentSdk } from "../src/index.ts";
+import { streamClaudeAgentSdk } from "../src/index.ts";
+import { FAILED_REPLY_RETRY_PROMPT } from "../src/user-prompt.ts";
 import { getSharedSession } from "../src/bridge-state.ts";
 import { runInRequestLane } from "../src/request-lane.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";

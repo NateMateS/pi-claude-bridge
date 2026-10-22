@@ -92,8 +92,10 @@ export function piPriors({ prompt1 = PROMPT_1, result1 = "one\n", signature1 = "
  *  text after the first tool's output, as a note the bridge sent with it. `prompt2`
  *  replaces the second prompt's text, as when the bridge joined several of
  *  Pi's user messages into it. `failure2` replaces the failed read's stored
- *  text. */
-export function nativeTranscript(sessionId, cwd, { offChainText, parallel = false, steer, tiedResult = false, thinkingTail = "", signature1 = "sig-a1", emptyResult1, imageResult1, imageType1 = "image/png", imageFile1 = "/fixture/tool-results/mcp-custom-tools-blob-1.png", wrongToolCall1 = false, persistedResult1, noteResult1, prompt2 = PROMPT_2, failure2 = "File not found: notes.md" } = {}) {
+ *  text. `restart1` is the prompt a query restarted after the first tool
+ *  result sent, which Pi does not hold: the import's synthetic interrupt
+ *  record, that prompt, and the attachments Claude Code wrote after it. */
+export function nativeTranscript(sessionId, cwd, { offChainText, parallel = false, steer, tiedResult = false, thinkingTail = "", signature1 = "sig-a1", emptyResult1, imageResult1, imageType1 = "image/png", imageFile1 = "/fixture/tool-results/mcp-custom-tools-blob-1.png", wrongToolCall1 = false, persistedResult1, noteResult1, prompt2 = PROMPT_2, failure2 = "File not found: notes.md", restart1 } = {}) {
 	const records = [];
 	let next = 0;
 	let parent = null;
@@ -155,6 +157,12 @@ export function nativeTranscript(sessionId, cwd, { offChainText, parallel = fals
 		{ toolUseResult: [{ type: "text", text: emptyResult1 ?? "one\n" }], sourceToolAssistantUUID: a1 },
 	);
 	reminder({ type: "total_tokens_reminder", text: "<total_tokens>900 tokens left</total_tokens>" }, "<total_tokens>900 tokens left</total_tokens>");
+	if (restart1 !== undefined) {
+		chain({ type: "assistant", message: { id: "msg_fixture_synthetic", type: "message", role: "assistant", model: "<synthetic>", content: [{ type: "text", text: "[Request interrupted by user]" }], stop_reason: "stop_sequence", stop_sequence: "", usage: { input_tokens: 0, output_tokens: 0 } } });
+		prompt(restart1);
+		reminder({ type: "environment", snapshot: { workingDirectory: cwd, platform: "darwin" } }, "# Environment\nWorking directory: (fixture)");
+		reminder({ type: "date", date: "2026-01-01" }, "Today's date is 2026-01-01.");
+	}
 	const r1 = assistant("msg_fixture_r1", { type: "tool_use", id: "toolu_fixture_2", name: "mcp__custom-tools__read", input: { file_path: "notes.md" }, caller: { type: "direct" } }, "tool_use");
 	toolResult({ type: "tool_result", content: failure2, is_error: true, tool_use_id: "toolu_fixture_2" }, { toolUseResult: `Error: ${failure2}`, sourceToolAssistantUUID: r1 });
 	reminder({ type: "total_tokens_reminder", text: "<total_tokens>850 tokens left</total_tokens>" }, "<total_tokens>850 tokens left</total_tokens>");

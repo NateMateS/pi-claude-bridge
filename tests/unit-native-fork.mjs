@@ -21,6 +21,7 @@ import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { historyDigest } from "../src/history-digest.ts";
 import { __testSetForkSession } from "../src/native-fork.ts";
 import { __testForkLaneCount, deleteQueryLane, laneInUse, resetStack } from "../src/query-state.ts";
+import { FAILED_REPLY_RETRY_PROMPT, HISTORY_REPLACED_PROMPT } from "../src/user-prompt.ts";
 import { runInRequestLane } from "../src/request-lane.ts";
 import { restoreSharedSessionFromPi, schedulePersistSharedSession, syncSharedSession } from "../src/session-persistence.ts";
 import { __testRetirementsSettled, __testSetChildExitMs, noteQueryRunning } from "../src/session-retirement.ts";
@@ -378,6 +379,29 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 			["user", ["tool_result:toolu_fixture_3"]],
 			VIRTUAL,
 		], "then only Pi's aborted turn");
+	});
+
+	for (const [what, restart1] of [["restarted on history Pi rewrote", HISTORY_REPLACED_PROMPT], ["that continued a turn Pi retried", FAILED_REPLY_RETRY_PROMPT]]) {
+		it(`forks past the prompt of a query ${what}, which Pi does not hold, with the records Claude Code wrote after it`, async () => {
+			const old = writeOldTranscript(claudeDir, { restart1 });
+			setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
+
+			const result = await syncSharedSession([...piPriors(), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+
+			assert.equal(result.sync.forked, 7, "the turns after the bridge's prompt are Claude Code's own");
+			const chain = mainChain(sessionRecords(result.sessionId));
+			const kept = nativeThrough(old.records, old.coveredEnd);
+			assert.deepEqual(chain.slice(0, kept.length).map(rendered), kept.map(rendered), "the prefix carries the bridge's prompt and its attachments");
+		});
+	}
+
+	it("ends the prefix before a prompt that joins the bridge's own text with other text", async () => {
+		writeOldTranscript(claudeDir, { restart1: `go on\n\n${HISTORY_REPLACED_PROMPT}` });
+		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
+
+		const result = await syncSharedSession([...piPriors(), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+
+		assert.equal(result.sync.forked, 3, "only the first prompt and turn are Claude Code's own");
 	});
 
 	it("forks past a prompt whose run holds a reply cut off by Esc", async () => {
@@ -1072,6 +1096,47 @@ describe("a request waiting for its forked rebuild", () => {
 			assert.notEqual(calls[1].options.resume, OLD);
 			assert.equal(runInRequestLane(lane, () => getSharedSession()).sessionId, calls[1].options.resume, "the lane's record is the first request's fork");
 		} finally {
+			deleteQueryLane(lane);
+			deleteSharedSessionLane(lane);
+		}
+	});
+
+	it("copies a fork request's prefix from its session's first query while that query runs", async () => {
+		const lane = "first-query-lane";
+		let release;
+		const released = new Promise((resolve) => { release = resolve; });
+		const forked = [];
+		__testSetSdkQueryFactory(({ prompt, options }) => {
+			calls.push({ prompt, options });
+			if (calls.length === 1) {
+				// The first query's Claude Code has written its transcript and still runs.
+				const path = getSessionPath(options.sessionId, cwd, claudeDir);
+				mkdirSync(dirname(path), { recursive: true });
+				writeFileSync(path, nativeTranscript(options.sessionId, cwd).records.map((record) => JSON.stringify(record)).join("\n") + "\n");
+				return fakeQuery(async function* () {
+					yield { type: "system", subtype: "init", session_id: options.sessionId };
+					await released;
+					yield { type: "result", subtype: "success", result: "ok" };
+				});
+			}
+			forked.push(sessionRecords(options.resume));
+			return answeringQuery(options.resume);
+		});
+		try {
+			const first = streamClaudeAgentSdk(MODEL, { messages: [system, user("Run echo one, then reply DONE.")] }, { cwd, sessionId: lane });
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			assert.equal(runInRequestLane(lane, () => getSharedSession()), null, "the lane has no record while its first query runs");
+
+			const fork = await collect(streamClaudeAgentSdk(MODEL, { messages: [system, ...piPriors(), user("summarize")] }, { cwd, sessionId: lane, cacheRetention: "none", headers: { "x-claude-bridge-fork": "1" } }));
+
+			assert.equal(fork.at(-1).type, "done");
+			assert.equal(calls.length, 2);
+			assert.notEqual(calls[1].options.resume, calls[0].options.sessionId, "the fork runs in a session of its own");
+			assert.ok(forked[0].some((record) => record.type === "attachment"), "the fork's session starts with Claude Code's records, which no import writes");
+			release();
+			await collect(first);
+		} finally {
+			release();
 			deleteQueryLane(lane);
 			deleteSharedSessionLane(lane);
 		}
