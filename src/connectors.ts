@@ -8,8 +8,8 @@ import { connectorProxyUrl, connectorServerName, type ConnectorInventory } from 
 //
 // `allowedTools` is a permission auto-allow list in the Claude Agent SDK, not a
 // visibility allowlist. Use `tools: []` to remove the built-in tool set, and keep
-// this disallow list as a belt-and-suspenders guard for SDK/CLI built-ins that may
-// otherwise leak into the model context (e.g. TodoWrite, CronList, SendMessage).
+// this disallow list for SDK/CLI built-ins that `tools: []` may not remove
+// (e.g. TodoWrite, CronList, SendMessage).
 export const DISALLOWED_BUILTIN_TOOLS = [
 	"Read", "Write", "Edit", "MultiEdit", "Glob", "Grep", "Bash", "Agent", "Task",
 	"NotebookEdit", "EnterWorktree", "ExitWorktree",
@@ -28,15 +28,12 @@ export const CLAUDE_BRIDGE_TOOL_ISOLATION = {
 	allowedTools: [`mcp__${MCP_SERVER_NAME}__*`],
 } satisfies Pick<NonNullable<Parameters<typeof query>[0]["options"]>, "tools" | "allowedTools" | "disallowedTools">;
 
-// --- Claude account cloud MCP connectors (Gmail / Calendar / Drive) ---
+// --- Claude account cloud MCP connectors ---
 //
-// By default the bridge suppresses claude.ai cloud MCP servers (see the
-// ENABLE_CLAUDEAI_MCP_SERVERS="0" note near the query builder) so Pi owns tool
-// execution and tokens stay lean. This opt-in flag lets the authenticated
-// Claude account's authorized Google connectors flow through to the model,
-// exposing Gmail/Calendar/Drive tools the account has connected. Gated so the
-// default behavior is unchanged. See the Connectors section of this package's
-// README.
+// By default the bridge suppresses claude.ai cloud MCP servers
+// (ENABLE_CLAUDEAI_MCP_SERVERS="0" in query-options.ts) so Pi owns tool
+// execution. This opt-in lets the connectors the Claude account has
+// authorized reach the model. See the Connectors section of the README.
 export function connectorsEnabledFromEnv(): boolean {
 	const v = (process.env.CLAUDE_BRIDGE_ENABLE_CONNECTORS ?? "").trim().toLowerCase();
 	return v === "1" || v === "true" || v === "yes" || v === "on";
@@ -132,7 +129,7 @@ function deliveredSpellings(name: string): string[] {
 // that the model must load via ToolSearch (and enumerate via the MCP-resource
 // tools). The default bridge isolation disallows all three so Pi owns tool
 // discovery — but that hides the connectors from the model entirely. When
-// connectors are enabled we must let these through so Gmail/Calendar/Drive are
+// connectors are enabled we must let these through so the connectors are
 // discoverable. Verified: disallowing ToolSearch reliably yields NO_CONNECTORS.
 //
 // REQUEST-side spellings: this list feeds the SDK option surface (the
@@ -630,7 +627,7 @@ export function connectorQueryOptions(connectorsEnabled: boolean, writeMode: Con
 // Tool isolation for a query. When connectors are enabled we still remove
 // Claude Code's filesystem/shell built-ins (via disallowedTools; Pi owns those)
 // and auto-allow the cloud connector tool namespaces so the model can call
-// Gmail/Calendar/Drive.
+// them.
 //
 // Critically, we must OMIT `tools: []` in the connector path: an empty --tools
 // allowlist strips the claude.ai cloud MCP connector tools from the model's

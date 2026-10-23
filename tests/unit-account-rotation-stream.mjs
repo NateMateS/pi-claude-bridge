@@ -974,7 +974,7 @@ describe("reentrant subagent queries and the shared session (C1)", () => {
 		}));
 
 		// Parent turn: fresh query, sets ctx().activeQuery. Rebuild is skipped
-		// (single-message context → Case 1), so the seeded record survives sync.
+		// (single-message context → clean start), so the seeded record survives sync.
 		const parentStream = streamClaudeAgentSdk(model, context, { sessionId: "parent" });
 		assert.ok(parentStream);
 		await new Promise((resolve) => setTimeout(resolve, 10));

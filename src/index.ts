@@ -750,7 +750,6 @@ function streamRequestInLane(
 	stream: AssistantMessageEventStream,
 	timing: RequestTiming | undefined,
 ): AssistantMessageEventStream {
-	// DEBUG: trace followUp message triggering
 	const lastMsgRole = context.messages[context.messages.length - 1]?.role;
 	const cwd = (options as { cwd?: string } | undefined)?.cwd ?? piSessionCwd(options?.sessionId);
 	debug(`provider: streamClaudeAgentSdk called, activeQuery=${!!ctx().activeQuery}, lastMsgRole=${lastMsgRole}`);
@@ -1782,7 +1781,7 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 		attemptBuffer?.commit();
 		if (failure.rateLimitInfo) {
 			// Managed rate-limit that will NOT rotate — this is the single place its
-			// event + toast are emitted (the legacy path emitted inline instead).
+			// event + toast are emitted.
 			const info = failure.rateLimitInfo;
 			const resetAt = rateLimitResetFromInfo(info);
 			const resetAtMs = rateLimitResetMs(info);

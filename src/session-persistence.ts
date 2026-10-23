@@ -119,7 +119,7 @@ function conversationFingerprintUpgrade(recorded: string | undefined, incoming: 
  *  holds: both identity anchors are known and differ, and the context is no
  *  longer than what the record covers. A record owed a rebuild never
  *  qualifies: Pi just rewrote its conversation, so its anchor may have moved.
- *  syncSharedSession's Case 6 explains both limits. */
+ *  syncSharedSession's foreign-conversation path explains both limits. */
 export function isForeignConversation(record: SessionState | null, messages: Context["messages"]): boolean {
 	if (!record || record.needsRebuild || !record.conversationFingerprint) return false;
 	const incoming = conversationFingerprint(messages);
@@ -456,7 +456,7 @@ export interface SyncResult {
 	// the caller slices it out itself (single owner of the messages array).
 	promptStart: number;
 	// True when the incoming context's conversation fingerprint contradicts the
-	// shared record's (Case 6): the query runs as a clean one-shot and its
+	// shared record's (a foreign conversation): the query runs as a clean one-shot and its
 	// completion must NOT persist over the module-level record — the caller
 	// gates its persistSession/markRebuild on it.
 	foreignContext?: boolean;
@@ -677,14 +677,14 @@ function markTranscriptWrittenElsewhere(account: AccountSessionScope | undefined
 //     prompt cache warm.
 //     The count check alone cannot see a same-length rewrite of the history
 //     Claude holds, so REUSE also requires the record's history digest to
-//     match Pi's messages before the cursor (Case 7 otherwise; see
+//     match Pi's messages before the cursor (a history-rewritten rebuild otherwise; see
 //     history-digest.ts for what the digest covers and ignores).
 //   REBUILD — no session yet, or pi's history has diverged (non-trailing
 //     missed messages, e.g. another provider took a turn). Wipes the existing
 //     session file (if any) and writes a fresh one containing all prior
 //     messages, reusing the same sessionId across rebuilds so UUIDs stay
 //     stable for the lifetime of pi's session.
-//   FORKED REBUILD — a same-account rebuild (Case 4) whose old transcript
+//   FORKED REBUILD — a same-account rebuild whose old transcript
 //     still holds a prefix of Pi's history with equal content. The new
 //     session starts as Claude Code's own records for that prefix (forked
 //     with the SDK under a new id, native-fork.ts) and only Pi's messages
@@ -696,8 +696,8 @@ function markTranscriptWrittenElsewhere(account: AccountSessionScope | undefined
 //
 // Why a full rebuild rather than patching:
 //   Injecting deltas into an existing session creates a branch that CC's
-//   --resume doesn't follow (documented attempt prior to this). A complete
-//   overwrite at the same path is simpler and correct.
+//   --resume doesn't follow. A complete overwrite at the same path is simpler
+//   and correct.
 //
 // Why reuse the sessionId across full rebuilds:
 //   CC re-reads the JSONL on every --resume call — no in-process UUID
@@ -707,9 +707,6 @@ function markTranscriptWrittenElsewhere(account: AccountSessionScope | undefined
 //   provider switches and no orphaned session files.
 //   A forked rebuild takes the fork's new id instead; on the preserved-id
 //   path it deletes the old file once the new one is written and verified.
-//
-// Log strings still say "Case 1/2/3/4" so existing diagnostics (int-cache.sh,
-// int-session-resume.mjs) keep grepping the same anchors.
 export function syncSharedSession(
 	messages: Context["messages"],
 	cwd: string,
@@ -767,7 +764,7 @@ export function syncSharedSession(
 	// routing (restart, account retry).
 	if (sharedSession && incomingFingerprint && isForeignConversation(sharedSession, messages)) {
 		debug(
-			`Case 6 foreign-conversation: fingerprint ${incomingFingerprint.slice(0, 8)} != record ${sharedSession.conversationFingerprint?.slice(0, 8)} ` +
+			`sync foreign-conversation: fingerprint ${incomingFingerprint.slice(0, 8)} != record ${sharedSession.conversationFingerprint?.slice(0, 8)} ` +
 			`(cursor=${sharedSession.cursor}, priors=${priorMessages.length}) — clean one-shot, record untouched`,
 		);
 		debug(`syncResult: path=foreign-one-shot cause=foreign-conversation`);
@@ -787,11 +784,11 @@ export function syncSharedSession(
 		// its stale transcript for good. See history-digest.ts.
 		const prior = batch ? sharedHistoryMatches(sharedSession, messages, batch.promptStart) : undefined;
 		if (batch && prior && !prior.matches) {
-			debug(`Case 7 history-rewritten: Pi's history through prompt start ${batch.promptStart} no longer matches what session ${sharedSession.sessionId.slice(0, 8)} holds (cursor=${sharedSession.cursor}) — rebuilding`);
+			debug(`sync history-rewritten: Pi's history through prompt start ${batch.promptStart} no longer matches what session ${sharedSession.sessionId.slice(0, 8)} holds (cursor=${sharedSession.cursor}) — rebuilding`);
 			digestCause = sharedSession.historyDigest === UNVERIFIED_HISTORY_DIGEST || sharedSession.trailingAssistantDigest === UNVERIFIED_HISTORY_DIGEST ? "unverified-digest" : "digest-mismatch";
 		}
 		if (batch && prior?.matches) {
-			if (!prior.checked) debug(`Case 3: record had no history digest — accepting it once and stamping one`);
+			if (!prior.checked) debug(`sync reuse: record had no history digest — accepting it once and stamping one`);
 			// Read the pre-update cursor first: setSharedSession reassigns the live
 			// binding, so comparing against sharedSession.cursor afterwards would
 			// always be equal and the "advanced past trailing assistant" debug
@@ -815,7 +812,7 @@ export function syncSharedSession(
 			const batching = batch.userMessageCount > 1
 				? `batched ${batch.userMessageCount} consecutive user messages, `
 				: batch.promptStart > cursorBeforeUpdate ? "advanced cursor past trailing assistant, " : "";
-			debug(`Case 3: ${batching}resuming session ${sharedSession.sessionId.slice(0, 8)}, cursor=${batch.promptStart}, account=${accountProfileId ?? "default"}`);
+			debug(`sync reuse: ${batching}resuming session ${sharedSession.sessionId.slice(0, 8)}, cursor=${batch.promptStart}, account=${accountProfileId ?? "default"}`);
 			debug(`syncResult: path=reuse sessionId=${sharedSession.sessionId} cursor=${batch.promptStart} promptUsers=${batch.userMessageCount}`);
 			return {
 				sessionId: sharedSession.sessionId,
@@ -828,7 +825,7 @@ export function syncSharedSession(
 	// REBUILD path. Pi 0.86 carries prompt/tool state as leading system messages;
 	// those messages do not represent prior Claude conversation history.
 	if (priorMessages.every((message) => message.role === "system")) {
-		debug(`Case 1: clean start, ${messages.length} total messages, account=${accountProfileId ?? "default"}`);
+		debug(`sync clean-start: ${messages.length} total messages, account=${accountProfileId ?? "default"}`);
 		debug(`syncResult: path=clean-start cause=clean-start${mark ? ` mark=${mark}` : ""}`);
 		return { sessionId: null, promptStart, sync: { path: "clean-start", cause: "clean-start", ...(mark ? { mark } : {}) } };
 	}
@@ -863,7 +860,7 @@ export function syncSharedSession(
 				sharedSession: sharedSession!, claudeDir, preserveId, cause, mark, previousCursor, incomingFingerprint, promptStart,
 			});
 		}
-		debug(`Case 4: no native prefix to fork from ${previousSessionId.slice(0, 8)} (${plan.reason}) — importing all ${priorMessages.length} pi msgs`);
+		debug(`sync rebuild: no native prefix to fork from ${previousSessionId.slice(0, 8)} (${plan.reason}) — importing all ${priorMessages.length} pi msgs`);
 	}
 	const writeStarted = stepStart();
 	if (preserveId) {
@@ -896,16 +893,16 @@ export function syncSharedSession(
 		...(options.systemNotes ? { systemNotes: true } : {}),
 	});
 	if (replacedSessionId === undefined) {
-		debug(`Case 2: first turn with ${priorMessages.length} prior messages → session ${session.sessionId.slice(0, 8)}, ${session.messages.length} records`);
+		debug(`sync rebuild first-turn: ${priorMessages.length} prior messages → session ${session.sessionId.slice(0, 8)}, ${session.messages.length} records`);
 	} else if (!sameAccount) {
-		debug(`Case 5 account-rotation: ${priorMessages.length} prior messages → new session ${session.sessionId.slice(0, 8)} for account ${accountProfileId ?? "default"} (replaced ${replacedSessionId.slice(0, 8)})`);
+		debug(`sync rebuild account-rotation: ${priorMessages.length} prior messages → new session ${session.sessionId.slice(0, 8)} for account ${accountProfileId ?? "default"} (replaced ${replacedSessionId.slice(0, 8)})`);
 	} else if (preserveId) {
 		const missedCount = priorMessages.length - previousCursor;
-		debug(`Case 4: ${missedCount} missed messages, ${priorMessages.length} total → rewrote session ${session.sessionId.slice(0, 8)} (same id), ${session.messages.length} records`);
+		debug(`sync rebuild: ${missedCount} missed messages, ${priorMessages.length} total → rewrote session ${session.sessionId.slice(0, 8)} (same id), ${session.messages.length} records`);
 	} else if (sharedSession?.inherited) {
-		debug(`Case 4 inherited: ${priorMessages.length} total → new session ${session.sessionId.slice(0, 8)} (left ${previousSessionId!.slice(0, 8)} to the session it came from), ${session.messages.length} records`);
+		debug(`sync rebuild inherited: ${priorMessages.length} total → new session ${session.sessionId.slice(0, 8)} (left ${previousSessionId!.slice(0, 8)} to the session it came from), ${session.messages.length} records`);
 	} else {
-		debug(`Case 4 post-abort: ${priorMessages.length} total → new session ${session.sessionId.slice(0, 8)} (was ${previousSessionId!.slice(0, 8)}, rotated to avoid race with orphan writer, deleted once it exits), ${session.messages.length} records`);
+		debug(`sync rebuild post-abort: ${priorMessages.length} total → new session ${session.sessionId.slice(0, 8)} (was ${previousSessionId!.slice(0, 8)}, rotated to avoid race with orphan writer, deleted once it exits), ${session.messages.length} records`);
 	}
 	debugSessionPaths(`${session.sessionId.slice(0, 8)}`, cwd, session.jsonlPath, claudeDir);
 	const missed = priorMessages.length - previousCursor;
@@ -970,7 +967,7 @@ interface ForkRebuildContext {
 }
 
 /**
- * Case 4 from Claude Code's own records: fork the verified prefix of the old
+ * A same-account rebuild from Claude Code's own records: fork the verified prefix of the old
  * transcript into a new session and import only Pi's messages after it.
  *
  * Nothing reaches the disk until the fork has settled and the shared record
@@ -986,7 +983,7 @@ async function rebuildFromNativePrefix(prefix: NativePrefix, c: ForkRebuildConte
 	const priorMessages = c.messages.slice(0, c.promptStart);
 	const oldId = prefix.oldSessionId.slice(0, 8);
 	const replan = (why: string): SyncResult => {
-		debug(`Case 4: ${why} — syncing again without a fork`);
+		debug(`sync rebuild: ${why} — syncing again without a fork`);
 		return syncSharedSession(c.messages, c.cwd, c.customToolNameToSdk, c.modelId, c.account, { ...c.options, fork: false }) as SyncResult;
 	};
 	let forked: ForkedPrefix | undefined;
@@ -997,7 +994,7 @@ async function rebuildFromNativePrefix(prefix: NativePrefix, c: ForkRebuildConte
 		failure = parseErrorShape(error);
 	}
 	if (c.options.cancelled?.()) {
-		debug(`Case 4: request cancelled while forking ${oldId}; nothing written, record untouched`);
+		debug(`sync rebuild: request cancelled while forking ${oldId}; nothing written, record untouched`);
 		debug(`syncResult: path=rebuild cancelled cause=${c.cause}${c.mark ? ` mark=${c.mark}` : ""}`);
 		return {
 			sessionId: null,
@@ -1064,11 +1061,11 @@ async function rebuildFromNativePrefix(prefix: NativePrefix, c: ForkRebuildConte
 	const forkedLine = `forked ${oldId} up to ${prefix.cutUuid.slice(0, 8)}: ${prefix.piCount}/${priorMessages.length} pi msgs native, appended ${appended}`;
 	const records = `${forked.entries.length} forked + ${tailRecords.length} imported records`;
 	if (c.preserveId) {
-		debug(`Case 4: ${missed} missed messages, ${forkedLine} → new session ${newId} (deleted ${oldId}), ${records}`);
+		debug(`sync rebuild: ${missed} missed messages, ${forkedLine} → new session ${newId} (deleted ${oldId}), ${records}`);
 	} else if (inherited) {
-		debug(`Case 4 inherited: ${forkedLine} → new session ${newId} (left ${oldId} to the session it came from), ${records}`);
+		debug(`sync rebuild inherited: ${forkedLine} → new session ${newId} (left ${oldId} to the session it came from), ${records}`);
 	} else {
-		debug(`Case 4 post-abort: ${forkedLine} → new session ${newId} (old file left to its orphan writer, deleted once it exits), ${records}`);
+		debug(`sync rebuild post-abort: ${forkedLine} → new session ${newId} (old file left to its orphan writer, deleted once it exits), ${records}`);
 	}
 	debugSessionPaths(newId, c.cwd, session.jsonlPath, c.claudeDir);
 	debug(`syncResult: path=rebuild sessionId=${forked.sessionId} priors=${priorMessages.length} ${c.preserveId ? "preserved" : inherited ? "inherited" : "rotated-post-abort"} cause=${c.cause}${c.mark ? ` mark=${c.mark}` : ""} missed=${missed} forked=${prefix.piCount} from=${oldId} forkedRecords=${forked.entries.length} appended=${appended}`);

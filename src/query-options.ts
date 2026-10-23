@@ -111,8 +111,8 @@ export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): Bu
 	const { cwd, requestedModel, queryModel, account, bridgeConfig, systemPrompt, systemPromptOrigin, inheritedSystemPrompt, reasoning, resumeSessionId, mcpServers, claudeExecutable } = input;
 	const providerSettings = bridgeConfig.provider ?? {};
 	const accountScope = accountSessionScope(account);
-	// Whether to expose the Claude account's claude.ai cloud MCP connectors
-	// (Gmail/Calendar/Drive). Enabled via env or config; drives setting-sources,
+	// Whether to expose the Claude account's claude.ai cloud MCP connectors.
+	// Enabled via env or config; drives setting-sources,
 	// tool isolation, and the ENABLE_CLAUDEAI_MCP_SERVERS child-env gate below.
 	const enableCloudMcp = connectorsEnabledFor(bridgeConfig);
 	// Connector WRITE control: read-only by default (writes denied); the one-shot
@@ -184,10 +184,10 @@ export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): Bu
 	// DISABLE_AUTO_COMPACT=1: pi owns context-management and propagates its own
 	// /compact via session_compact (see handler in the extension entry). Letting CC
 	// also autocompact would double-flush the prompt cache and races pi's
-		// threshold with CC's, including CC's anti-thrashing guard.
+	// threshold with CC's, including CC's anti-thrashing guard.
 	// Manual /compact in CC still works (we never invoke it).
 	// When connectors are enabled, allow claude.ai cloud MCP servers so the
-	// authenticated account's Gmail/Calendar/Drive tools load. Default stays "0".
+	// authenticated account's connector tools load. Default stays "0".
 	// CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0: with CLAUDE_AUTO_BACKGROUND_TASKS set,
 	// CC moves an MCP call still running after 120 s (this knob) to a background
 	// task and answers it with a placeholder. The model then ends its turn, the

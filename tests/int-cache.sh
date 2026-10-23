@@ -6,7 +6,7 @@
 #   sub-turns even when the session is reused correctly.
 #
 # Also checks session sync correctness: consecutive same-provider turns must
-# resume the session (Case 3), not rebuild it (Case 4). A rebuild would reset
+# resume the session, not rebuild it. A rebuild would reset
 # prompt caching. This catches the off-by-one cursor bug where pi's post-return
 # assistant message append caused syncSharedSession to see 1 "missed" message.
 

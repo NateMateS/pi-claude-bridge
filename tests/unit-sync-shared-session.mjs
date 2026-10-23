@@ -372,7 +372,7 @@ describe("syncSharedSession foreign-conversation guard (#1001)", () => {
 
 	it("keeps today's behavior for a pre-fingerprint record, and REUSE adopts the anchor", () => {
 		// Single-message foreign context against a legacy record: clean start,
-		// record untouched — exactly today's Case 1.
+		// record untouched — a clean start.
 		const legacy = { sessionId: "sess-legacy", cursor: 40, cwd: CWD };
 		setSharedSession({ ...legacy });
 		const foreignResult = syncSharedSession([user("subagent task")], CWD);

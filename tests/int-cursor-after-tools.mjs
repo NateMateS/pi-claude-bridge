@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Cursor state after a tool-using first turn.
 //
-// When the first provider turn triggers tool calls (Case 1 clean start),
+// When the first provider turn triggers tool calls (a clean start),
 // sharedSession is null throughout, so tool-result cursor tracking never
 // fires. Without the latestCursor fix, the .then handler falls back to the
 // stale closure's context.messages.length (=1), causing a spurious rebuild

@@ -75,14 +75,14 @@ try {
   if (!text1) finish(1, "FAIL: Turn 1 produced no text");
   console.log(`  Response: ${text1.slice(0, 80)}`);
 
-  // Switch to provider — first provider turn with prior history (Case 2)
+  // Switch to provider — first provider turn with prior history (a first-turn rebuild)
   const [bridgeProvider, bridgeModelId] = BRIDGE_MODEL.split("/");
   console.log(`Switching to ${BRIDGE_MODEL}...`);
   await send({ type: "set_model", provider: bridgeProvider, modelId: bridgeModelId });
 
 
   // Turn 2: First provider turn — should see WORD_A from prior non-provider history
-  console.log("Turn 2: First provider turn with prior history (Case 2)...");
+  console.log("Turn 2: First provider turn with prior history (a first-turn rebuild)...");
   const text2 = await promptAndWait(
     `The backup word is '${WORD_B}'. Also, what was the word to remember? Reply with both words separated by a comma.`
   );
@@ -101,13 +101,13 @@ try {
   if (!text3) finish(1, "FAIL: Turn 3 produced no text");
   console.log(`  Response: ${text3.slice(0, 80)}`);
 
-  // Switch back to provider — context includes all prior turns (Case 4)
+  // Switch back to provider — context includes all prior turns (a rebuild)
   console.log(`Switching back to ${BRIDGE_MODEL}...`);
   await send({ type: "set_model", provider: bridgeProvider, modelId: bridgeModelId });
 
 
-  // Turn 4: Provider resumes with missed messages (Case 4)
-  console.log("Turn 4: Provider resume with missed messages (Case 4)...");
+  // Turn 4: Provider resumes with missed messages (a rebuild)
+  console.log("Turn 4: Provider resume with missed messages (a rebuild)...");
   const text4 = await promptAndWait(
     "What were all three words? Reply with just the three words separated by commas."
   );
@@ -139,7 +139,7 @@ try {
   if (!lower6.includes(WORD_C)) finish(1, `FAIL: Turn 6 response missing '${WORD_C}': ${text6}`);
 
   // sessionId stability: sessionId should stay stable across full-import
-  // rebuilds (Case 2 → Case 4 → Case 3). It changes only where a rebuild
+  // rebuilds (first-turn rebuild → rebuild → reuse). It changes only where a rebuild
   // takes a new UUID: the post-abort rebuild does on purpose, to avoid a race
   // with the killed CC subprocess's late interrupt-cleanup writes (which
   // would otherwise append an orphan record at the same path and break the

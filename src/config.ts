@@ -14,7 +14,7 @@ const VALID_EFFORT_LEVELS = new Set<BridgeEffortLevel>(["low", "medium", "high",
 
 /**
  * Per-session control over claude.ai connector WRITE tools when connectors are
- * enabled. `deny` (default) hides Gmail/Calendar/Drive mutating tools so
+ * enabled. `deny` (default) hides connector tools that write, so
  * connector chat sessions are read-only; `allow` exposes them (used only by the
  * one-shot approved-write executor). Reads are always available.
  */
@@ -51,8 +51,8 @@ export interface Config {
 		pathToClaudeCodeExecutable?: string;
 		/**
 		 * Expose the authenticated Claude account's claude.ai cloud MCP
-		 * connectors (Gmail / Google Calendar / Google Drive, etc.) to the model.
-		 * Off by default so Pi owns tool execution and tokens stay lean. Also
+		 * connectors to the model.
+		 * Off by default so Pi owns tool execution. Also
 		 * settable via the CLAUDE_BRIDGE_ENABLE_CONNECTORS env var (env OR config
 		 * enables it). Resolved from USER-scope config and env only — a project's
 		 * checked-in settings cannot enable it (see USER_SCOPE_ONLY_PROVIDER_KEYS).
