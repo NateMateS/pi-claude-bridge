@@ -131,4 +131,16 @@ describe("ToolCallLedger", () => {
 		assert.deepStrictEqual(progress.unmatchedResultIds, ["unknown-result"]);
 		assert.equal(progress.unmatchedResultCount, 1);
 	});
+
+	it("resetQuery leaves no earlier query's result for a new handler to take", () => {
+		calls.queued.set("q1", { toolCallId: "q1", content: [{ type: "text", text: "stale" }] });
+		calls.queued.set("p1", { toolCallId: "p1", content: [{ type: "text", text: "stale parked" }] });
+		calls.parkQueued();
+		calls.queued.set("q1", { toolCallId: "q1", content: [{ type: "text", text: "stale" }] });
+
+		calls.resetQuery();
+
+		assert.equal(calls.takeResult("q1"), undefined);
+		assert.equal(calls.takeResult("p1"), undefined);
+	});
 });
