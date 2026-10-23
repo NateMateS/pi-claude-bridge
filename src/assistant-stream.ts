@@ -84,7 +84,7 @@ function parsePartialJson(input: string, fallback: Record<string, unknown>): Rec
 }
 
 // Both take the query context explicitly (defaulting to the live one) so the
-// completion/teardown closures in index.ts can finalize the stream of the query
+// completion/teardown handlers in query-run.ts can finalize the stream of the query
 // they were created for — after a quarantine the live ctx() is a new query's.
 export function ensureTurnStarted(c: QueryContext = ctx()): void {
 	if (!c.turnStarted && c.currentPiStream && c.turnOutput) {

@@ -3,6 +3,8 @@
 // compaction and branch summaries, an extension's one-shot call, side chat,
 // the subagent watchdog) reaches Claude unchanged, whatever its text says.
 
+import { getCurrentSystemMessage, type Context, type SimpleStreamOptions } from "@earendil-works/pi-ai";
+
 /** Where a request's system prompt came from, as the provider sees it. */
 export interface SystemPromptOrigin {
 	/** The request's replayed `preamble` section ("" if absent) when its system
@@ -15,6 +17,12 @@ export interface SystemPromptOrigin {
 	sessionId?: string;
 	/** The request's `options.cacheRetention`. */
 	cacheRetention?: string;
+}
+
+/** Where the system prompt Pi's system messages in `messages` render came from. */
+export function systemPromptOrigin(messages: Context["messages"], options: SimpleStreamOptions | undefined): SystemPromptOrigin {
+	const sections = getCurrentSystemMessage(messages)?.sections;
+	return { preamble: sections && (sections.preamble ?? ""), sessionId: options?.sessionId, cacheRetention: options?.cacheRetention };
 }
 
 // Session ids of the Pi sessions started in this process, each with its
