@@ -75,7 +75,7 @@ function abandoningQuery(record, options) {
 		const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
 		await client.connect(clientTransport);
 		void client.callTool({ name: "echo", arguments: { id: "t0" }, _meta: { "claudecode/toolUseId": "t0" } }).catch(() => {});
-		while (!ctx().pendingToolCalls.has("t0")) await new Promise((resolve) => setTimeout(resolve, 1));
+		while (!ctx().calls.waiting.has("t0")) await new Promise((resolve) => setTimeout(resolve, 1));
 		yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t0", content: "Claude Code stopped waiting for this call", is_error: true }] } };
 		record.gaveUp.resolve();
 		await gate.promise;
@@ -107,7 +107,7 @@ function handlerWaitingQuery(record, options) {
 		const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
 		await client.connect(clientTransport);
 		record.answer = client.callTool({ name: "echo", arguments: { id: "t0" }, _meta: { "claudecode/toolUseId": "t0" } });
-		while (!ctx().pendingToolCalls.has("t0")) await new Promise((resolve) => setTimeout(resolve, 1));
+		while (!ctx().calls.waiting.has("t0")) await new Promise((resolve) => setTimeout(resolve, 1));
 		await gate.promise;
 	}, () => { record.closed = true; gate.resolve(); });
 }
@@ -176,7 +176,7 @@ describe("compaction while Claude waits for a Pi tool result", () => {
 
 	it("gives the restarted query the real result, and the drain error only to the discarded one", async () => {
 		await withWaitingQuery(async ({ root, record, calls }) => {
-			await waitFor(() => ctx().pendingToolCalls.has("t0"));
+			await waitFor(() => ctx().calls.waiting.has("t0"));
 			onPiHistoryReplaced("session_compact");
 			const events = await collect(streamClaudeAgentSdk(model, { messages: [system, user("summary"), toolCall, toolResult] }, { cwd: root }));
 			assert.equal(calls.length, 2);
@@ -193,7 +193,7 @@ describe("compaction while Claude waits for a Pi tool result", () => {
 
 	it("still fails the waiting handler of a query that ends, saying the query ended", async () => {
 		await withWaitingQuery(async ({ record }) => {
-			await waitFor(() => ctx().pendingToolCalls.has("t0"));
+			await waitFor(() => ctx().calls.waiting.has("t0"));
 			record.release();
 			const answer = await record.answer;
 			assert.equal(answer.isError, true);
@@ -208,7 +208,7 @@ describe("compaction while Claude waits for a Pi tool result", () => {
 				streamClaudeAgentSdk(model, { messages: [system, user("summary"), toolCall, toolResult] }, { cwd: root });
 				assert.equal(record.closed, false);
 				assert.equal(calls.length, 1);
-				assert.equal(ctx().pendingResults.get("t0")?.content[0]?.text, "tool output");
+				assert.equal(ctx().calls.queued.get("t0")?.content[0]?.text, "tool output");
 				record.release();
 				await waitFor(() => ctx().activeQuery === null);
 				assert.equal(__testGetBridgeIntegrityState().sharedSession?.needsRebuild, true);
@@ -238,7 +238,7 @@ describe("compaction while Claude waits for a Pi tool result", () => {
 
 	it("ends the callback on abort without changing the delivered tool-use turn", async () => {
 		await withWaitingQuery(async ({ root, record, calls, opening }) => {
-			await waitFor(() => ctx().pendingToolCalls.has("t0"));
+			await waitFor(() => ctx().calls.waiting.has("t0"));
 			onPiHistoryReplaced("session_compact");
 			// The callback's signal is its own: the query started without one.
 			const abort = new AbortController();

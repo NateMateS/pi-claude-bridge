@@ -9,7 +9,8 @@ import type { query } from "@anthropic-ai/claude-agent-sdk";
 import { reportToolResultMismatch } from "./bridge-state.ts";
 import { flushConnectorCallAudit } from "./connector-audit.ts";
 import { debug } from "./debug.ts";
-import { drainPendingToolCalls, type QueryContext, type ToolCallDrainCause } from "./query-state.ts";
+import type { QueryContext } from "./query-state.ts";
+import type { ToolCallDrainCause } from "./tool-call-ledger.ts";
 
 /** A child transport may throw during close; teardown must still reach its
  *  replacement query or report an error on the stream Pi is waiting for. */
@@ -77,9 +78,9 @@ export function teardownQuery(
 	reportToolResultMismatch(queryCtx, "query teardown", cwd, { forceRotate: cause !== "query-end" });
 	// Drain pending handlers for this query as errors naming the cause —
 	// their results are never coming.
-	const drained = drainPendingToolCalls(queryCtx, cause);
+	const drained = queryCtx.calls.drain(cause);
 	if (drained > 0) debug(`provider: query teardown drained ${drained} waiting MCP handler(s) as errors (cause=${cause})`);
-	queryCtx.pendingResults.clear();
+	queryCtx.calls.queued.clear();
 
 	// Same idea for calls the CHILD owned: one whose result never came back
 	// is recorded as unobserved rather than left silent, so an answer in the

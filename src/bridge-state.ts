@@ -345,13 +345,13 @@ export function reportToolResultMismatch(
 	opts: { expectedInterruption?: boolean; forceRotate?: boolean } = {},
 ): boolean {
 	try {
-		if (queryCtx.reportedToolResultMismatch) return false;
-		const progress = queryCtx.toolResultProgress();
+		if (queryCtx.calls.mismatchReported) return false;
+		const progress = queryCtx.calls.progress();
 		const hasMismatch = progress.expectedCount > 0
 			? progress.unresolvedIds.length > 0 || progress.waitingCount > 0 || progress.queuedCount > 0 || progress.unmatchedResultCount > 0
 			: progress.waitingCount > 0 || progress.queuedCount > 0 || progress.unmatchedResultCount > 0;
 		if (!hasMismatch) return false;
-		queryCtx.reportedToolResultMismatch = true;
+		queryCtx.calls.mismatchReported = true;
 		// The single choke point every mismatch path funnels through (abort,
 		// unmatched result, stream-idle, teardown). A context with no claim on
 		// the shared record (a foreign one-shot or a quarantined query)

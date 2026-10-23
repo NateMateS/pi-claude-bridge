@@ -104,7 +104,7 @@ describe("child-executed tools are never mirrored as Pi tool calls", () => {
 
 		assert.equal(c.turnBlocks.length, 0, "connector call must not become a Pi content block");
 		assert.equal(c.turnSawToolCall, false, "connector call is not a Pi turn boundary");
-		assert.deepEqual(c.turnToolCallIds, [], "Pi owes no result, so nothing is expected back");
+		assert.deepEqual(c.calls.turnIds, [], "Pi owes no result, so nothing is expected back");
 		assert.equal(c.currentPiStream !== null, true, "the Pi turn must stay open");
 		assert.deepEqual(events.map((e) => e.type), ["start"]);
 		assert.equal(c.childExecutedToolCalls.get("toolu_conn"), CONNECTOR_TOOL);
@@ -212,7 +212,7 @@ describe("child-executed tools are never mirrored as Pi tool calls", () => {
 
 		assert.equal(c.turnBlocks.length, 1, "only the Pi tool call is mirrored");
 		assert.equal(c.turnBlocks[0].name, "read");
-		assert.deepEqual(c.turnToolCallIds, ["toolu_pi"]);
+		assert.deepEqual(c.calls.turnIds, ["toolu_pi"]);
 		// The boundary arms the grace timer instead of ending the turn directly
 		// and lets message_stop end it, so message_delta's usage can land first.
 		assert.equal(c.turnSawToolCall, true);
@@ -256,8 +256,8 @@ describe("child-executed tools are never mirrored as Pi tool calls", () => {
 
 		assert.equal(c.turnBlocks.length, 0, "ToolSearch must not become a Pi content block");
 		assert.equal(c.turnSawToolCall, false, "ToolSearch is not a Pi turn boundary");
-		assert.deepEqual(c.turnToolCallIds, [], "Pi owes no result, so nothing can queue in pendingResults");
-		assert.equal(c.pendingResults.size, 0);
+		assert.deepEqual(c.calls.turnIds, [], "Pi owes no result, so nothing can queue in pendingResults");
+		assert.equal(c.calls.queued.size, 0);
 		assert.equal(c.currentPiStream !== null, true, "the Pi turn must stay open");
 		assert.deepEqual(events.map((e) => e.type), ["start"], "the deltas were skipped, not streamed");
 		assert.equal(c.childExecutedStreamIndexes.has(0), true, "the block's stream index is claimed for skipping");
@@ -356,7 +356,7 @@ describe("child-executed tools are never mirrored as Pi tool calls", () => {
 		const assertNoPiCall = (c, committedOutput) => {
 			assert.equal(c.turnBlocks.length, 0);
 			assert.equal(c.turnSawToolCall, false);
-			assert.deepEqual(c.turnToolCallIds, []);
+			assert.deepEqual(c.calls.turnIds, []);
 			assert.equal(c.committedOutput, committedOutput);
 		};
 
@@ -684,7 +684,7 @@ describe("child-executed tool results", () => {
 		});
 
 		// Observation only: nothing is queued for Pi, and no Pi block appears.
-		assert.equal(c.pendingResults.size, 0);
+		assert.equal(c.calls.queued.size, 0);
 		assert.equal(c.turnBlocks.length, 0);
 	});
 
@@ -698,7 +698,7 @@ describe("child-executed tool results", () => {
 			message: { content: [{ type: "tool_result", tool_use_id: "toolu_other", content: "x" }] },
 		});
 
-		assert.equal(c.pendingResults.size, 0);
+		assert.equal(c.calls.queued.size, 0);
 	});
 
 	it("ignores a ToolSearch result even when a connector call is in flight", () => {

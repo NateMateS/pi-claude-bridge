@@ -3,32 +3,25 @@
  * A drained handler must resolve as an ERROR naming the teardown cause — never as
  * a successful result whose text merely says the turn died, which a consumer
  * cannot tell apart from a tool that genuinely returned that string.
- * Uses the real module — no API calls, no extension activation.
+ * Uses the real ledger — no API calls, no extension activation.
  */
 import { describe, it, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { QueryContext, ctx, drainPendingToolCalls, interruptedToolCallResult, resetStack, toolCallDrainCause } from "../src/query-state.js";
+import { ToolCallLedger, interruptedToolCallResult, toolCallDrainCause } from "../src/tool-call-ledger.ts";
 
-// Registers a waiting handler the same way buildMcpServers does: the handler's
+// Registers a waiting handler the way the MCP handler does: the handler's
 // return value IS this promise, so awaiting it is what a real tool call sees.
-function registerWaitingCall(queryCtx, toolCallId, toolName = "read") {
-	return new Promise((resolve) => {
-		queryCtx.pendingToolCalls.set(toolCallId, {
-			toolName,
-			resolve: (result) => {
-				queryCtx.markToolResultResolved(toolCallId);
-				resolve(result);
-			},
-		});
-	});
+function registerWaitingCall(calls, toolCallId, toolName = "read") {
+	return new Promise((resolve) => calls.wait(toolCallId, { toolName, args: {}, resolve }));
 }
 
 describe("pending tool call drain", () => {
-	beforeEach(() => resetStack());
+	let calls;
+	beforeEach(() => { calls = new ToolCallLedger(); });
 
 	it("resolves a waiting call as an error, not a success carrying teardown text", async () => {
-		const waiting = registerWaitingCall(ctx(), "call-1");
-		assert.equal(drainPendingToolCalls(ctx(), "query-end"), 1);
+		const waiting = registerWaitingCall(calls, "call-1");
+		assert.equal(calls.drain("query-end"), 1);
 
 		const result = await waiting;
 		assert.equal(result.isError, true, "drained tool call must be marked as an error");
@@ -37,8 +30,8 @@ describe("pending tool call drain", () => {
 	});
 
 	it("names the abort cause distinctly from a plain query end", async () => {
-		const waiting = registerWaitingCall(ctx(), "call-abort");
-		assert.equal(drainPendingToolCalls(ctx(), "abort"), 1);
+		const waiting = registerWaitingCall(calls, "call-abort");
+		assert.equal(calls.drain("abort"), 1);
 
 		const result = await waiting;
 		assert.equal(result.isError, true);
@@ -47,8 +40,8 @@ describe("pending tool call drain", () => {
 	});
 
 	it("names the stream-idle timeout cause distinctly", async () => {
-		const waiting = registerWaitingCall(ctx(), "call-idle");
-		assert.equal(drainPendingToolCalls(ctx(), "stream-idle-timeout"), 1);
+		const waiting = registerWaitingCall(calls, "call-idle");
+		assert.equal(calls.drain("stream-idle-timeout"), 1);
 
 		const result = await waiting;
 		assert.equal(result.isError, true);
@@ -66,33 +59,17 @@ describe("pending tool call drain", () => {
 		assert.equal(texts.size, 4, "each teardown cause must produce its own message");
 	});
 
-	it("drains every waiting handler, clears the map, and marks them resolved", async () => {
-		const first = registerWaitingCall(ctx(), "call-a", "read");
-		const second = registerWaitingCall(ctx(), "call-b", "grep");
+	it("drains every waiting handler and leaves none waiting", async () => {
+		const first = registerWaitingCall(calls, "call-a", "read");
+		const second = registerWaitingCall(calls, "call-b", "grep");
 
-		assert.equal(drainPendingToolCalls(ctx(), "abort"), 2);
-		assert.equal(ctx().pendingToolCalls.size, 0);
+		assert.equal(calls.drain("abort"), 2);
+		assert.equal(calls.waiting.size, 0);
 		for (const result of await Promise.all([first, second])) assert.equal(result.isError, true);
-		assert.ok(ctx().resolvedToolResultIds.has("call-a"));
-		assert.ok(ctx().resolvedToolResultIds.has("call-b"));
 	});
 
 	it("is a no-op with nothing waiting", () => {
-		assert.equal(drainPendingToolCalls(ctx(), "query-end"), 0);
-	});
-
-	it("is scoped to the context it is given and leaves other queries alone", async () => {
-		const other = new QueryContext();
-		let otherResolved = false;
-		void registerWaitingCall(other, "other-call").then(() => { otherResolved = true; });
-		const mine = registerWaitingCall(ctx(), "my-call");
-
-		assert.equal(drainPendingToolCalls(ctx(), "query-end"), 1);
-		await mine;
-		await new Promise((resolve) => setImmediate(resolve));
-
-		assert.equal(otherResolved, false, "another query's handlers must not be drained");
-		assert.equal(other.pendingToolCalls.size, 1);
+		assert.equal(calls.drain("query-end"), 0);
 	});
 });
 

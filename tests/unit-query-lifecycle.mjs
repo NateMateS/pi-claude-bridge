@@ -129,7 +129,7 @@ describe("a prompt sent right after an abort", () => {
 		const abort = new AbortController();
 		const opening = await collect(streamClaudeAgentSdk(model, { messages: [system, user("run echo")] }, { cwd: root, signal: abort.signal }));
 		assert.equal(opening.at(-1)?.type, "done");
-		await waitFor(() => ctx().pendingToolCalls.size === 1, "the MCP handler to wait on Pi");
+		await waitFor(() => ctx().calls.waiting.size === 1, "the MCP handler to wait on Pi");
 		const abortedCtx = ctx();
 
 		abort.abort();
@@ -196,11 +196,11 @@ describe("a Claude Code child that stops responding", () => {
 		});
 		const opening = await collect(streamClaudeAgentSdk(model, { messages: [system, user("run echo")] }, { cwd: root }));
 		assert.equal(opening.at(-1)?.type, "done");
-		await waitFor(() => ctx().pendingToolCalls.size === 1, "the MCP handler to wait on Pi");
+		await waitFor(() => ctx().calls.waiting.size === 1, "the MCP handler to wait on Pi");
 		// Pi executing the tool: far longer than the idle timeout.
 		await sleep(200);
 		assert.notEqual(ctx().activeQuery, null, "an outstanding tool call must not be timed out");
-		assert.equal(ctx().pendingToolCalls.size, 1);
+		assert.equal(ctx().calls.waiting.size, 1);
 
 		const delivered = await collect(streamClaudeAgentSdk(model, { messages: [system, user("run echo"), toolCall, echoResult] }, { cwd: root }));
 		assert.equal((await record.handlerResult).content[0].text, "tool output");
@@ -234,7 +234,7 @@ describe("a Claude Code child that stops responding", () => {
 		});
 		const abort = new AbortController();
 		await collect(streamClaudeAgentSdk(model, { messages: [system, user("run echo")] }, { cwd: root, signal: abort.signal }));
-		await waitFor(() => ctx().pendingToolCalls.size === 1, "the MCP handler to wait on Pi");
+		await waitFor(() => ctx().calls.waiting.size === 1, "the MCP handler to wait on Pi");
 		const abortedCtx = ctx();
 
 		abort.abort();

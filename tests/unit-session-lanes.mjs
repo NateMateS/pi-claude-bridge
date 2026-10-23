@@ -375,20 +375,20 @@ describe("provider request session lanes", () => {
 		assert.ok(bEvents.some((event) => event.type === "done" && event.reason === "toolUse"), "B reached its tool turn");
 		assert.ok(runInRequestLane("A", () => ctx().activeQuery), "A still active");
 		assert.ok(runInRequestLane("B", () => ctx().activeQuery), "B still active");
-		assert.equal(runInRequestLane("A", () => ctx().hasRecordedToolCall("call-A")), true);
-		assert.equal(runInRequestLane("A", () => ctx().hasRecordedToolCall("call-B")), false);
-		assert.equal(runInRequestLane("B", () => ctx().hasRecordedToolCall("call-B")), true);
+		assert.equal(runInRequestLane("A", () => ctx().calls.hasRecorded("call-A")), true);
+		assert.equal(runInRequestLane("A", () => ctx().calls.hasRecorded("call-B")), false);
+		assert.equal(runInRequestLane("B", () => ctx().calls.hasRecorded("call-B")), true);
 
 		// Pi delivers B's result on lane B: queued for B's handler, invisible to A.
 		assert.ok(streamWithPrompt(toolLoopContext("B"), { sessionId: "B" }));
-		assert.equal(runInRequestLane("B", () => ctx().pendingResults.has("call-B")), true, "B queued its own result");
-		assert.equal(runInRequestLane("A", () => ctx().pendingResults.size), 0, "A untouched by B's delivery");
+		assert.equal(runInRequestLane("B", () => ctx().calls.queued.has("call-B")), true, "B queued its own result");
+		assert.equal(runInRequestLane("A", () => ctx().calls.queued.size), 0, "A untouched by B's delivery");
 		assert.equal(runInRequestLane("A", () => ctx().activeQuery !== null), true, "A still active after B's delivery");
 
 		// A result carrying B's call id delivered on lane A is refused, not applied.
 		assert.ok(streamWithPrompt(toolLoopContext("A", "B", "misrouted"), { sessionId: "A" }));
-		assert.equal(runInRequestLane("A", () => ctx().pendingResults.has("call-B")), false, "A refuses a foreign call id");
-		assert.equal(runInRequestLane("B", () => ctx().pendingResults.get("call-B")?.content?.[0]?.text), "B-output", "B's queued result is intact");
+		assert.equal(runInRequestLane("A", () => ctx().calls.queued.has("call-B")), false, "A refuses a foreign call id");
+		assert.equal(runInRequestLane("B", () => ctx().calls.queued.get("call-B")?.content?.[0]?.text), "B-output", "B's queued result is intact");
 
 		for (const gate of gates.values()) gate.resolve();
 		await new Promise((resolve) => setTimeout(resolve, 30));

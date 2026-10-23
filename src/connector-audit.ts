@@ -19,7 +19,8 @@
 
 import { getExtensionApi } from "./bridge-state.ts";
 import { debug } from "./debug.ts";
-import type { QueryContext, ToolCallDrainCause } from "./query-state.ts";
+import type { QueryContext } from "./query-state.ts";
+import type { ToolCallDrainCause } from "./tool-call-ledger.ts";
 
 export const CONNECTOR_CALL_CUSTOM_TYPE = "claude-bridge-connector-call";
 

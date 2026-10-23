@@ -22,12 +22,12 @@ let notifications;
 function makeMismatchContext() {
 	const queryCtx = new QueryContext();
 	queryCtx.activeQuery = { id: "query" };
-	queryCtx.recordToolCall("t0", "read", { path: "safe.txt" });
-	queryCtx.recordToolCall("t1", "bash", { command: "echo should-not-leak" });
-	queryCtx.markToolResultDelivered("t0");
-	queryCtx.markToolResultResolved("t0");
-	queryCtx.markToolResultDelivered("t1");
-	queryCtx.pendingResults.set("t1", { toolCallId: "t1", content: [{ type: "text", text: "queued" }] });
+	queryCtx.calls.record("t0", "read", { path: "safe.txt" });
+	queryCtx.calls.record("t1", "bash", { command: "echo should-not-leak" });
+	queryCtx.calls.markDelivered("t0");
+	queryCtx.calls.markResolved("t0");
+	queryCtx.calls.markDelivered("t1");
+	queryCtx.calls.queued.set("t1", { toolCallId: "t1", content: [{ type: "text", text: "queued" }] });
 	return queryCtx;
 }
 
@@ -156,17 +156,17 @@ describe("integrity entries persisted to the pi session", () => {
 
 	it("reaping stale queued results parks them consumably, diags, persists and tells the agent with agent notices on, without a TUI warning", () => withAgentNotices(() => {
 		const queryCtx = new QueryContext();
-		queryCtx.recordToolCall("bash-lost", "bash", { command: "echo should-not-leak" });
-		queryCtx.pendingResults.set("bash-lost", { toolCallId: "bash-lost", content: [{ type: "text", text: "should-not-leak" }] });
+		queryCtx.calls.record("bash-lost", "bash", { command: "echo should-not-leak" });
+		queryCtx.calls.queued.set("bash-lost", { toolCallId: "bash-lost", content: [{ type: "text", text: "should-not-leak" }] });
 		queryCtx.resetToolTracking();
 
 		runInRequestLane("integrity-reap", () => reapStaleQueuedResults(queryCtx));
 
-		assert.equal(queryCtx.pendingResults.size, 0);
+		assert.equal(queryCtx.calls.queued.size, 0);
 		// Parked, not destroyed: a handler firing after the boundary still gets
 		// its real result.
-		assert.equal(queryCtx.reapedResults.size, 1);
-		assert.equal(queryCtx.reapedResults.get("bash-lost").content[0].text, "should-not-leak");
+		assert.equal(queryCtx.calls.parked.size, 1);
+		assert.equal(queryCtx.calls.parked.get("bash-lost").content[0].text, "should-not-leak");
 		const diag = readDiagEntries();
 		assert.equal(diag.length, 1);
 		assert.equal(diag[0].label, "stale_queued_tool_results_parked");

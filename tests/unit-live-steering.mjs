@@ -99,7 +99,7 @@ function installFakeClaudeCode(turns, { abandon = false, writeFails = false } = 
 							return result;
 						});
 						if (abandon) {
-							await waitFor(() => runInRequestLane(LANE, () => ctx().pendingToolCalls.has(id)), `the ${id} handler`);
+							await waitFor(() => runInRequestLane(LANE, () => ctx().calls.waiting.has(id)), `the ${id} handler`);
 							content.push({ type: "tool_result", tool_use_id: id, content: "Claude Code stopped waiting for this call", is_error: true });
 							late.push(call);
 							continue;

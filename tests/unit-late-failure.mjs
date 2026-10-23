@@ -133,7 +133,7 @@ describe("a terminal failure after the tool turn reached Pi", () => {
 		const { history, executions } = await runPiTurn(sessionId, closed, gate.resolve, () => {
 			// As noteAbandonedToolCalls records it when Claude Code answers the
 			// call itself (a CC-side limit) while Pi still runs it.
-			runInRequestLane(sessionId, () => ctx().abandonedToolCalls.set("call-1", { toolName: "mytool", reason: "timed out" }));
+			runInRequestLane(sessionId, () => ctx().calls.abandoned.set("call-1", { toolName: "mytool", reason: "timed out" }));
 		});
 		assertReportedOnce(history, executions, "API Error: 500 internal server error");
 	});

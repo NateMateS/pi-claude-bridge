@@ -78,7 +78,7 @@ function installFakeClaudeCode() {
 				yield { type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 5 } } };
 				yield { type: "stream_event", event: { type: "message_stop" } };
 				const late = client.callTool({ name: SLOW.name, arguments: {}, _meta: { "claudecode/toolUseId": "t1" } });
-				await waitFor(() => runInRequestLane(LANE, () => ctx().pendingToolCalls.has("t1")), "the t1 handler");
+				await waitFor(() => runInRequestLane(LANE, () => ctx().calls.waiting.has("t1")), "the t1 handler");
 				yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "Claude Code stopped waiting for this call", is_error: true }] } };
 				observed.abandoned.resolve();
 				await Promise.race([late, closing.promise]);

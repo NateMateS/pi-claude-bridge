@@ -15,18 +15,10 @@ import { currentPiSession, noteAnomaly } from "./agent-notice.ts";
 import type { McpResult } from "./extract-tool-results.ts";
 import { UNVERIFIED_HISTORY_DIGEST } from "./history-digest.ts";
 import { slashLed } from "./user-prompt.ts";
-import { drainStrandedToolCalls, type DeferredUserMessage, type QueryContext } from "./query-state.ts";
+import type { DeferredUserMessage, QueryContext } from "./query-state.ts";
 import { abortSdkQuery } from "./query-teardown.ts";
 
 const STEERING_DELIVERY_FAILED_MESSAGE = "Claude bridge could not deliver steering to Claude Code. Retry to rebuild from Pi history.";
-
-/** Whether `id` answers a call this query registered or handed to Pi. A
- *  forwarded id is always legitimate even after the per-message records
- *  reset — Pi only answers calls it was handed (steer-split results land here
- *  after a boundary wiped the turn records). */
-export function answersKnownCall(queryCtx: QueryContext, id: string | undefined): id is string {
-	return Boolean(id) && (queryCtx.hasRecordedToolCall(id) || queryCtx.forwardedToolCallIds.has(id!));
-}
 
 /** Resolve waiting MCP handlers with `allResults` (or queue a result whose
  *  handler has not fired yet). A result for no registered call is refused and
@@ -37,17 +29,17 @@ export function resolveToolResults(queryCtx: QueryContext, allResults: McpResult
 	const unmatchedResultIds: string[] = [];
 	for (const result of allResults) {
 		const id = result.toolCallId;
-		if (id && !answersKnownCall(queryCtx, id)) {
-			queryCtx.markToolResultUnmatched(id);
+		if (id && !queryCtx.calls.knows(id)) {
+			queryCtx.calls.markUnmatched(id);
 			unmatchedResultIds.push(id);
 			debug(`ERROR: tool result [${id}] has no registered tool_call id; refusing to queue or deliver`);
 			continue;
 		}
-		queryCtx.markToolResultDelivered(id);
-		if (id && queryCtx.pendingToolCalls.has(id)) {
-			const pending = queryCtx.pendingToolCalls.get(id)!;
-			queryCtx.pendingToolCalls.delete(id);
-			const abandoned = queryCtx.abandonedToolCalls.get(id);
+		queryCtx.calls.markDelivered(id);
+		if (id && queryCtx.calls.waiting.has(id)) {
+			const pending = queryCtx.calls.waiting.get(id)!;
+			queryCtx.calls.waiting.delete(id);
+			const abandoned = queryCtx.calls.abandoned.get(id);
 			if (abandoned) {
 				// Claude Code answered this call itself earlier (noteAbandonedToolCalls
 				// told the user); the SDK discards this late answer.
@@ -65,15 +57,15 @@ export function resolveToolResults(queryCtx: QueryContext, allResults: McpResult
 				pending.resolve(result);
 			}
 		} else if (id) {
-			queryCtx.pendingResults.set(id, result);
-			debug(`provider: queued result [${id}] (${queryCtx.pendingResults.size} pending)`);
+			queryCtx.calls.queued.set(id, result);
+			debug(`provider: queued result [${id}] (${queryCtx.calls.queued.size} pending)`);
 		} else {
 			debug(`WARNING: tool result without toolCallId, cannot match`);
 		}
-		if (queryCtx.pendingToolCalls.size > 0 && queryCtx.pendingResults.size > 0) {
+		if (queryCtx.calls.waiting.size > 0 && queryCtx.calls.queued.size > 0) {
 			// Legitimate under staggered SDK invocation (a waiting steer-split
 			// handler while a sibling's result queues) — informational only.
-			debug(`note: handlers and queued results coexist: handlers=${queryCtx.pendingToolCalls.size} results=${queryCtx.pendingResults.size}`);
+			debug(`note: handlers and queued results coexist: handlers=${queryCtx.calls.waiting.size} results=${queryCtx.calls.queued.size}`);
 		}
 	}
 	if (unmatchedResultIds.length > 0) {
@@ -82,30 +74,24 @@ export function resolveToolResults(queryCtx: QueryContext, allResults: McpResult
 			content: [{ type: "text", text: `Claude bridge internal error: ${unmatchedResultIds.length} tool result(s) did not match any registered tool_call id. The turn was stopped to avoid delivering tool output to the wrong call. Unmatched ids: ${unmatchedResultIds.slice(0, 8).join(", ")}${unmatchedResultIds.length > 8 ? ", ..." : ""}` }],
 			isError: true,
 		};
-		for (const [pendingId, pending] of queryCtx.pendingToolCalls) {
-			// The model is told these calls were stopped; an unforwarded one must
-			// never be dispatched by a later replay behind that message’s back.
-			if (!queryCtx.forwardedToolCallIds.has(pendingId)) queryCtx.deadToolCallIds.add(pendingId);
-			pending.resolve(errorResult);
-		}
-		queryCtx.pendingToolCalls.clear();
+		queryCtx.calls.failWaiting(errorResult);
 		reportToolResultMismatch(queryCtx, "unmatched tool result", cwd);
 	}
-	if (queryCtx.pendingToolCalls.size > 0) {
+	if (queryCtx.calls.waiting.size > 0) {
 		// A waiting handler whose call never reached Pi can never be answered —
 		// fail it now with a retryable error instead of letting the SDK await it
 		// indefinitely.
 		// Forwarded-but-unanswered handlers stay: steer-split batches legitimately
 		// deliver their results in a later callback.
-		const stranded = drainStrandedToolCalls(queryCtx);
+		const stranded = queryCtx.calls.drainStranded();
 		if (stranded.length > 0) {
 			const names = stranded.map((entry) => entry.toolName).join(", ");
 			debug(`provider: failed ${stranded.length} stranded MCP handler(s) never forwarded to Pi: ${names}`);
 			appendIntegrityEntry("tool_handlers_stranded", { count: stranded.length, stranded });
 		}
-		if (queryCtx.pendingToolCalls.size > 0) {
-			debug(`WARNING: ${queryCtx.pendingToolCalls.size} MCP handlers still waiting after delivering ${allResults.length} results`);
-			safeNotify(`Claude bridge: ${queryCtx.pendingToolCalls.size} tool handler(s) still waiting — provider may be stuck`, "warning");
+		if (queryCtx.calls.waiting.size > 0) {
+			debug(`WARNING: ${queryCtx.calls.waiting.size} MCP handlers still waiting after delivering ${allResults.length} results`);
+			safeNotify(`Claude bridge: ${queryCtx.calls.waiting.size} tool handler(s) still waiting — provider may be stuck`, "warning");
 		}
 	}
 }

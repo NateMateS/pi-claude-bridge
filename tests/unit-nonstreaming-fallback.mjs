@@ -328,11 +328,11 @@ describe("discarding an abandoned attempt", () => {
 			["text", "Reading the log."],
 			["toolCall", "toolu_b", { command: "ls" }],
 		]);
-		assert.ok(c.deadToolCallIds.has("toolu_cut"), "the partial call can never be forwarded later");
-		assert.ok(c.deadToolCallIds.has("toolu_done"), "nor the completed one");
-		assert.ok(!c.forwardedToolCallIds.has("toolu_cut"), "and is never forwarded");
-		assert.ok(!c.forwardedToolCallIds.has("toolu_done") && c.forwardedToolCallIds.has("toolu_b"));
-		assert.deepEqual(c.turnToolCallIds, ["toolu_b"], "no dropped call is expected to produce a result");
+		assert.ok(c.calls.dead.has("toolu_cut"), "the partial call can never be forwarded later");
+		assert.ok(c.calls.dead.has("toolu_done"), "nor the completed one");
+		assert.ok(!c.calls.forwarded.has("toolu_cut"), "and is never forwarded");
+		assert.ok(!c.calls.forwarded.has("toolu_done") && c.calls.forwarded.has("toolu_b"));
+		assert.deepEqual(c.calls.turnIds, ["toolu_b"], "no dropped call is expected to produce a result");
 		assert.deepEqual(integrity, []);
 		const { snapshot } = encodeLikePi(events.filter((event) => event.type !== "stream_end"));
 		assert.deepEqual(snapshot.content.map((block) => block.id ?? block.type), ["toolu_done", "toolu_cut", "thinking", "text", "toolu_b"], "Pi's frames stay append-only");

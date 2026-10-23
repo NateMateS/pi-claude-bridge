@@ -29,7 +29,7 @@ describe("assistant tool-use boundary fallback", () => {
 		const events = installFakeStream();
 		c.turnSawStreamEvent = true;
 		c.turnSawToolCall = true;
-		c.turnToolCallIds = ["toolu_1"];
+		c.calls.turnIds = ["toolu_1"];
 		c.turnBlocks.push({
 			type: "toolCall",
 			id: "toolu_1",
@@ -56,7 +56,7 @@ describe("assistant tool-use boundary fallback", () => {
 		// what carries the message's real output-token count.
 		assert.ok(c.currentPiStream, "boundary must not end the stream directly");
 		assert.ok(c.scheduledToolUseEnd, "boundary arms the grace timer");
-		assert.deepEqual(c.turnToolCallIds, ["toolu_1"]);
+		assert.deepEqual(c.calls.turnIds, ["toolu_1"]);
 		assert.equal(c.turnBlocks.length, 1, "must not duplicate streamed tool call block");
 		assert.equal(c.turnBlocks[0].arguments.command, "echo hi");
 		assert.ok(!("partialJson" in c.turnBlocks[0]), "partial JSON should be finalized");
@@ -97,7 +97,7 @@ describe("assistant tool-use boundary fallback", () => {
 
 		assert.ok(c.currentPiStream, "boundary defers the end to message_stop");
 		assert.ok(c.scheduledToolUseEnd, "boundary arms the grace timer");
-		assert.deepEqual(c.turnToolCallIds, ["toolu_missing"]);
+		assert.deepEqual(c.calls.turnIds, ["toolu_missing"]);
 		assert.equal(c.turnBlocks.length, 1);
 		assert.equal(c.turnBlocks[0].name, "read");
 		assert.equal(c.turnBlocks[0].arguments.path, "README.md");
@@ -143,7 +143,7 @@ describe("assistant tool-use boundary fallback", () => {
 		c.turnSawStreamEvent = true;
 		c.turnSawToolCall = true;
 		c.currentPiStream = null;
-		c.recordToolCall("toolu_streamed", "bash", { command: "echo first", timeout: 120 });
+		c.calls.record("toolu_streamed", "bash", { command: "echo first", timeout: 120 });
 		c.turnBlocks.push({
 			type: "toolCall",
 			id: "toolu_streamed",
@@ -175,7 +175,7 @@ describe("assistant tool-use boundary fallback", () => {
 		]));
 
 		assert.equal(c.currentPiStream, null);
-		assert.deepEqual(c.turnToolCallIds, ["toolu_streamed", "toolu_missing_after_stop"]);
+		assert.deepEqual(c.calls.turnIds, ["toolu_streamed", "toolu_missing_after_stop"]);
 		// Ids are recorded (claims and result matching need them), but the content
 		// array is NOT appended to: after endToolUseTurn it is the message Pi
 		// already holds by reference, and a push would land a call in a delivered
@@ -343,13 +343,13 @@ describe("no-stream-events fallback: same-message re-yields", () => {
 		};
 
 		processAssistantMessage(msg, model, new Map([["mcp__custom-tools__bash", "bash"]]));
-		const claim = c.claimToolCall("bash", { command: "echo hi", timeout: 120 });
+		const claim = c.calls.claim("bash", { command: "echo hi", timeout: 120 });
 		assert.equal(claim.toolCallId, "toolu_dup");
 
 		processAssistantMessage(msg, model, new Map([["mcp__custom-tools__bash", "bash"]]));
 
 		assert.equal(c.turnBlocks.filter((b) => b.type === "toolCall").length, 1, "no duplicate toolCall block");
 		assert.equal(events.filter((e) => e.type === "toolcall_start").length, 1);
-		assert.equal(c.claimedToolCallIds.has("toolu_dup"), true, "same-message re-yield must not wipe claim state");
+		assert.equal(c.calls.claim("bash", { command: "echo hi", timeout: 120 }).match, "none", "same-message re-yield must not wipe claim state");
 	});
 });

@@ -26,10 +26,10 @@ import assert from "node:assert/strict";
 
 function registerWaitingCall(queryCtx, toolCallId, toolName = "read") {
 	return new Promise((resolve) => {
-		queryCtx.pendingToolCalls.set(toolCallId, {
+		queryCtx.calls.waiting.set(toolCallId, {
 			toolName,
 			resolve: (result) => {
-				queryCtx.markToolResultResolved(toolCallId);
+				queryCtx.calls.markResolved(toolCallId);
 				resolve(result);
 			},
 		});
@@ -43,14 +43,14 @@ describe("teardownQuery", () => {
 		const queryCtx = ctx();
 		const sdkQuery = { id: "sdk-query" };
 		queryCtx.activeQuery = sdkQuery;
-		queryCtx.recordToolCall("call-1", "read", { path: "a" });
+		queryCtx.calls.record("call-1", "read", { path: "a" });
 		const waiting = registerWaitingCall(queryCtx, "call-1");
-		queryCtx.pendingResults.set("call-2", { content: [], isError: false });
+		queryCtx.calls.queued.set("call-2", { content: [], isError: false });
 
 		assert.equal(teardownQuery(queryCtx, sdkQuery, "query-end", "/tmp"), true);
 		assert.equal(queryCtx.activeQuery, null);
-		assert.equal(queryCtx.pendingToolCalls.size, 0);
-		assert.equal(queryCtx.pendingResults.size, 0);
+		assert.equal(queryCtx.calls.waiting.size, 0);
+		assert.equal(queryCtx.calls.queued.size, 0);
 		const result = await waiting;
 		assert.equal(result.isError, true);
 	});
@@ -63,7 +63,7 @@ describe("teardownQuery", () => {
 
 		assert.equal(teardownQuery(queryCtx, { id: "original" }, "query-end", "/tmp"), false);
 		assert.equal(queryCtx.activeQuery, replacement);
-		assert.equal(queryCtx.pendingToolCalls.size, 1);
+		assert.equal(queryCtx.calls.waiting.size, 1);
 	});
 
 	it("a quarantined query drains its OWN handlers, not the next query's on the lane's new context", async () => {
@@ -73,13 +73,13 @@ describe("teardownQuery", () => {
 		const aborted = ctx();
 		const abortedQuery = { id: "aborted-query" };
 		aborted.activeQuery = abortedQuery;
-		aborted.recordToolCall("aborted-call", "bash", { cmd: "ls" });
+		aborted.calls.record("aborted-call", "bash", { cmd: "ls" });
 		const abortedWaiting = registerWaitingCall(aborted, "aborted-call", "bash");
 
 		detachContext(aborted);
 		const next = ctx();
 		next.activeQuery = { id: "next-query" };
-		next.recordToolCall("next-call", "read", { path: "b" });
+		next.calls.record("next-call", "read", { path: "b" });
 		registerWaitingCall(next, "next-call");
 
 		assert.equal(teardownQuery(aborted, abortedQuery, "abort", "/tmp"), true);
@@ -92,7 +92,7 @@ describe("teardownQuery", () => {
 
 		// The next query is untouched and still the live context.
 		assert.equal(ctx(), next);
-		assert.equal(next.pendingToolCalls.size, 1);
+		assert.equal(next.calls.waiting.size, 1);
 		assert.notEqual(next.activeQuery, null);
 	});
 });
@@ -118,7 +118,7 @@ describe("teardownQuery shared-record gating (#1001)", () => {
 	const teardownWithUnresolvedCall = async (queryCtx, cause) => {
 		const sdkQuery = { id: "sdk-query" };
 		queryCtx.activeQuery = sdkQuery;
-		queryCtx.recordToolCall("call-1", "bash", { cmd: "ls" });
+		queryCtx.calls.record("call-1", "bash", { cmd: "ls" });
 		const waiting = registerWaitingCall(queryCtx, "call-1", "bash");
 		assert.equal(teardownQuery(queryCtx, sdkQuery, cause, "/tmp"), true);
 		const result = await waiting;
@@ -133,7 +133,7 @@ describe("teardownQuery shared-record gating (#1001)", () => {
 
 		await teardownWithUnresolvedCall(queryCtx, "abort");
 
-		assert.equal(queryCtx.reportedToolResultMismatch, true, "the mismatch is still reported (diagnostics keep flowing)");
+		assert.equal(queryCtx.calls.mismatchReported, true, "the mismatch is still reported (diagnostics keep flowing)");
 		assert.deepEqual(
 			__testGetBridgeIntegrityState().sharedSession,
 			record,

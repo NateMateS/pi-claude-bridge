@@ -144,7 +144,7 @@ function settleReportedToolCalls(message: unknown, queryCtx: QueryContext): void
 	const ids: string[] = [];
 	for (const block of content) {
 		const id = block?.type === "tool_result" ? block.tool_use_id : undefined;
-		if (typeof id === "string" && queryCtx.forwardedToolCallIds.has(id) && !queryCtx.settledInvocationIds.has(id)) ids.push(id);
+		if (typeof id === "string" && queryCtx.calls.forwarded.has(id) && !queryCtx.calls.settled.has(id)) ids.push(id);
 	}
 	if (ids.length > 0) {
 		debug(`consumeQuery: Claude Code finished forwarded call(s) ${ids.join(",")}`);
@@ -153,7 +153,7 @@ function settleReportedToolCalls(message: unknown, queryCtx: QueryContext): void
 }
 
 /** Claude Code reports a call's tool_result only after the call is answered,
- *  and the bridge removes a handler from pendingToolCalls before answering it.
+ *  and the bridge removes a handler from `calls.waiting` before answering it.
  *  A reported id still pending therefore means Claude Code answered the call
  *  itself (a CC-side limit gave up on it) while Pi is still running the tool.
  *  Pi's result can no longer reach Claude, so say so now instead of losing it
@@ -164,8 +164,8 @@ function noteAbandonedToolCalls(message: unknown, queryCtx: QueryContext): void 
 	if (!Array.isArray(content)) return;
 	for (const block of content) {
 		const id = block?.type === "tool_result" ? block.tool_use_id : undefined;
-		if (typeof id !== "string" || queryCtx.abandonedToolCalls.has(id)) continue;
-		const pending = queryCtx.pendingToolCalls.get(id);
+		if (typeof id !== "string" || queryCtx.calls.abandoned.has(id)) continue;
+		const pending = queryCtx.calls.waiting.get(id);
 		if (!pending) continue;
 		const raw = block.content;
 		// Logged on purpose: the call is still pending, so Pi never answered it
@@ -175,7 +175,7 @@ function noteAbandonedToolCalls(message: unknown, queryCtx: QueryContext): void 
 			? raw
 			: Array.isArray(raw) ? raw.map((part: { text?: unknown }) => typeof part?.text === "string" ? part.text : "").join(" ") : "";
 		const reason = text.trim().slice(0, 200) || "no reason given";
-		queryCtx.abandonedToolCalls.set(id, { toolName: pending.toolName, reason });
+		queryCtx.calls.abandoned.set(id, { toolName: pending.toolName, reason });
 		debug(`consumeQuery: Claude Code gave up on ${pending.toolName} [${id}] while Pi is still running it: ${reason}`);
 		diagDump("tool_call_abandoned_by_claude_code", { id, toolName: pending.toolName, reason });
 		noteAnomaly("tool_call_abandoned_by_claude_code");

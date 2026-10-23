@@ -12,13 +12,12 @@ import type { query } from "@anthropic-ai/claude-agent-sdk";
 import type { AssistantMessage, AssistantMessageEventStream, Context, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { isConnectorTool } from "./connectors.ts";
 import { lastConversationIndex } from "./convert.ts";
-import type { McpResult } from "./extract-tool-results.ts";
 import { currentRequestLaneId } from "./request-lane.ts";
-import { debug, diagDump } from "./debug.ts";
-import { noteAnomaly } from "./agent-notice.ts";
+import { debug } from "./debug.ts";
 import type { RequestTiming, StepTotals } from "./request-timing.ts";
 import type { ServedToolServer, ServedToolUpdate } from "./served-tools.ts";
 import type { SystemNotes } from "./system-notes.ts";
+import { ToolCallLedger } from "./tool-call-ledger.ts";
 import { UserMessageLedger } from "./user-message-ledger.ts";
 
 /** A mid-query user run captured for replay after the active query ends.
@@ -52,147 +51,6 @@ export function summarizeDroppedUserMessages(site: string, dropped: DeferredUser
 	};
 }
 
-interface PendingToolCall {
-	toolName: string;
-	/** The MCP invocation's schema-validated arguments. The SDK hands the handler
-	 *  the COMPLETE input, so this is the authoritative copy — the grace-timer
-	 *  finalize settles a still-partial streamed block from here instead of from
-	 *  its truncated partial JSON (a `{}` settle would make Pi execute
-	 *  empty-argument calls). */
-	args: Record<string, unknown>;
-	/** `QueryContext.callbackGeneration` at registration. A handler from an older
-	 *  generation whose id was never forwarded to Pi can never be answered — see
-	 *  drainStrandedToolCalls. */
-	generation: number;
-	resolve: (result: McpResult) => void;
-}
-
-// Why pending MCP handlers were drained without a real tool result. A drained
-// handler is waiting on a result pi will now never deliver, so the drain must
-// resolve as an error — never as a successful result whose text merely says the
-// turn died, which a consumer cannot tell apart from a tool that genuinely
-// returned that string. The cause is carried because an abort, an idle timeout,
-// a restart on Pi's replaced history and a plain end-with-stragglers are
-// different things to act on.
-export type ToolCallDrainCause = "abort" | "history-restart" | "stream-idle-timeout" | "query-end";
-
-const DRAIN_CAUSE_TEXT: Record<ToolCallDrainCause, string> = {
-	"abort": "the turn was aborted",
-	"history-restart": "the bridge restarted the query on Pi's replaced history",
-	"stream-idle-timeout": "the Claude Code stream went idle and the turn timed out",
-	"query-end": "the query ended",
-};
-
-export function interruptedToolCallResult(cause: ToolCallDrainCause): McpResult {
-	return {
-		content: [{ type: "text", text: `Claude bridge: ${DRAIN_CAUSE_TEXT[cause]} before this tool call's result was delivered. The call did not complete and produced no output.` }],
-		isError: true,
-	};
-}
-
-// Precedence matches the forceRotate expression at the query-teardown site: an
-// explicit abort (pi's signal or our own abort handler) outranks a restart on
-// Pi's replaced history (a pending restartRequest), which outranks a
-// stream-idle timeout, which outranks a plain end with stragglers.
-export function toolCallDrainCause(flags: { wasAborted?: boolean; signalAborted?: boolean; historyRestart?: boolean; streamIdleTimedOut?: boolean }): ToolCallDrainCause {
-	if (flags.wasAborted || flags.signalAborted) return "abort";
-	if (flags.historyRestart) return "history-restart";
-	if (flags.streamIdleTimedOut) return "stream-idle-timeout";
-	return "query-end";
-}
-
-/** Resolves every handler still waiting on `queryCtx` with an error result naming
- *  `cause`, clears the map, and returns how many were drained. Scoped to the one
- *  context it is given — never touches a sibling or parent query's handlers.
- *  A drain at "abort" or "history-restart" is expected cleanup: an abort answers
- *  calls the user cancelled, and a restart on Pi's replaced history
- *  (restartOnReplacedHistory) re-imports Pi's history, tool results included,
- *  into a rotated session, so the drained answer reaches only the discarded
- *  child. A drain at any other cause gives Claude an error for a call that
- *  did not complete. */
-export function drainPendingToolCalls(queryCtx: QueryContext, cause: ToolCallDrainCause): number {
-	const drained = queryCtx.pendingToolCalls.size;
-	if (drained === 0) return 0;
-	const result = interruptedToolCallResult(cause);
-	if (cause !== "abort" && cause !== "history-restart") noteAnomaly("tool_calls_interrupted");
-	for (const pending of queryCtx.pendingToolCalls.values()) pending.resolve(result);
-	queryCtx.pendingToolCalls.clear();
-	return drained;
-}
-
-/** The error a stranded handler resolves with: its call never reached Pi and
- *  the forward paths have marked it dead, so no result can ever arrive and the
- *  call is guaranteed not to have executed on the Pi side. */
-export function strandedToolCallResult(): McpResult {
-	return {
-		content: [{ type: "text", text: "Claude bridge: this tool call was never forwarded to Pi before its turn ended, so it did not execute and no result can arrive. Re-run the tool." }],
-		isError: true,
-	};
-}
-
-/** Fail ONE waiting handler whose call never reached Pi. No-op when the id was
- *  forwarded (Pi owes it a result — steer-split deliveries arrive turns later)
- *  or nothing is waiting. Marks the id dead so a lagging stream replay can
- *  never forward it AFTER the model was told it failed — that late forward
- *  would execute the call a second time behind the model's back.
- *  Returns true when a handler was failed. */
-export function failStrandedToolCall(queryCtx: QueryContext, id: string): boolean {
-	if (queryCtx.forwardedToolCallIds.has(id)) return false;
-	const pending = queryCtx.pendingToolCalls.get(id);
-	if (!pending) return false;
-	queryCtx.pendingToolCalls.delete(id);
-	queryCtx.deadToolCallIds.add(id);
-	diagDump("tool_handler_stranded", { toolCallId: id, toolName: pending.toolName, site: "finalize-no-stream" });
-	noteAnomaly("tool_handler_stranded");
-	pending.resolve(strandedToolCallResult());
-	return true;
-}
-
-/** Fail every waiting handler that provably can never be answered: registered
- *  before the CURRENT provider callback (older `generation`) with an id Pi was
- *  never told about. Runs at the delivery site, where a fresh callback proves
- *  the previous turn is settled. Handlers whose id WAS forwarded stay waiting —
- *  Pi may deliver their result in a later callback (steer-split batches).
- *  Handlers from the current generation stay untouched: their turn is still
- *  streaming and the forward may simply not have happened yet. Failed ids are
- *  marked dead exactly like failStrandedToolCall. */
-export function drainStrandedToolCalls(queryCtx: QueryContext): Array<{ id: string; toolName: string }> {
-	const stranded: Array<{ id: string; toolName: string }> = [];
-	for (const [id, pending] of queryCtx.pendingToolCalls) {
-		if (pending.generation >= queryCtx.callbackGeneration) continue;
-		if (queryCtx.forwardedToolCallIds.has(id)) continue;
-		stranded.push({ id, toolName: pending.toolName });
-	}
-	if (stranded.length === 0) return stranded;
-	diagDump("tool_handlers_stranded", { count: stranded.length, stranded });
-	noteAnomaly("tool_handlers_stranded");
-	for (const { id } of stranded) {
-		const pending = queryCtx.pendingToolCalls.get(id)!;
-		queryCtx.pendingToolCalls.delete(id);
-		queryCtx.deadToolCallIds.add(id);
-		pending.resolve(strandedToolCallResult());
-	}
-	return stranded;
-}
-
-/** Consume a result waiting for `id`, checking the live queue first and the
- *  reap-parked store second. Late handlers land here: Pi delivers every result
- *  of a turn in one callback, while the SDK staggers handler invocations, so a
- *  handler can fire after a message boundary already parked its result. */
-export function takeQueuedOrParkedResult(queryCtx: QueryContext, id: string): McpResult | undefined {
-	const queued = queryCtx.pendingResults.get(id);
-	if (queued !== undefined) {
-		queryCtx.pendingResults.delete(id);
-		return queued;
-	}
-	const parked = queryCtx.reapedResults.get(id);
-	if (parked !== undefined) {
-		queryCtx.reapedResults.delete(id);
-		return parked;
-	}
-	return undefined;
-}
-
 /** One connector call's audit state for the life of a query. `recorded` means an
  *  entry for it has already been appended (or attempted), so neither a re-yielded
  *  result nor the teardown flush can record it twice. */
@@ -205,35 +63,6 @@ interface ConnectorCallAuditState {
 	recorded: boolean;
 }
 
-export interface TurnToolCallRecord {
-	id: string;
-	toolName: string;
-	arguments: Record<string, unknown>;
-}
-
-export interface ClaimedToolCall {
-	toolCallId?: string;
-	match: "tool-use-id" | "tool-args" | "tool-name" | "none";
-	ambiguous: boolean;
-	available: number;
-	/** True when the claim went through the sole-same-name fallback even though
-	 *  the recorded call had (different) arguments. Recorded args come from the
-	 *  raw streamed input while the handler receives the MCP server's
-	 *  schema-validated copy, so a benign divergence (stripped unknown key,
-	 *  applied default) must not strand the call — but it is worth a diagnostic. */
-	argsMismatch?: boolean;
-	/** Claimed by tool_use id before the stream recorded the call, so the claim
-	 *  recorded it. */
-	recordedAhead?: boolean;
-}
-
-/** How a tools/call tagged with a tool_use id relates to that id; see
- *  QueryContext.claimToolUseId. */
-export type ToolUseIdClaim =
-	| { outcome: "claimed"; claim: ClaimedToolCall }
-	| { outcome: "waiting" | "dead" | "answered" | "withdrawn" }
-	| { outcome: "other-tool"; recordedName: string };
-
 /** Token counters of one child message; see `QueryContext.currentMessageUsage`. */
 interface UsageCounters {
 	input: number;
@@ -242,60 +71,6 @@ interface UsageCounters {
 	cacheWrite: number;
 	cacheWrite1h?: number;
 	reasoning?: number;
-}
-
-export interface ToolResultProgress {
-	expectedIds: string[];
-	deliveredIds: string[];
-	resolvedIds: string[];
-	waitingIds: string[];
-	queuedIds: string[];
-	unmatchedResultIds: string[];
-	missingDeliveredIds: string[];
-	unresolvedIds: string[];
-	toolNames: Array<{ name: string; count: number }>;
-	expectedCount: number;
-	deliveredCount: number;
-	resolvedCount: number;
-	waitingCount: number;
-	queuedCount: number;
-	unmatchedResultCount: number;
-}
-
-function normalizeForCompare(value: unknown): unknown {
-	if (Array.isArray(value)) return value.map(normalizeForCompare);
-	if (value && typeof value === "object") {
-		const out: Record<string, unknown> = {};
-		for (const key of Object.keys(value as Record<string, unknown>).sort()) {
-			const child = (value as Record<string, unknown>)[key];
-			if (child !== undefined) out[key] = normalizeForCompare(child);
-		}
-		return out;
-	}
-	return value;
-}
-
-function argsKey(value: unknown): string {
-	return JSON.stringify(normalizeForCompare(value ?? {}));
-}
-
-function sameArgs(left: unknown, right: unknown): boolean {
-	return argsKey(left) === argsKey(right);
-}
-
-function hasRecordedArgs(args: Record<string, unknown> | undefined): boolean {
-	return Object.keys(args ?? {}).length > 0;
-}
-
-function unique(values: Iterable<string | undefined>): string[] {
-	const out: string[] = [];
-	const seen = new Set<string>();
-	for (const value of values) {
-		if (!value || seen.has(value)) continue;
-		seen.add(value);
-		out.push(value);
-	}
-	return out;
 }
 
 export class QueryContext {
@@ -384,54 +159,14 @@ export class QueryContext {
 	 *  so its note never reached Claude: the record this query persists must
 	 *  carry needsRebuild, whose import writes the note. */
 	systemNoteUndelivered = false;
-	pendingToolCalls = new Map<string, PendingToolCall>();
-	pendingResults = new Map<string, McpResult>();
-	/** Results a message-boundary reap moved OUT of pendingResults so they stop
-	 *  poisoning mismatch reports, kept CONSUMABLE for a handler that fires later:
-	 *  Pi delivers a turn's results in one callback while the SDK staggers handler
-	 *  invocations past the next message boundary, so a boundary never proves that
-	 *  no consumer will come. Query-scoped, bounded by the query's tool-call count. */
-	reapedResults = new Map<string, McpResult>();
-	/** Every tool-call id this query has handed to Pi inside an ENDED turn — the
-	 *  set endToolUseTurn stamps from the turn's content. A forwarded id is one Pi
-	 *  will execute and answer; it must never be emitted again (a lagging stream
-	 *  replays the same tool_use into the NEXT turn, and per-message turnBlocks
-	 *  dedup cannot see across turns), and a handler waiting on it must be left
-	 *  waiting at the stranded-handler drains. Query-scoped, never reset per
-	 *  message. */
-	forwardedToolCallIds = new Set<string>();
-	/** Ids whose waiting handler was resolved with strandedToolCallResult. The
-	 *  model has been told these calls failed; forwarding one later would execute
-	 *  it behind the model's back, so every forward path skips them. */
-	deadToolCallIds = new Set<string>();
-	/** Ids whose MCP invocation has arrived or can no longer arrive: the handler
-	 *  ran, the SDK answered the call without it (input validation), or Claude
-	 *  Code reported a result for it. Query-scoped, unlike claimedToolCallIds: a
-	 *  forwarded call missing here can still be invoked late, and the SDK
-	 *  validates that invocation against the schema its tool is registered with
-	 *  at that moment (see served-tools.ts). */
-	settledInvocationIds = new Set<string>();
-	/** Calls Claude Code answered on its own while their handler was still
-	 *  waiting on Pi (a CC-side limit gave up on them), keyed by id. Pi is still
-	 *  running the tool; its result can no longer reach Claude. Query-scoped and
-	 *  kept past query end, so a result that arrives as an orphan is still
-	 *  recognised; cleared at fresh-query setup. */
-	abandonedToolCalls = new Map<string, { toolName: string; reason: string }>();
-
-	/** Whether `toolName` has a forwarded call whose MCP invocation has not arrived. */
-	awaitsInvocation(toolName: string): boolean {
-		for (const id of this.forwardedToolCallIds) {
-			if (this.settledInvocationIds.has(id) || this.deadToolCallIds.has(id)) continue;
-			if (this.queryToolNames.get(id) === toolName) return true;
-		}
-		return false;
-	}
+	/** The query's Pi tool calls, their waiting handlers and their results. */
+	readonly calls = new ToolCallLedger();
 
 	/** Records that `ids` can no longer be invoked late and applies any
 	 *  served-tool redefinition that was waiting on them. Returns the re-list
 	 *  hold when that changed the served tools, else null. */
 	settleInvocations(ids: Iterable<string>): Promise<void> | null {
-		for (const id of ids) this.settledInvocationIds.add(id);
+		for (const id of ids) this.calls.settled.add(id);
 		const redefined = this.servedTools?.retryDeferred();
 		if (!redefined) return null;
 		debug("served tools: applied a postponed redefinition; holding tool results for Claude Code's re-list");
@@ -454,46 +189,6 @@ export class QueryContext {
 	 *  their deltas and stops must be ignored the same way child-executed indexes
 	 *  are. Per message; reset by resetToolTracking. */
 	suppressedStreamIndexes = new Set<number>();
-	/** Bumped at every provider callback for this query. Stamped onto handlers at
-	 *  registration so the stranded-handler drain can tell "registered before this
-	 *  callback, provably settled" from "racing this callback's own stream". */
-	callbackGeneration = 0;
-	turnToolCallIds: string[] = [];
-	turnToolCalls: TurnToolCallRecord[] = [];
-	/**
-	 * id → Pi tool name for every tool call this QUERY recorded, across all child
-	 * messages. Deliberately NOT cleared by resetToolTracking: per-message tracking
-	 * resets at every message boundary, but `pendingResults` is query-scoped, so a
-	 * result stranded there outlives the message that named it. Without this map a
-	 * teardown report can only say "1 queued" with empty toolNames and 0/0
-	 * counters — an unactionable record. Bounded by the number of tool calls in
-	 * one query.
-	 */
-	queryToolNames = new Map<string, string>();
-	/** id → last-known arguments, query-scoped like queryToolNames and for the
-	 *  same reason: a late handler firing after resetToolTracking wiped the
-	 *  per-message records must still be able to exact-match the parked/queued
-	 *  result of ITS OWN call — without stored args the only fallback is
-	 *  sole-same-name, which can hand it a LIVE sibling's id. */
-	queryToolArgs = new Map<string, Record<string, unknown>>();
-	claimedToolCallIds = new Set<string>();
-	/** Ids claimed by a tools/call tagged with them. Query-scoped: the handler
-	 *  can run before the stream records its tool_use, and message_start's
-	 *  resetToolTracking must not drop that ownership (name/args claims skip
-	 *  these ids). Cleared at fresh-query setup. */
-	taggedToolCallIds = new Set<string>();
-	/** Tagged ids whose handler recorded the call before the stream did, in
-	 *  arrival order, plus waiting ones whose partial block a stream retry
-	 *  discarded: the grace finalizer forwards those still waiting. */
-	earlyToolCallIds = new Set<string>();
-	/** id → the answer its invoked handler will return, from its claim until
-	 *  it returns. A re-list can hold a result after its handler left
-	 *  pendingToolCalls, so a duplicate tools/call joins this instead. */
-	answeringToolCalls = new Map<string, Promise<McpResult>>();
-	deliveredToolResultIds = new Set<string>();
-	resolvedToolResultIds = new Set<string>();
-	unmatchedToolResultIds = new Set<string>();
-	reportedToolResultMismatch = false;
 	deferredUserMessages: DeferredUserMessage[] = [];
 	/** The query a live steering write is in flight on (tool-result-delivery.ts),
 	 *  from the streamInput() call until Claude Code acknowledged the write or
@@ -801,17 +496,11 @@ export class QueryContext {
 		this.resetToolTracking();
 		// The Claude Code process that was issued these calls has finished, so
 		// none of them can be invoked late any more.
-		this.settleInvocations(this.forwardedToolCallIds);
+		this.settleInvocations(this.calls.forwarded);
 	}
 
 	resetToolTracking(): void {
-		this.turnToolCallIds = [];
-		this.turnToolCalls = [];
-		this.claimedToolCallIds.clear();
-		this.deliveredToolResultIds.clear();
-		this.resolvedToolResultIds.clear();
-		this.unmatchedToolResultIds.clear();
-		this.reportedToolResultMismatch = false;
+		this.calls.resetMessage();
 		this.childExecutedToolCalls.clear();
 		this.childExecutedStreamIndexes.clear();
 		this.suppressedStreamIndexes.clear();
@@ -849,41 +538,6 @@ export class QueryContext {
 		if (typeof streamIndex === "number") this.childExecutedStreamIndexes.add(streamIndex);
 	}
 
-	recordToolCall(id: string | undefined, toolName: string, args: Record<string, unknown> = {}): void {
-		if (!id) return;
-		this.queryToolNames.set(id, toolName);
-		this.queryToolArgs.set(id, args);
-		if (!this.turnToolCallIds.includes(id)) this.turnToolCallIds.push(id);
-		const existing = this.turnToolCalls.find((call) => call.id === id);
-		if (existing) {
-			existing.toolName = toolName;
-			existing.arguments = args;
-			return;
-		}
-		this.turnToolCalls.push({ id, toolName, arguments: args });
-	}
-
-	updateToolCallArgs(id: string | undefined, args: Record<string, unknown>): void {
-		if (!id) return;
-		this.queryToolArgs.set(id, args);
-		const existing = this.turnToolCalls.find((call) => call.id === id);
-		if (existing) existing.arguments = args;
-	}
-
-	hasRecordedToolCall(id: string | undefined): boolean {
-		return Boolean(id && (this.turnToolCallIds.includes(id) || this.turnToolCalls.some((call) => call.id === id)));
-	}
-
-	/** Drop the per-message records of calls that will never be dispatched
-	 *  (a discarded abandoned attempt's): nothing may claim them, and a
-	 *  mismatch report must not expect a result for them. */
-	forgetToolCalls(ids: Iterable<string>): void {
-		const forget = new Set(ids);
-		if (forget.size === 0) return;
-		this.turnToolCallIds = this.turnToolCallIds.filter((id) => !forget.has(id));
-		this.turnToolCalls = this.turnToolCalls.filter((call) => !forget.has(call.id));
-	}
-
 	markOutputCommitted(): void {
 		this.committedOutput = true;
 	}
@@ -891,199 +545,6 @@ export class QueryContext {
 	noteForeignMcpToolCall(id: string | undefined, name: string): void {
 		this.markOutputCommitted();
 		if (id) this.foreignMcpCalls.set(id, name);
-	}
-
-	/** Claims a tools/call that carries no tool_use id, by name and arguments.
-	 *  Never takes an id a tagged call owns. */
-	claimToolCall(toolName: string, args: Record<string, unknown> = {}): ClaimedToolCall {
-		const unclaimed = this.turnToolCalls.filter((call) => this.claimableByMatch(call.id));
-		const byName = unclaimed.filter((call) => call.toolName === toolName);
-		const exact = byName.filter((call) => sameArgs(call.arguments, args));
-		// Ids whose RESULT already sits queued or parked. A handler can fire after
-		// the message boundary wiped the per-message records — by then Pi has
-		// executed its call and only these query-scoped stores still know it
-		// (dropping them at the boundary would make such a handler error out
-		// and the model re-run an already-executed side-effectful call). An
-		// exact-args match here outranks the live sole-same-name fallback below,
-		// so a late handler can never steal a live sibling's id while its own
-		// result waits; without an exact match it is only a last resort.
-		const resultBacked = [...new Set([...this.pendingResults.keys(), ...this.reapedResults.keys()])]
-			.filter((id) => this.claimableByMatch(id) && this.queryToolNames.get(id) === toolName);
-		const backedExact = resultBacked.filter((id) => sameArgs(this.queryToolArgs.get(id), args));
-		const claimBacked = (id: string, viaExact: boolean): ClaimedToolCall => {
-			this.claimedToolCallIds.add(id);
-			return {
-				toolCallId: id,
-				match: viaExact ? "tool-args" : "tool-name",
-				ambiguous: viaExact && backedExact.length > 1,
-				available: unclaimed.length,
-				...(!viaExact && hasRecordedArgs(this.queryToolArgs.get(id)) ? { argsMismatch: true } : {}),
-			};
-		};
-		let chosen: TurnToolCallRecord | undefined;
-		let match: ClaimedToolCall["match"] = "none";
-		let ambiguous = false;
-
-		let argsMismatch = false;
-		if (exact.length > 0) {
-			chosen = exact[0];
-			match = "tool-args";
-			ambiguous = exact.length > 1;
-		} else if (backedExact.length > 0) {
-			return claimBacked(backedExact[0], true);
-		} else if (byName.length === 1) {
-			// A single unclaimed call of this tool type is the only call this
-			// handler can possibly belong to, so claim it even when the recorded
-			// arguments differ. Two known benign sources of divergence:
-			//   - the SDK can invoke the handler after content_block_start but
-			//     before input_json_delta/content_block_stop finalizes arguments,
-			//     so the record still holds a partial parse;
-			//   - the handler receives the MCP server's schema-VALIDATED copy of
-			//     the input (zod may strip unknown keys or apply defaults) while
-			//     the record holds the raw streamed input.
-			// Refusing here strands the call outright: the handler errors into
-			// the child while pi's real result sits queued forever. A same-type
-			// sole-candidate claim is strictly safer than that. With
-			// SEVERAL same-name candidates and no exact match we still refuse —
-			// cross-pairing two live calls is the one outcome worse than failing.
-			chosen = byName[0];
-			match = "tool-name";
-			argsMismatch = hasRecordedArgs(byName[0].arguments);
-		}
-
-		// Last resort: nothing live matched and no exact result-backed pairing —
-		// a sole result-backed same-name id is still this handler's only possible
-		// owner, same reasoning as the live sole-candidate fallback above.
-		if (!chosen && resultBacked.length === 1) return claimBacked(resultBacked[0], false);
-
-		if (!chosen) return { match: "none", ambiguous: false, available: unclaimed.length };
-		this.claimedToolCallIds.add(chosen.id);
-		return { toolCallId: chosen.id, match, ambiguous, available: unclaimed.length, ...(argsMismatch ? { argsMismatch } : {}) };
-	}
-
-	private claimableByMatch(id: string): boolean {
-		return !this.claimedToolCallIds.has(id) && !this.taggedToolCallIds.has(id);
-	}
-
-	/** Claims the id Claude Code tagged a tools/call with. A tagged call only
-	 *  ever touches its own id; any outcome but "claimed" is answered without
-	 *  claiming anything. The handler can run before the stream records its
-	 *  tool_use, so an unknown id of a served tool is recorded here, and the
-	 *  stream's record of it merges in. */
-	claimToolUseId(id: string, toolName: string, args: Record<string, unknown>): ToolUseIdClaim {
-		if (this.answeringToolCalls.has(id)) return { outcome: "waiting" };
-		if (this.deadToolCallIds.has(id)) return { outcome: "dead" };
-		// The handler settles its id as it claims it; Claude Code's own answer
-		// and a finished Claude Code process settle it too.
-		if (this.settledInvocationIds.has(id)) return { outcome: "answered" };
-		const recordedName = this.queryToolNames.get(id);
-		if (recordedName !== undefined && recordedName !== toolName) return { outcome: "other-tool", recordedName };
-		const recordedAhead = recordedName === undefined;
-		if (recordedAhead) {
-			if (this.servedTools && !this.servedTools.serves(toolName)) return { outcome: "withdrawn" };
-			this.recordToolCall(id, toolName, args);
-			this.earlyToolCallIds.add(id);
-		}
-		const available = this.turnToolCalls.filter((call) => this.claimableByMatch(call.id)).length;
-		this.claimedToolCallIds.add(id);
-		this.taggedToolCallIds.add(id);
-		return { outcome: "claimed", claim: { toolCallId: id, match: "tool-use-id", ambiguous: false, available, ...(recordedAhead ? { recordedAhead } : {}) } };
-	}
-
-	/** Records `answer` as what `id`'s handler returns until it settles. */
-	trackAnswer(id: string, answer: Promise<McpResult>): Promise<McpResult> {
-		this.answeringToolCalls.set(id, answer);
-		const returned = (): void => {
-			if (this.answeringToolCalls.get(id) === answer) this.answeringToolCalls.delete(id);
-		};
-		answer.then(returned, returned);
-		return answer;
-	}
-
-	/**
-	 * Move results still queued in `pendingResults` into the parked store and
-	 * report what moved.
-	 *
-	 * Called at a child MESSAGE boundary (message_start / the no-stream-events
-	 * assistant fallback). Left in pendingResults, each entry poisons every later
-	 * mismatch report for the whole query (queued>0 with 0/0 counters and no tool
-	 * names) and forces a session rebuild per turn. But the boundary does NOT
-	 * prove the handler gave up — the SDK staggers handler invocations, and
-	 * handlers in a parallel batch routinely fire after it. So the reap parks
-	 * instead of dropping: reports stay clean, and a late handler still gets its
-	 * real result through takeQueuedOrParkedResult.
-	 */
-	takeStaleQueuedResults(): Array<{ id: string; toolName: string }> {
-		if (this.pendingResults.size === 0) return [];
-		const stale = [...this.pendingResults.entries()].map(([id, result]) => {
-			this.reapedResults.set(id, result);
-			return { id, toolName: this.queryToolNames.get(id) ?? "unknown" };
-		});
-		this.pendingResults.clear();
-		return stale;
-	}
-
-	markToolResultDelivered(id: string | undefined): void {
-		if (id) this.deliveredToolResultIds.add(id);
-	}
-
-	markToolResultResolved(id: string | undefined): void {
-		if (id) this.resolvedToolResultIds.add(id);
-	}
-
-	markToolResultUnmatched(id: string | undefined): void {
-		if (id) this.unmatchedToolResultIds.add(id);
-	}
-
-	toolResultProgress(): ToolResultProgress {
-		const expectedIds = unique([
-			...this.turnToolCalls.map((call) => call.id),
-			...this.turnToolCallIds,
-		]);
-		const deliveredIds = unique(this.deliveredToolResultIds);
-		const resolvedIds = unique(this.resolvedToolResultIds);
-		const waitingIds = unique(this.pendingToolCalls.keys());
-		const queuedIds = unique(this.pendingResults.keys());
-		const unmatchedResultIds = unique(this.unmatchedToolResultIds);
-		const missingDeliveredIds = expectedIds.filter((id) => !this.deliveredToolResultIds.has(id));
-		const unresolvedIds = expectedIds.filter((id) => !this.resolvedToolResultIds.has(id));
-		const affectedIds = new Set([...missingDeliveredIds, ...unresolvedIds, ...waitingIds, ...queuedIds, ...unmatchedResultIds]);
-		const counts = new Map<string, number>();
-		if (affectedIds.size > 0) {
-			// Name the affected ids from the query-scoped map, not just this
-		// message's records: a queued straggler from a prior child message is
-			// exactly the case a mismatch report exists for, and this message's
-			// turnToolCalls does not know it.
-			for (const id of affectedIds) {
-				const name = this.queryToolNames.get(id)
-					?? this.turnToolCalls.find((call) => call.id === id)?.toolName
-					?? "unknown";
-				counts.set(name, (counts.get(name) ?? 0) + 1);
-			}
-		} else {
-			for (const call of this.turnToolCalls) {
-				counts.set(call.toolName, (counts.get(call.toolName) ?? 0) + 1);
-			}
-		}
-		return {
-			expectedIds,
-			deliveredIds,
-			resolvedIds,
-			waitingIds,
-			queuedIds,
-			unmatchedResultIds,
-			missingDeliveredIds,
-			unresolvedIds,
-			toolNames: [...counts.entries()]
-				.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-				.map(([name, count]) => ({ name, count })),
-			expectedCount: expectedIds.length,
-			deliveredCount: deliveredIds.length,
-			resolvedCount: resolvedIds.length,
-			waitingCount: waitingIds.length,
-			queuedCount: queuedIds.length,
-			unmatchedResultCount: unmatchedResultIds.length,
-		};
 	}
 }
 
@@ -1193,7 +654,7 @@ export function __testQueryLaneCount(): number {
 // key alone never proves that a request continues the lane's running query.
 // Only its own callbacks do that, and each one carries the proof: Pi calls
 // back to deliver the results of tool calls the query handed it, and those
-// call ids are unique to the query (forwardedToolCallIds). Pruners and
+// call ids are unique to the query (`calls.forwarded`). Pruners and
 // context edits keep them, as does a compacted or fully replaced context,
 // because Pi always ends a callback with the results it is delivering.
 //
@@ -1258,7 +719,7 @@ function contextToolCallIds(messages: ReadonlyArray<unknown>): string[] {
 /** Whether `queryCtx`'s query handed Pi one of `ids`, or a failure ended the
  *  request that delivered one (QueryContext.failedCallback): Pi retrying it. */
 function handedToPi(queryCtx: QueryContext, ids: readonly string[]): boolean {
-	return ids.some((id) => queryCtx.forwardedToolCallIds.has(id) || queryCtx.failedCallback?.toolCallIds.has(id) === true);
+	return ids.some((id) => queryCtx.calls.forwarded.has(id) || queryCtx.failedCallback?.toolCallIds.has(id) === true);
 }
 
 /** The lane a provider request with `sessionId` and `messages` runs in:

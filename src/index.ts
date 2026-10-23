@@ -20,8 +20,9 @@ import { leadingSystemCount, systemPromptNotes, type SystemNotes } from "./syste
 import { buildModels, modelDisplayName } from "./models.ts";
 import { MCP_SERVER_NAME, MCP_TOOL_PREFIX } from "./skills.ts";
 import { extractAllToolResults as _extractAllToolResults, type McpResult } from "./extract-tool-results.ts";
-import { QueryContext, ctx, deleteQueryLane, detachContext, drainPendingToolCalls, inheritedSystemPrompt, isForkLane, laneInUse, noteSentSystemPrompt, openForkLane, peekCtx, releaseForkLane, requestLaneFor, sessionQueryContexts, strandedToolCallResult, summarizeDroppedUserMessages, takeQueuedOrParkedResult, toolCallDrainCause, type ClaimedToolCall, type DeferredUserMessage, type QueryRestartRequest, type ToolUseIdClaim } from "./query-state.ts";
-import { answersKnownCall, deliverSteerBeforeResults, resolveToolResults } from "./tool-result-delivery.ts";
+import { QueryContext, ctx, deleteQueryLane, detachContext, inheritedSystemPrompt, isForkLane, laneInUse, noteSentSystemPrompt, openForkLane, peekCtx, releaseForkLane, requestLaneFor, sessionQueryContexts, summarizeDroppedUserMessages, type DeferredUserMessage, type QueryRestartRequest } from "./query-state.ts";
+import { strandedToolCallResult, toolCallDrainCause, type ClaimedToolCall, type ToolUseIdClaim } from "./tool-call-ledger.ts";
+import { deliverSteerBeforeResults, resolveToolResults } from "./tool-result-delivery.ts";
 import { abortSdkQuery, closeSdkQuery, teardownQuery } from "./query-teardown.ts";
 import { loadConfig, recordProjectTrust } from "./config.ts";
 import { hasClaudeCredentials } from "./auth-presence.ts";
@@ -291,11 +292,11 @@ function mcpToolHandler(tool: Tool, queryCtx: QueryContext): ServedToolHandler {
 		const toolUseId = extra?._meta?.[CLAUDE_CODE_TOOL_USE_ID];
 		let claim: ClaimedToolCall;
 		if (typeof toolUseId === "string") {
-			const tagged = queryCtx.claimToolUseId(toolUseId, tool.name, mappedArgs);
+			const tagged = queryCtx.calls.claimToolUseId(toolUseId, tool.name, mappedArgs, queryCtx.servedTools?.serves(tool.name) ?? true);
 			if (tagged.outcome !== "claimed") return answerUnclaimedToolUse(queryCtx, tool.name, toolUseId, tagged);
 			claim = tagged.claim;
 		} else {
-			claim = queryCtx.claimToolCall(tool.name, mappedArgs);
+			claim = queryCtx.calls.claim(tool.name, mappedArgs);
 		}
 		const toolCallId = claim.toolCallId;
 		if (toolCallId) {
@@ -316,15 +317,15 @@ function mcpToolHandler(tool: Tool, queryCtx: QueryContext): ServedToolHandler {
 				toolName: tool.name,
 				argKeyCount: argKeyCount(mappedArgs),
 				available: claim.available,
-				turnToolCallIds: queryCtx.turnToolCallIds,
-				turnToolCalls: safeToolCallSummary(queryCtx.turnToolCalls),
+				turnToolCallIds: queryCtx.calls.turnIds,
+				turnToolCalls: safeToolCallSummary(queryCtx.calls.turnCalls),
 			});
 			noteAnomaly("tool_handler_unmatched");
 			appendIntegrityEntry("tool_handler_unmatched", {
 				toolName: tool.name,
 				argKeys: argKeys(mappedArgs),
 				available: claim.available,
-				turnToolCallIds: queryCtx.turnToolCallIds,
+				turnToolCallIds: queryCtx.calls.turnIds,
 			});
 			return { content: [{ type: "text", text: `Claude bridge internal error: no matching tool_call id for ${tool.name}` }], isError: true } satisfies McpResult;
 		}
@@ -336,7 +337,7 @@ function mcpToolHandler(tool: Tool, queryCtx: QueryContext): ServedToolHandler {
 				toolName: tool.name,
 				toolCallId,
 				handlerArgKeyCount: argKeyCount(mappedArgs),
-				recordedArgKeyCount: argKeyCount(queryCtx.turnToolCalls.find((call) => call.id === toolCallId)?.arguments),
+				recordedArgKeyCount: argKeyCount(queryCtx.calls.turnCalls.find((call) => call.id === toolCallId)?.arguments),
 			});
 			noteAnomaly("tool_claim_args_mismatch");
 		} else if (claim.recordedAhead) {
@@ -344,14 +345,14 @@ function mcpToolHandler(tool: Tool, queryCtx: QueryContext): ServedToolHandler {
 		} else if ((claim.match !== "tool-args" && claim.match !== "tool-use-id") || claim.ambiguous) {
 			debug(`mcp handler: ${tool.name} [${toolCallId}] claimed by ${claim.match}${claim.ambiguous ? " (ambiguous)" : ""}`);
 		}
-		const earlyResult = toolCallId ? takeQueuedOrParkedResult(queryCtx, toolCallId) : undefined;
+		const earlyResult = toolCallId ? queryCtx.calls.takeResult(toolCallId) : undefined;
 		if (earlyResult !== undefined) {
-			queryCtx.markToolResultResolved(toolCallId);
+			queryCtx.calls.markResolved(toolCallId);
 			queryCtx.timing?.phase("resultReleased");
-			debug(`mcp handler: ${tool.name} [${toolCallId}] → resolved from queue/parked (${queryCtx.pendingResults.size} queued, ${queryCtx.reapedResults.size} parked remaining)`);
+			debug(`mcp handler: ${tool.name} [${toolCallId}] → resolved from queue/parked (${queryCtx.calls.queued.size} queued, ${queryCtx.calls.parked.size} parked remaining)`);
 			const settling = queryCtx.servedToolsSettling;
 			if (!settling) return earlyResult;
-			return queryCtx.trackAnswer(toolCallId, settling.then(() => earlyResult));
+			return queryCtx.calls.trackAnswer(toolCallId, settling.then(() => earlyResult));
 		}
 		debug(`mcp handler: ${tool.name} [${toolCallId}] → waiting`);
 		// Don't end the pi turn here — message_delta (real output tokens) and
@@ -366,14 +367,13 @@ function mcpToolHandler(tool: Tool, queryCtx: QueryContext): ServedToolHandler {
 		// another call's id.
 		const signal = typeof toolUseId === "string" ? extra?.signal : undefined;
 		const onCancel = (): void => { withdrawCancelledToolCall(queryCtx, toolCallId); };
-		return queryCtx.trackAnswer(toolCallId, new Promise<McpResult>((resolve) => {
-			queryCtx.pendingToolCalls.set(toolCallId, {
+		return queryCtx.calls.trackAnswer(toolCallId, new Promise<McpResult>((resolve) => {
+			queryCtx.calls.wait(toolCallId, {
 				toolName: tool.name,
 				args: mappedArgs,
-				generation: queryCtx.callbackGeneration,
 				resolve: (result) => {
 					signal?.removeEventListener("abort", onCancel);
-					queryCtx.markToolResultResolved(toolCallId);
+					queryCtx.calls.markResolved(toolCallId);
 					resolve(result);
 				},
 			});
@@ -389,7 +389,7 @@ function answerUnclaimedToolUse(queryCtx: QueryContext, toolName: string, toolUs
 	switch (tagged.outcome) {
 		case "waiting":
 			debug(`mcp handler: ${toolName} [${toolUseId}] invoked again while its first invocation waits; both get Pi's result`);
-			return queryCtx.answeringToolCalls.get(toolUseId)!;
+			return queryCtx.calls.answering.get(toolUseId)!;
 		case "dead":
 			// A dead id was never forwarded to Pi and never will be.
 			debug(`mcp handler: ${toolName} [${toolUseId}] is dead (never forwarded to Pi); answering as stranded`);
@@ -758,7 +758,7 @@ function streamRequestInLane(
 	// --- Tool result delivery ---
 	// Pi appends tool results to context and calls back. Extract this turn's results
 	// (everything after the last assistant message) and match against waiting MCP
-	// handlers. Results that arrive before their handler get queued in pendingResults.
+	// handlers. Results that arrive before their handler get queued in `calls.queued`.
 	if (ctx().activeQuery) {
 		const queryCtx = ctx();
 		if (timing) {
@@ -781,16 +781,16 @@ function streamRequestInLane(
 		// A fresh callback separates handlers registered for settled turns from
 		// ones racing this callback's own stream — the stranded drain below only
 		// ever touches the former.
-		queryCtx.callbackGeneration += 1;
+		queryCtx.calls.generation += 1;
 		activeStreamIdleWatchdogs.get(queryCtx)?.refresh();
 		const allResults = extractAllToolResults(context);
-		debug(`provider: tool results, ${allResults.length} results, ${queryCtx.pendingToolCalls.size} waiting handlers, ctx.msgs=${context.messages.length}`);
+		debug(`provider: tool results, ${allResults.length} results, ${queryCtx.calls.waiting.size} waiting handlers, ctx.msgs=${context.messages.length}`);
 		queryCtx.callbackResultIds = resultIdsOf(allResults);
 		syncServedTools(queryCtx, context);
 		const toolsSettling = queryCtx.servedToolsSettling;
 		// Results THIS callback delivers: new input, never an anchor for the
 		// user-message split below. Acknowledged once that split is done.
-		const deliveredResultIds = allResults.flatMap((result) => answersKnownCall(queryCtx, result.toolCallId) ? [result.toolCallId] : []);
+		const deliveredResultIds = allResults.flatMap((result) => queryCtx.calls.knows(result.toolCallId) ? [result.toolCallId] : []);
 		// Pi rebuilds its system prompt before every call of a run, so a tool
 		// that changes the active tools adds a system message after its results.
 		// The running query keeps the prompt it started with, and the next
@@ -803,7 +803,7 @@ function streamRequestInLane(
 			const notes = added.length > 0 ? queryCtx.systemNotesFor(context.messages) : undefined;
 			const texts = added.flatMap((message) => notes?.get(message) ?? []);
 			for (const message of added) queryCtx.heldSystemMessages.add(JSON.stringify(message));
-			const carrier = allResults.filter((result) => deliveredResultIds.includes(result.toolCallId!) && !queryCtx.abandonedToolCalls.has(result.toolCallId!)).at(-1);
+			const carrier = allResults.filter((result) => deliveredResultIds.includes(result.toolCallId!) && !queryCtx.calls.abandoned.has(result.toolCallId!)).at(-1);
 			if (texts.length > 0 && carrier) {
 				// Without the empty-text placeholder a result with no output gets,
 				// as native-fork.ts toolResultMatches rebuilds this form.
@@ -855,7 +855,7 @@ function streamRequestInLane(
 		const isKnown = (message: { role: string }): boolean => {
 			if (message.role === "assistant") {
 				const content = (message as AssistantMessage).content;
-				return Array.isArray(content) && content.some((block) => block?.type === "toolCall" && queryCtx.forwardedToolCallIds.has(block.id));
+				return Array.isArray(content) && content.some((block) => block?.type === "toolCall" && queryCtx.calls.forwarded.has(block.id));
 			}
 			if (message.role === "toolResult") {
 				const id = (message as { toolCallId?: unknown }).toolCallId;
@@ -876,7 +876,7 @@ function streamRequestInLane(
 		// result of a call it gave up on never reaches Claude, so nothing would
 		// carry the steer into its next request.
 		const runningQuery = queryCtx.activeQuery!;
-		let deliverLive = steer !== null && deliveredResultIds.some((id) => !queryCtx.abandonedToolCalls.has(id));
+		let deliverLive = steer !== null && deliveredResultIds.some((id) => !queryCtx.calls.abandoned.has(id));
 		if (deliverLive && queryCtx.steeringWriteQuery === runningQuery) {
 			// Claude produces no next tool call before the earlier write's results
 			// are released, so this should not happen; never write concurrently.
@@ -1048,7 +1048,7 @@ function streamRequestInLane(
 		ctx().undeliveredFailure = null;
 		const lateFailure = held && !options?.signal?.aborted && held.toolCallIds.has(resultId) ? held : null;
 		if (held && !lateFailure) debug(`provider: orphaned tool result does not report the held terminal failure (${options?.signal?.aborted ? "aborted" : "not a call of the failed query"})`);
-		const abandoned = ctx().abandonedToolCalls.get(resultId);
+		const abandoned = ctx().calls.abandoned.get(resultId);
 		if (abandoned) {
 			debug(`provider: orphaned tool result for ${abandoned.toolName} [${resultId}] that Claude Code gave up on (${abandoned.reason}); the query already ended, emitting ${lateFailure ? "its terminal failure" : "end_turn"}`);
 			appendIntegrityEntry("late_tool_result_after_claude_gave_up", { id: resultId, toolName: abandoned.toolName, queryEnded: true });
@@ -1133,19 +1133,9 @@ function streamRequestInLane(
 	// query's state; reset it.
 	if (timing) attachRequestTiming(ctx(), timing);
 	ctx().currentPiStream = stream;
-	ctx().pendingToolCalls.clear();
-	ctx().pendingResults.clear();
-	ctx().reapedResults.clear();
+	ctx().calls.resetQuery();
 	ctx().connectorCallAudit.clear();
 	ctx().foreignMcpCalls.clear();
-	ctx().forwardedToolCallIds.clear();
-	ctx().deadToolCallIds.clear();
-	ctx().abandonedToolCalls.clear();
-	ctx().settledInvocationIds.clear();
-	ctx().taggedToolCallIds.clear();
-	ctx().earlyToolCallIds.clear();
-	ctx().answeringToolCalls.clear();
-	ctx().callbackGeneration = 0;
 	ctx().deferredUserMessages = [];
 	ctx().steeringWriteQuery = null;
 	ctx().queryGeneration += 1;
@@ -1465,7 +1455,7 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 	const prompt = queryPrompt(promptText, promptBlocks);
 	const servedTools = mcpTools.length > 0
 		? new ServedToolServer(MCP_SERVER_NAME, mcpTools, (tool) => mcpToolHandler(tool, attemptCtx), {
-			redefinitionBlocked: (name) => attemptCtx.awaitsInvocation(name),
+			redefinitionBlocked: (name) => attemptCtx.calls.awaitsInvocation(name),
 			callFinished: (toolUseId) => {
 				attemptCtx.timing?.phase("handlerAnswered");
 				return attemptCtx.settleInvocations([toolUseId]);
@@ -1689,7 +1679,7 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 				activeQuery: abortCtx.activeQuery,
 				currentPiStream: abortCtx.currentPiStream,
 				turnOutput: abortCtx.turnOutput,
-				waitingToolCalls: abortCtx.pendingToolCalls.size,
+				waitingToolCalls: abortCtx.calls.waiting.size,
 				resultSeen: abortCtx.resultSeen,
 			}),
 			onTimeout: ({ idleMs, timeoutMs }) => {
@@ -1775,9 +1765,9 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 			expectedInterruption: true,
 			forceRotate: true,
 		});
-		const drained = drainPendingToolCalls(abortCtx, "abort");
+		const drained = abortCtx.calls.drain("abort");
 		if (drained > 0) debug(`provider: abort drained ${drained} waiting MCP handler(s) as errors`);
-		abortCtx.pendingResults.clear();
+		abortCtx.calls.queued.clear();
 		requestAbort();
 		quarantine("abort");
 	});

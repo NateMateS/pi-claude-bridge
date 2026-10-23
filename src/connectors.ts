@@ -343,7 +343,7 @@ const CHILD_INTERNAL_TOOLS = new Set(["ToolSearch", "ScheduleWakeup"]);
  *
  * Mirroring one into the Pi stream would make Pi's agent loop dispatch a
  * tool it does not have and deliver an error result for an id no MCP handler
- * ever claimed. The result queued in `pendingResults` until the reaper dropped
+ * ever claimed. The result queued in `calls.queued` until the reaper dropped
  * it — one "dropped 1 tool result(s) whose handler never matched (ToolSearch)"
  * warning and one phantom failed tool call per discovery, plus a spurious
  * pi-turn boundary. These calls also never enter the connector-call audit:

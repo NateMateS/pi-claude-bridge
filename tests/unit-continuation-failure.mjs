@@ -163,7 +163,7 @@ function claudeCodeGivesUp(sessionId, connect, id, gaveUp) {
 		async () => {
 			const client = await connect();
 			void client.callTool({ name: "mytool", arguments: {}, _meta: { "claudecode/toolUseId": id } }).catch(() => {});
-			while (!runInRequestLane(sessionId, () => ctx().pendingToolCalls.has(id))) await new Promise((resolve) => setTimeout(resolve, 1));
+			while (!runInRequestLane(sessionId, () => ctx().calls.waiting.has(id))) await new Promise((resolve) => setTimeout(resolve, 1));
 		},
 		{ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: "Claude Code stopped waiting for this call", is_error: true }] } },
 		() => gaveUp.resolve(),

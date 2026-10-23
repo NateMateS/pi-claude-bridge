@@ -321,7 +321,7 @@ describe("agent notices", () => {
 		const initial = [system, user("a different opener")];
 		const first = await collect(debugBridge.streamClaudeAgentSdk(model, { messages: initial }, { sessionId: owner }));
 		assert.ok(isForkLane(forkId), "the query runs in a fork lane");
-		await until(() => runInRequestLane(forkId, () => ctx().pendingToolCalls.has("t-fork")));
+		await until(() => runInRequestLane(forkId, () => ctx().calls.waiting.has("t-fork")));
 		// Pi's callback: the call's result and a steer, whose write is held
 		// while the query fails and its fork lane is released.
 		const callback = collect(debugBridge.streamClaudeAgentSdk(model, { messages: [

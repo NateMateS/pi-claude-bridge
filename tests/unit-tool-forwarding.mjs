@@ -7,7 +7,7 @@
 import { describe, it, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { processAssistantMessage, processStreamEvent, FINALIZE_MAX_REARMS, endToolUseTurn, finalizeToolUseTurnFromMcpInvocation } from "../src/assistant-stream.ts";
-import { ctx, drainStrandedToolCalls, failStrandedToolCall, resetStack, takeQueuedOrParkedResult } from "../src/query-state.ts";
+import { ctx, resetStack } from "../src/query-state.ts";
 
 const model = {
 	api: "claude-bridge",
@@ -33,7 +33,7 @@ describe("grace finalize argument settlement", () => {
 		const c = ctx();
 		c.resetTurnState(model);
 		const events = installFakeStream();
-		c.recordToolCall("t1", "web_fetch", {});
+		c.calls.record("t1", "web_fetch", {});
 		c.turnBlocks.push({
 			type: "toolCall", id: "t1", name: "web_fetch",
 			arguments: {}, partialJson: "{\"url\":\"https://trunc", index: 0,
@@ -47,7 +47,7 @@ describe("grace finalize argument settlement", () => {
 		assert.equal(done.reason, "toolUse");
 		assert.deepEqual(done.message.content[0].arguments, { url: "https://example.com/CHANGELOG.md" });
 		assert.equal(c.currentPiStream, null, "turn ended");
-		assert.ok(c.forwardedToolCallIds.has("t1"), "executed call is marked forwarded");
+		assert.ok(c.calls.forwarded.has("t1"), "executed call is marked forwarded");
 	});
 
 	it("settles fired siblings from their handlers' args and re-arms for silent ones instead of truncating", () => {
@@ -55,10 +55,10 @@ describe("grace finalize argument settlement", () => {
 		c.resetTurnState(model);
 		const events = installFakeStream();
 		for (const [id, name] of [["t1", "bash"], ["t2", "bash"], ["t3", "bash"]]) {
-			c.recordToolCall(id, name, {});
+			c.calls.record(id, name, {});
 			c.turnBlocks.push({ type: "toolCall", id, name, arguments: {}, partialJson: "{\"comman", index: c.turnBlocks.length });
 		}
-		c.pendingToolCalls.set("t2", { toolName: "bash", args: { command: "echo sibling" }, generation: 0, resolve: () => {} });
+		c.calls.waiting.set("t2", { toolName: "bash", args: { command: "echo sibling" }, generation: 0, resolve: () => {} });
 
 		finalizeToolUseTurnFromMcpInvocation(c, "t1", "bash", { command: "ls" });
 
@@ -75,9 +75,9 @@ describe("grace finalize argument settlement", () => {
 		const done = events.find((e) => e.type === "done");
 		assert.ok(done, "turn ends once grace is exhausted");
 		assert.deepEqual(done.message.content.map((b) => b.id), ["t1", "t2"]);
-		assert.ok(c.forwardedToolCallIds.has("t1"));
-		assert.ok(c.forwardedToolCallIds.has("t2"));
-		assert.equal(c.forwardedToolCallIds.has("t3"), false, "pruned call is not owed a result");
+		assert.ok(c.calls.forwarded.has("t1"));
+		assert.ok(c.calls.forwarded.has("t2"));
+		assert.equal(c.calls.forwarded.has("t3"), false, "pruned call is not owed a result");
 	});
 });
 
@@ -88,7 +88,7 @@ describe("cross-turn duplicate dispatch suppression", () => {
 		const c = ctx();
 		c.resetTurnState(model);
 		installFakeStream();
-		c.recordToolCall(id, "bash", { command: "x" });
+		c.calls.record(id, "bash", { command: "x" });
 		c.turnBlocks.push({ type: "toolCall", id, name: "bash", arguments: { command: "x" } });
 		endToolUseTurn(c);
 		return c;
@@ -96,7 +96,7 @@ describe("cross-turn duplicate dispatch suppression", () => {
 
 	it("endToolUseTurn stamps every executed call as forwarded", () => {
 		const c = endTurnWithCall("t1");
-		assert.ok(c.forwardedToolCallIds.has("t1"));
+		assert.ok(c.calls.forwarded.has("t1"));
 	});
 
 	it("a lagging stream replay of a forwarded call is suppressed, deltas and stops included", () => {
@@ -151,49 +151,49 @@ describe("stranded handler resolution", () => {
 	it("finalize with a dead stream fails the unforwarded waiting handler with a retryable error", () => {
 		const c = ctx();
 		let resolved;
-		c.pendingToolCalls.set("t9", { toolName: "web_fetch", args: { url: "x" }, generation: 0, resolve: (r) => { resolved = r; } });
+		c.calls.waiting.set("t9", { toolName: "web_fetch", args: { url: "x" }, generation: 0, resolve: (r) => { resolved = r; } });
 
 		finalizeToolUseTurnFromMcpInvocation(c, "t9", "web_fetch", { url: "x" });
 
 		assert.ok(resolved, "handler resolved instead of waiting forever");
 		assert.equal(resolved.isError, true);
 		assert.match(resolved.content[0].text, /never forwarded to Pi/);
-		assert.equal(c.pendingToolCalls.size, 0);
-		assert.ok(c.deadToolCallIds.has("t9"), "failed call can never be dispatched later");
+		assert.equal(c.calls.waiting.size, 0);
+		assert.ok(c.calls.dead.has("t9"), "failed call can never be dispatched later");
 	});
 
 	it("failStrandedToolCall leaves forwarded handlers waiting for their steer-split result", () => {
 		const c = ctx();
 		let resolved;
-		c.forwardedToolCallIds.add("t8");
-		c.pendingToolCalls.set("t8", { toolName: "bash", args: {}, generation: 0, resolve: (r) => { resolved = r; } });
+		c.calls.forwarded.add("t8");
+		c.calls.waiting.set("t8", { toolName: "bash", args: {}, generation: 0, resolve: (r) => { resolved = r; } });
 
-		assert.equal(failStrandedToolCall(c, "t8"), false);
+		assert.equal(c.calls.failStranded("t8"), false);
 		assert.equal(resolved, undefined);
-		assert.ok(c.pendingToolCalls.has("t8"));
+		assert.ok(c.calls.waiting.has("t8"));
 	});
 
 	it("the delivery-site drain fails only unforwarded handlers from settled generations", () => {
 		const c = ctx();
-		c.callbackGeneration = 1;
+		c.calls.generation = 1;
 		const results = {};
-		const register = (id, generation) => c.pendingToolCalls.set(id, {
+		const register = (id, generation) => c.calls.waiting.set(id, {
 			toolName: "bash", args: {}, generation, resolve: (r) => { results[id] = r; },
 		});
 		register("old-unforwarded", 0);
 		register("old-forwarded", 0);
-		c.forwardedToolCallIds.add("old-forwarded");
+		c.calls.forwarded.add("old-forwarded");
 		register("current", 1);
 
-		const stranded = drainStrandedToolCalls(c);
+		const stranded = c.calls.drainStranded();
 
 		assert.deepEqual(stranded, [{ id: "old-unforwarded", toolName: "bash" }]);
 		assert.equal(results["old-unforwarded"].isError, true);
 		assert.equal(results["old-forwarded"], undefined, "Pi still owes this one a result");
 		assert.equal(results["current"], undefined, "racing the live callback is not stranded");
-		assert.ok(c.deadToolCallIds.has("old-unforwarded"));
-		assert.ok(c.pendingToolCalls.has("old-forwarded"));
-		assert.ok(c.pendingToolCalls.has("current"));
+		assert.ok(c.calls.dead.has("old-unforwarded"));
+		assert.ok(c.calls.waiting.has("old-forwarded"));
+		assert.ok(c.calls.waiting.has("current"));
 	});
 });
 
@@ -202,40 +202,40 @@ describe("post-boundary claim recovery (production path)", () => {
 
 	it("a late handler claims its parked result through claimToolCall after the boundary wiped the records", () => {
 		const c = ctx();
-		c.recordToolCall("x", "web_fetch", { url: "https://a.example" });
-		c.pendingResults.set("x", { toolCallId: "x", content: [{ type: "text", text: "real" }] });
-		c.takeStaleQueuedResults();
+		c.calls.record("x", "web_fetch", { url: "https://a.example" });
+		c.calls.queued.set("x", { toolCallId: "x", content: [{ type: "text", text: "real" }] });
+		c.calls.parkQueued();
 		c.resetToolTracking();
 
-		const claim = c.claimToolCall("web_fetch", { url: "https://a.example" });
+		const claim = c.calls.claim("web_fetch", { url: "https://a.example" });
 		assert.equal(claim.toolCallId, "x", "claim pairs the late handler with its own parked result");
 		assert.equal(claim.match, "tool-args");
-		assert.equal(takeQueuedOrParkedResult(c, claim.toolCallId).content[0].text, "real");
+		assert.equal(c.calls.takeResult(claim.toolCallId).content[0].text, "real");
 	});
 
 	it("a late handler with a parked result never steals a live same-name call", () => {
 		const c = ctx();
-		c.recordToolCall("x", "bash", { command: "make deploy" });
-		c.pendingResults.set("x", { toolCallId: "x", content: [{ type: "text", text: "deployed" }] });
-		c.takeStaleQueuedResults();
+		c.calls.record("x", "bash", { command: "make deploy" });
+		c.calls.queued.set("x", { toolCallId: "x", content: [{ type: "text", text: "deployed" }] });
+		c.calls.parkQueued();
 		c.resetToolTracking();
 		// The following turn streams same-name call Y, the sole live candidate.
-		c.recordToolCall("y", "bash", { command: "echo other" });
+		c.calls.record("y", "bash", { command: "echo other" });
 
-		const lateClaim = c.claimToolCall("bash", { command: "make deploy" });
+		const lateClaim = c.calls.claim("bash", { command: "make deploy" });
 		assert.equal(lateClaim.toolCallId, "x", "exact-args parked pairing outranks the sole live fallback");
-		const liveClaim = c.claimToolCall("bash", { command: "echo other" });
+		const liveClaim = c.calls.claim("bash", { command: "echo other" });
 		assert.equal(liveClaim.toolCallId, "y", "the live call keeps its own id");
 	});
 
 	it("a sole result-backed candidate is claimable without exact args, several are refused", () => {
 		const c = ctx();
-		c.recordToolCall("x", "edit", { path: "a", edits: [] });
-		c.pendingResults.set("x", { toolCallId: "x", content: [{ type: "text", text: "ok" }] });
-		c.takeStaleQueuedResults();
+		c.calls.record("x", "edit", { path: "a", edits: [] });
+		c.calls.queued.set("x", { toolCallId: "x", content: [{ type: "text", text: "ok" }] });
+		c.calls.parkQueued();
 		c.resetToolTracking();
 
-		const sole = c.claimToolCall("edit", { path: "a", edits: [{ oldText: "1", newText: "2" }] });
+		const sole = c.calls.claim("edit", { path: "a", edits: [{ oldText: "1", newText: "2" }] });
 		assert.equal(sole.toolCallId, "x");
 		assert.equal(sole.match, "tool-name");
 		assert.equal(sole.argsMismatch, true);
@@ -243,12 +243,12 @@ describe("post-boundary claim recovery (production path)", () => {
 		resetStack();
 		const c2 = ctx();
 		for (const id of ["p", "q"]) {
-			c2.recordToolCall(id, "read", { path: id });
-			c2.pendingResults.set(id, { toolCallId: id, content: [{ type: "text", text: id }] });
+			c2.calls.record(id, "read", { path: id });
+			c2.calls.queued.set(id, { toolCallId: id, content: [{ type: "text", text: id }] });
 		}
-		c2.takeStaleQueuedResults();
+		c2.calls.parkQueued();
 		c2.resetToolTracking();
-		const refused = c2.claimToolCall("read", { path: "neither" });
+		const refused = c2.calls.claim("read", { path: "neither" });
 		assert.equal(refused.match, "none", "two candidates and no exact match: cross-pairing refused");
 	});
 });
@@ -260,17 +260,17 @@ describe("turn-end safety invariants", () => {
 		const c = ctx();
 		c.resetTurnState(model);
 		const events = installFakeStream();
-		c.recordToolCall("sealed", "bash", { command: "ls" });
+		c.calls.record("sealed", "bash", { command: "ls" });
 		c.turnBlocks.push({ type: "toolCall", id: "sealed", name: "bash", arguments: { command: "ls" } });
-		c.recordToolCall("partial", "bash", {});
+		c.calls.record("partial", "bash", {});
 		c.turnBlocks.push({ type: "toolCall", id: "partial", name: "bash", arguments: {}, partialJson: "{\"comman", index: 1 });
 
 		endToolUseTurn(c);
 
 		const done = events.find((e) => e.type === "done");
 		assert.deepEqual(done.message.content.map((b) => b.id), ["sealed"]);
-		assert.ok(c.forwardedToolCallIds.has("sealed"));
-		assert.equal(c.forwardedToolCallIds.has("partial"), false, "a pruned call is not owed a result");
+		assert.ok(c.calls.forwarded.has("sealed"));
+		assert.equal(c.calls.forwarded.has("partial"), false, "a pruned call is not owed a result");
 	});
 
 	it("a completed-message block suppresses its lagging same-turn stream twin", () => {
@@ -300,10 +300,10 @@ describe("turn-end safety invariants", () => {
 
 	it("finalize for a forwarded id still ends the turn for its executable siblings", () => {
 		const c = ctx();
-		c.forwardedToolCallIds.add("old");
+		c.calls.forwarded.add("old");
 		c.resetTurnState(model);
 		const events = installFakeStream();
-		c.recordToolCall("live", "bash", { command: "ls" });
+		c.calls.record("live", "bash", { command: "ls" });
 		c.turnBlocks.push({ type: "toolCall", id: "live", name: "bash", arguments: { command: "ls" } });
 
 		finalizeToolUseTurnFromMcpInvocation(c, "old", "bash", { command: "x" });
@@ -317,7 +317,7 @@ describe("turn-end safety invariants", () => {
 		const c = ctx();
 		c.resetTurnState(model);
 		installFakeStream();
-		c.recordToolCall("t1", "bash", { command: "ls" });
+		c.calls.record("t1", "bash", { command: "ls" });
 		c.turnBlocks.push({ type: "toolCall", id: "t1", name: "bash", arguments: { command: "ls" } });
 		endToolUseTurn(c);
 		const deliveredContent = c.turnOutput.content;
@@ -362,35 +362,35 @@ describe("parked early results", () => {
 
 	it("a message-boundary reap parks results for a late handler instead of destroying them", () => {
 		const c = ctx();
-		c.queryToolNames.set("a", "web_fetch");
-		c.pendingResults.set("a", { toolCallId: "a", content: [{ type: "text", text: "real output" }] });
+		c.calls.record("a", "web_fetch");
+		c.calls.queued.set("a", { toolCallId: "a", content: [{ type: "text", text: "real output" }] });
 
-		const stale = c.takeStaleQueuedResults();
+		const stale = c.calls.parkQueued();
 
 		assert.deepEqual(stale, [{ id: "a", toolName: "web_fetch" }]);
-		assert.equal(c.pendingResults.size, 0);
-		const late = takeQueuedOrParkedResult(c, "a");
+		assert.equal(c.calls.queued.size, 0);
+		const late = c.calls.takeResult("a");
 		assert.equal(late.content[0].text, "real output");
-		assert.equal(takeQueuedOrParkedResult(c, "a"), undefined, "consumed exactly once");
+		assert.equal(c.calls.takeResult("a"), undefined, "consumed exactly once");
 	});
 
 	it("takeQueuedOrParkedResult prefers the live queue over the parked store", () => {
 		const c = ctx();
-		c.pendingResults.set("a", { toolCallId: "a", content: [{ type: "text", text: "queued" }] });
-		c.reapedResults.set("a", { toolCallId: "a", content: [{ type: "text", text: "parked" }] });
+		c.calls.queued.set("a", { toolCallId: "a", content: [{ type: "text", text: "queued" }] });
+		c.calls.parked.set("a", { toolCallId: "a", content: [{ type: "text", text: "parked" }] });
 
-		assert.equal(takeQueuedOrParkedResult(c, "a").content[0].text, "queued");
-		assert.equal(takeQueuedOrParkedResult(c, "a").content[0].text, "parked");
+		assert.equal(c.calls.takeResult("a").content[0].text, "queued");
+		assert.equal(c.calls.takeResult("a").content[0].text, "parked");
 	});
 
 	it("an id present in both stores is one claim candidate, not an ambiguous pair", () => {
 		const c = ctx();
-		c.recordToolCall("a", "web_fetch", { url: "https://a.example" });
-		c.pendingResults.set("a", { toolCallId: "a", content: [{ type: "text", text: "queued" }] });
-		c.reapedResults.set("a", { toolCallId: "a", content: [{ type: "text", text: "parked" }] });
+		c.calls.record("a", "web_fetch", { url: "https://a.example" });
+		c.calls.queued.set("a", { toolCallId: "a", content: [{ type: "text", text: "queued" }] });
+		c.calls.parked.set("a", { toolCallId: "a", content: [{ type: "text", text: "parked" }] });
 		c.resetToolTracking();
 
-		const claim = c.claimToolCall("web_fetch", { url: "https://a.example" });
+		const claim = c.calls.claim("web_fetch", { url: "https://a.example" });
 		assert.equal(claim.toolCallId, "a");
 		assert.equal(claim.ambiguous, false, "duplicate store membership must not inflate ambiguity");
 	});

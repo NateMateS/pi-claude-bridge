@@ -7,7 +7,7 @@ import { DEBUG, debug, diagDump } from "./debug.ts";
 import { noteAnomaly } from "./agent-notice.ts";
 import { deliveredAssistantDigest } from "./history-digest.ts";
 import { NARRATION_HOLD_CHARS, isNarrationSignature } from "./narration.ts";
-import { ctx, failStrandedToolCall, type QueryContext } from "./query-state.ts";
+import { ctx, type QueryContext } from "./query-state.ts";
 import { DEFAULT_STREAM_IDLE_TIMEOUT_MS } from "./stream-idle-watchdog.ts";
 import { thirdPartyAppHintFor, withThirdPartyAppHint, withoutThirdPartyAppHint } from "./third-party-rejection.ts";
 import { isForeignMcpTool, isPiDispatchable, mapToolArgs, mapToolName } from "./tool-mapping.ts";
@@ -112,7 +112,7 @@ export function finalizeCurrentStream(stopReason?: string, c: QueryContext = ctx
 	// Nothing can deliver a result for it either, so no teardown report may
 	// count it as missing one.
 	const { message, prunedIds } = terminalMessage(c, { maxTokensStop: reason === "length" });
-	c.forgetToolCalls(prunedIds);
+	c.calls.forget(prunedIds);
 	recordDeliveredReply(c, message);
 	c.currentPiStream.push({ type: "done", reason, message });
 	c.currentPiStream.end();
@@ -215,9 +215,9 @@ export function endStreamForFailure(
 		// The last Pi turn (a tool call) was already delivered and must not
 		// change: the tool-result callback that follows reports the failure.
 		// Never for an abort, and only when this query handed Pi a call.
-		if (!aborted && c.forwardedToolCallIds.size > 0) {
+		if (!aborted && c.calls.forwarded.size > 0) {
 			debug(`provider: terminal failure after the Pi turn was delivered; holding it for the tool-result callback: ${failure.errorMessage}`);
-			c.undeliveredFailure = { errorMessage: failure.errorMessage, fields: failure.fields, toolCallIds: new Set(c.forwardedToolCallIds), runSignals: c.runSignals() };
+			c.undeliveredFailure = { errorMessage: failure.errorMessage, fields: failure.fields, toolCallIds: new Set(c.calls.forwarded), runSignals: c.runSignals() };
 			return "held";
 		}
 		return aborted ? "aborted" : "unreported";
@@ -232,7 +232,7 @@ export function endStreamForFailure(
 		// A call the failed continuation was still writing never reaches Pi,
 		// so no teardown report may count it as missing a result (as in
 		// finalizeCurrentStream).
-		c.forgetToolCalls(terminalMessage(c).prunedIds);
+		c.calls.forget(terminalMessage(c).prunedIds);
 		const kept = reply.content.length;
 		const dropped = (c.turnOutput.content as Array<any>).filter((b) => isLiveBlock(b)).length - kept;
 		debug(`provider: deferred continuation failed after a completed reply; ending the Pi message with its ${kept} completed block(s), leaving out ${dropped} from the failed continuation: ${failure.errorMessage}`);
@@ -251,7 +251,7 @@ export function endStreamForFailure(
 	// As in finalizeCurrentStream: a pruned call never reaches Pi and is owed
 	// no result.
 	const { message, prunedIds } = terminalMessage(c);
-	c.forgetToolCalls(prunedIds);
+	c.calls.forget(prunedIds);
 	if (aborted && failure.errorMessage !== ABORTED_MESSAGE) debug(`provider: request was cancelled; ending the Pi message as aborted instead of: ${failure.errorMessage}`);
 	const error: AssistantMessage = {
 		...message,
@@ -403,10 +403,10 @@ function discardAbandonedAttempt(c: QueryContext, why: "restreamed" | "non-strea
 		const block = c.turnBlocks[idx];
 		if (!block || !isLiveBlock(block)) continue;
 		const completedCall = block.type === "toolCall" && !("partialJson" in block);
-		if (completedCall && c.forwardedToolCallIds.has(block.id)) continue;
-		const withdrawn = completedCall && c.pendingToolCalls.has(block.id);
+		if (completedCall && c.calls.forwarded.has(block.id)) continue;
+		const withdrawn = completedCall && c.calls.waiting.has(block.id);
 		// A handler answered by other means is already answering its own call.
-		if (completedCall && !withdrawn && c.answeringToolCalls.has(block.id)) continue;
+		if (completedCall && !withdrawn && c.calls.answering.has(block.id)) continue;
 		if (withdrawn) withdrawnCallIds.push(block.id);
 		else if (block.type === "toolCall" && typeof block.id === "string") droppedCallIds.push(block.id);
 		discarded.push({ index: idx, type: block.type, ...(block.type === "toolCall" ? { id: block.id } : {}), ...(withdrawn ? { withdrawn: true as const } : {}) });
@@ -415,10 +415,10 @@ function discardAbandonedAttempt(c: QueryContext, why: "restreamed" | "non-strea
 		// longer match their deltas and stops.
 		delete block.index;
 	}
-	c.forgetToolCalls(droppedCallIds);
+	c.calls.forget(droppedCallIds);
 	// Never forwardable later: should a lagging replay of one of these ids
 	// arrive, every forward path skips dead ids.
-	for (const id of droppedCallIds) c.deadToolCallIds.add(id);
+	for (const id of droppedCallIds) c.calls.dead.add(id);
 	for (const id of withdrawnCallIds) withdrawToolCall(c, id);
 	c.childExecutedStreamIndexes.clear();
 	c.suppressedStreamIndexes.clear();
@@ -426,22 +426,13 @@ function discardAbandonedAttempt(c: QueryContext, why: "restreamed" | "non-strea
 	// An early call still waiting (the replacement's handler can run before its
 	// message_start) armed the grace timer, and nothing re-arms it once its
 	// block streams: disarmed, a stream with no terminal events never ends.
-	if (!c.turnSawToolCall && !hasWaitingEarlyCall(c)) cancelScheduledToolUseEnd(c);
+	if (!c.turnSawToolCall && c.calls.waitingEarlyCalls().length === 0) cancelScheduledToolUseEnd(c);
 	debug(`discardAbandonedAttempt: ${why} as ${replacementId ?? "an unidentified message"}; discarded ${discarded.length} block(s) of ${attempt.id ?? "an unidentified message"}:`, discarded.map((entry) => `${entry.type}@${entry.index}${entry.id ? ` [${entry.id}]` : ""}${entry.withdrawn ? " (withdrawn)" : ""}`).join(", "));
 	// Expected cleanup: Claude Code abandoned a stalled response and asked
 	// again, and the retry is the answer. The attempt's blocks are dropped,
 	// except a completed call whose handler waits (its cancel decides), and
 	// Claude Code never starts a queued call of a discarded attempt.
 	diagDump("stream_attempt_abandoned", { why, messageId: attempt.id, replacementMessageId: replacementId, discarded });
-}
-
-/** Whether a tagged call whose handler ran before the stream recorded it is
- *  still waiting for Pi: neither given to Pi nor dead. */
-function hasWaitingEarlyCall(c: QueryContext): boolean {
-	for (const id of c.earlyToolCallIds) {
-		if (c.pendingToolCalls.has(id) && !c.forwardedToolCallIds.has(id) && !c.deadToolCallIds.has(id)) return true;
-	}
-	return false;
 }
 
 /** Claude Code cancelled the tagged tools/call for `id`: its bundled MCP
@@ -453,7 +444,7 @@ function hasWaitingEarlyCall(c: QueryContext): boolean {
  *  handler left and is not withdrawn again. Returns whether the call was
  *  withdrawn. */
 export function withdrawCancelledToolCall(c: QueryContext, id: string): boolean {
-	if (c.forwardedToolCallIds.has(id)) {
+	if (c.calls.forwarded.has(id)) {
 		debug(`mcp handler: [${id}] cancelled by Claude Code after Pi was given it; its result answers it`);
 		return false;
 	}
@@ -473,12 +464,12 @@ export function withdrawCancelledToolCall(c: QueryContext, id: string): boolean 
  *  (the MCP server sends no response for a cancelled request). Returns null
  *  when no handler waits for `id`. */
 function withdrawToolCall(c: QueryContext, id: string): { toolName: string; droppedBlock: boolean } | null {
-	const pending = c.pendingToolCalls.get(id);
+	const pending = c.calls.waiting.get(id);
 	if (!pending) return null;
-	c.pendingToolCalls.delete(id);
-	c.earlyToolCallIds.delete(id);
-	c.deadToolCallIds.add(id);
-	c.forgetToolCalls([id]);
+	c.calls.waiting.delete(id);
+	c.calls.early.delete(id);
+	c.calls.dead.add(id);
+	c.calls.forget([id]);
 	let droppedBlock = false;
 	if (c.currentPiStream && c.turnOutput) {
 		for (const block of c.turnBlocks) {
@@ -521,9 +512,9 @@ function dropUnclosedBlocksAtMessageStop(c: QueryContext): boolean {
 	}
 	const calls = partialCalls.map((b: any) => ({ id: b.id, name: b.name }));
 	const ids = calls.map((call) => call.id).filter((id): id is string => typeof id === "string");
-	c.forgetToolCalls(ids);
+	c.calls.forget(ids);
 	// Never forwardable later, like an abandoned attempt's calls.
-	for (const id of ids) c.deadToolCallIds.add(id);
+	for (const id of ids) c.calls.dead.add(id);
 	c.turnSawToolCall = false;
 	// An armed grace timer stays: only a handler can have armed it here (a
 	// closed call would have ended the turn), and that handler's call is the
@@ -641,7 +632,7 @@ export function endToolUseTurn(c: QueryContext): void {
 	// must never be dispatched again: a lagging stream replays the same tool_use
 	// into the NEXT turn, whose per-message dedup cannot see it.
 	for (const block of message.content as Array<{ type?: string; id?: unknown }>) {
-		if (block?.type === "toolCall" && typeof block.id === "string") c.forwardedToolCallIds.add(block.id);
+		if (block?.type === "toolCall" && typeof block.id === "string") c.calls.forwarded.add(block.id);
 	}
 	c.currentPiStream.push({ type: "done", reason: "toolUse", message });
 	c.currentPiStream.end();
@@ -699,11 +690,11 @@ function noteToolUseStreamActivity(c: QueryContext): void {
  * entries would start poisoning mismatch reports — but it does NOT prove the
  * handler gave up: the SDK staggers handler invocations, and handlers in a
  * parallel batch routinely fire after this point. Parked results stay
- * consumable through takeQueuedOrParkedResult; one that is never consumed
+ * consumable through ToolCallLedger.takeResult; one that is never consumed
  * belongs to a call the SDK abandoned client-side (permission denial).
  */
 export function reapStaleQueuedResults(c: QueryContext): void {
-	const stale = c.takeStaleQueuedResults();
+	const stale = c.calls.parkQueued();
 	if (stale.length === 0) return;
 	const names = stale.map((entry) => entry.toolName);
 	debug(`reapStaleQueuedResults: parked ${stale.length} early tool result(s) awaiting a late handler:`, names.join(", "));
@@ -744,7 +735,7 @@ export const FINALIZE_MAX_REARMS = Math.ceil(PARTIAL_CALL_MAX_SILENCE_MS / TOOL_
  *  The dead-stream guard is a backstop: the grace timer's own stream-identity
  *  check means this normally never runs after the turn ended. The primary
  *  recovery for a handler whose call missed its turn is the generation-guarded
- *  drainStrandedToolCalls at the next provider callback. */
+ *  ToolCallLedger.drainStranded at the next provider callback. */
 export function finalizeToolUseTurnFromMcpInvocation(
 	queryCtx: QueryContext,
 	toolCallId: string,
@@ -758,7 +749,7 @@ export function finalizeToolUseTurnFromMcpInvocation(
 		// against a null stream, and the dead-mark below suppresses any replay
 		// that has not happened yet. Failing it here turns what would be a
 		// session-long deadlock into one retryable error.
-		if (failStrandedToolCall(queryCtx, toolCallId)) {
+		if (queryCtx.calls.failStranded(toolCallId)) {
 			debug(`mcp handler: ${toolName} [${toolCallId}] stranded — turn ended before its call reached Pi; resolved with error`);
 			appendIntegrityEntry("tool_handler_stranded", { toolCallId, toolName, site: "finalize-no-stream" });
 		}
@@ -775,12 +766,12 @@ export function finalizeToolUseTurnFromMcpInvocation(
 			// executes and errors on, a divergence the synthesize branch below
 			// cannot have.
 			block.arguments = mappedArgs;
-			queryCtx.updateToolCallArgs(block.id, block.arguments);
+			queryCtx.calls.updateArgs(block.id, block.arguments);
 			delete block.partialJson;
 			delete block.index;
 			queryCtx.currentPiStream.push({ type: "toolcall_end", contentIndex: idx, toolCall: block, partial: queryCtx.turnOutput });
 		}
-	} else if (queryCtx.forwardedToolCallIds.has(toolCallId) || queryCtx.deadToolCallIds.has(toolCallId)) {
+	} else if (queryCtx.calls.notForwardable(toolCallId)) {
 		// Pi already executed this call in a turn that has ended (its result
 		// arrives or sits parked), or the handler was already failed — either
 		// way a second dispatch is the one outcome worse than waiting. Do NOT
@@ -788,7 +779,7 @@ export function finalizeToolUseTurnFromMcpInvocation(
 		// current turn's own blocks must still be settled and the turn still
 		// ended below, or a turn that loses its terminal events afterwards has
 		// no backstop left and Pi sits busy until manual abort.
-		debug(`mcp handler: ${toolName} [${toolCallId}] already ${queryCtx.forwardedToolCallIds.has(toolCallId) ? "forwarded" : "dead"} — not re-emitting`);
+		debug(`mcp handler: ${toolName} [${toolCallId}] already ${queryCtx.calls.notForwardable(toolCallId)} — not re-emitting`);
 	} else {
 		// The invocation can arrive before the tool_use is streamed at all
 		// (observed after a tool-result+steer provider call reset the turn):
@@ -839,9 +830,7 @@ function settlePartialCallsOrEndTurn(
 	// A tagged handler can run before the stream records its tool_use: forward
 	// every such call still waiting that Pi has not been given, with its
 	// handler's arguments. The stream's later blocks for them dedup by id.
-	for (const id of queryCtx.earlyToolCallIds) {
-		const waiting = queryCtx.pendingToolCalls.get(id);
-		if (!waiting || queryCtx.forwardedToolCallIds.has(id) || queryCtx.deadToolCallIds.has(id)) continue;
+	for (const [id, waiting] of queryCtx.calls.waitingEarlyCalls()) {
 		if (queryCtx.turnBlocks.some((b: any) => b.type === "toolCall" && b.id === id && isLiveBlock(b))) continue;
 		const idx = addTurnBlock(queryCtx, { type: "toolCall", id, name: waiting.toolName, arguments: waiting.args });
 		const block = queryCtx.turnBlocks[idx] as any;
@@ -853,10 +842,10 @@ function settlePartialCallsOrEndTurn(
 	for (let i = 0; i < queryCtx.turnBlocks.length; i++) {
 		const sibling = queryCtx.turnBlocks[i] as any;
 		if (sibling.type !== "toolCall" || !("partialJson" in sibling) || !isLiveBlock(sibling)) continue;
-		const waiting = queryCtx.pendingToolCalls.get(sibling.id);
+		const waiting = queryCtx.calls.waiting.get(sibling.id);
 		if (!waiting) continue;
 		sibling.arguments = waiting.args;
-		queryCtx.updateToolCallArgs(sibling.id, sibling.arguments);
+		queryCtx.calls.updateArgs(sibling.id, sibling.arguments);
 		delete sibling.partialJson;
 		delete sibling.index;
 		queryCtx.currentPiStream.push({ type: "toolcall_end", contentIndex: i, toolCall: sibling, partial: queryCtx.turnOutput });
@@ -969,12 +958,13 @@ export function processStreamEvent(
 			c.heldThinking = { type: "thinking", thinking: "", thinkingSignature: "", index: event.index };
 		} else if (event.content_block?.type === "tool_use") {
 			const streamedId: unknown = event.content_block.id;
-			if (typeof streamedId === "string" && (c.forwardedToolCallIds.has(streamedId) || c.deadToolCallIds.has(streamedId))) {
+			const blocked = typeof streamedId === "string" ? c.calls.notForwardable(streamedId) : undefined;
+			if (blocked) {
 				// A lagging stream replaying a call Pi already executed — or one whose
 				// handler was already failed as stranded — into a later turn. Mirroring
 				// it would make Pi dispatch it a second time.
 				c.suppressedStreamIndexes.add(event.index);
-				debug(`processStreamEvent: tool_use ${streamedId} already ${c.forwardedToolCallIds.has(streamedId) ? "forwarded" : "dead"} — suppressing duplicate stream block`);
+				debug(`processStreamEvent: tool_use ${streamedId} already ${blocked} — suppressing duplicate stream block`);
 				return;
 			}
 			if (typeof streamedId === "string" && c.turnBlocks.some((b: any) => b.type === "toolCall" && b.id === streamedId && isLiveBlock(b))) {
@@ -988,7 +978,7 @@ export function processStreamEvent(
 			}
 			c.turnSawToolCall = true;
 			const mappedName = mapToolName(event.content_block.name, customToolNameToPi);
-			c.recordToolCall(event.content_block.id, mappedName, {});
+			c.calls.record(event.content_block.id, mappedName, {});
 			const idx = addTurnBlock(c, {
 				type: "toolCall", id: event.content_block.id,
 				name: mappedName,
@@ -1078,7 +1068,7 @@ export function processStreamEvent(
 			block.arguments = mapToolArgs(
 				block.name, parsePartialJson(block.partialJson, block.arguments),
 			);
-			c.updateToolCallArgs(block.id, block.arguments);
+			c.calls.updateArgs(block.id, block.arguments);
 			delete block.partialJson;
 			c.currentPiStream!.push({ type: "toolcall_end", contentIndex: index, toolCall: block, partial: c.turnOutput });
 		}
@@ -1153,23 +1143,24 @@ function appendMissingToolUsesFromAssistant(
 			continue;
 		}
 		const existingIdx = c.turnBlocks.findIndex((b: any) => b.type === "toolCall" && b.id === block.id && isLiveBlock(b));
-		if (existingIdx < 0 && (c.forwardedToolCallIds.has(block.id) || c.deadToolCallIds.has(block.id))) {
+		const blocked = existingIdx < 0 ? c.calls.notForwardable(block.id) : undefined;
+		if (blocked) {
 			// Completed-message replay of a call Pi already executed in a turn that
 			// has ended (or one already failed as stranded). Not a live Pi turn
 			// boundary: sawToolUse stays false for it, and no block is emitted.
-			debug(`assistant message: tool_use ${block.id} already ${c.forwardedToolCallIds.has(block.id) ? "forwarded" : "dead"} — skipping duplicate`);
+			debug(`assistant message: tool_use ${block.id} already ${blocked} — skipping duplicate`);
 			continue;
 		}
 		sawToolUse = true;
 		const name = mapToolName(block.name, customToolNameToPi);
 		const mappedArgs = mapToolArgs(name, block.input);
-		c.recordToolCall(block.id, name, mappedArgs);
+		c.calls.record(block.id, name, mappedArgs);
 		if (!streamLive) continue;
 		if (existingIdx >= 0) {
 			const existing = c.turnBlocks[existingIdx] as any;
 			existing.name = name;
 			existing.arguments = mappedArgs;
-			c.updateToolCallArgs(block.id, mappedArgs);
+			c.calls.updateArgs(block.id, mappedArgs);
 			if ("partialJson" in existing) {
 				delete existing.partialJson;
 				delete existing.index;
@@ -1284,22 +1275,24 @@ function renderCompletedBlocks(c: QueryContext, content: Array<any>, customToolN
 				debug(`${label}: non-dispatchable tool ${block.name} [${block.id}] — not mirrored as a Pi tool call`);
 				continue;
 			}
-			if (!c.turnBlocks.some((b: any) => b.type === "toolCall" && b.id === block.id && isLiveBlock(b))
-				&& (c.forwardedToolCallIds.has(block.id) || c.deadToolCallIds.has(block.id))) {
+			const blocked = c.turnBlocks.some((b: any) => b.type === "toolCall" && b.id === block.id && isLiveBlock(b))
+				? undefined
+				: c.calls.notForwardable(block.id);
+			if (blocked) {
 				// A cross-turn replay of a call Pi already executed (or one whose
 				// handler was already failed as stranded). This is the path a
 				// duplicate dispatch takes: the completed-message yield lands in the
 				// callback AFTER a grace finalize already ended the call's turn, and
 				// per-message dedup cannot see across turns. Not recorded either — a
 				// forwarded call must not be claimable again.
-				debug(`${label}: tool_use ${block.id} already ${c.forwardedToolCallIds.has(block.id) ? "forwarded" : "dead"} — skipping duplicate`);
+				debug(`${label}: tool_use ${block.id} already ${blocked} — skipping duplicate`);
 				continue;
 			}
 			ensureTurnStarted(c);
 			c.turnSawToolCall = true;
 			const mappedName = mapToolName(block.name, customToolNameToPi);
 			const mappedArgs = mapToolArgs(mappedName, block.input);
-			c.recordToolCall(block.id, mappedName, mappedArgs);
+			c.calls.record(block.id, mappedName, mappedArgs);
 			// A same-message re-yield of an already-mirrored call refreshes its
 			// arguments in place — a second toolCall block would make pi dispatch
 			// the tool twice.
@@ -1308,7 +1301,7 @@ function renderCompletedBlocks(c: QueryContext, content: Array<any>, customToolN
 				const existing = c.turnBlocks[existingIdx] as any;
 				existing.name = mappedName;
 				existing.arguments = mappedArgs;
-				c.updateToolCallArgs(block.id, mappedArgs);
+				c.calls.updateArgs(block.id, mappedArgs);
 				continue;
 			}
 			const idx = addTurnBlock(c, {

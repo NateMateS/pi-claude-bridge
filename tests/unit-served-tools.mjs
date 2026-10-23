@@ -166,11 +166,11 @@ describe("ServedToolServer", () => {
 	it("releases a postponed redefinition when a continuation starts (the issuing Claude Code process has finished)", async () => {
 		const queryCtx = new QueryContext();
 		const served = new ServedToolServer("custom-tools", [piTool("alpha", "old")], echoHandler, {
-			redefinitionBlocked: (name) => queryCtx.awaitsInvocation(name),
+			redefinitionBlocked: (name) => queryCtx.calls.awaitsInvocation(name),
 		});
 		queryCtx.servedTools = served;
-		queryCtx.forwardedToolCallIds.add("toolu_1");
-		queryCtx.queryToolNames.set("toolu_1", "alpha");
+		queryCtx.calls.forwarded.add("toolu_1");
+		queryCtx.calls.record("toolu_1", "alpha");
 		const { client } = await connect(served.config.instance);
 		assert.equal(served.update([piTool("alpha", "new")]), null, "postponed while toolu_1 may still be invoked");
 		queryCtx.prepareContinuation();
