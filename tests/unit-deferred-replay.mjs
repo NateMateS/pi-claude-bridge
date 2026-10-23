@@ -11,7 +11,7 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { planDeferredUserReplay } from "../src/index.ts";
+import { planDeferredUserReplay } from "../src/tool-result-callback.ts";
 import { UserMessageLedger } from "../src/user-message-ledger.ts";
 
 const user = (text) => ({ role: "user", content: text });

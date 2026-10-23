@@ -13,7 +13,7 @@ import type { SystemNotes } from "./system-notes.ts";
 export const INTERRUPTED_MARKER = "[Request interrupted by user]";
 
 /** The prompt of a query restarted on history Pi rewrote under it
- *  (index.ts restartContext). Pi never holds it. */
+ *  (tool-result-callback.ts restartContext). Pi never holds it. */
 export const HISTORY_REPLACED_PROMPT = "The conversation above was rewritten by Pi (compaction or history navigation). It is the complete current history, including the results of every tool call that has already run. Continue the turn from there, and do not repeat a tool call whose result is already above.";
 
 /** The prompt of a query that continues a turn after Pi's auto-retry of a

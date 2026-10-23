@@ -14,7 +14,8 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Type } from "@earendil-works/pi-ai";
 import { openSession } from "cc-session-io";
 
-import { onPiHistoryReplaced, streamClaudeAgentSdk } from "../src/index.ts";
+import { streamClaudeAgentSdk } from "../src/index.ts";
+import { onPiHistoryReplaced } from "../src/tool-result-callback.ts";
 import { __testGetBridgeIntegrityState, __testSetBridgeIntegrityState, setExtensionApi } from "../src/bridge-state.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { conversationFingerprint } from "../src/session-persistence.ts";

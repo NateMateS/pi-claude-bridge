@@ -10,7 +10,7 @@
 // a tool call's arguments went through tool-mapping.ts mapToolArgs, so read's
 // file_path is Pi's path. All values are made up.
 
-/** The query's tool name maps, as index.ts resolveMcpTools builds them. */
+/** The query's tool name maps, as mcp-tool-handlers.ts resolveMcpTools builds them. */
 export const TOOL_NAMES = new Map([["bash", "mcp__custom-tools__bash"], ["read", "mcp__custom-tools__read"]]);
 export const PI_TOOL_NAMES = new Map([["mcp__custom-tools__bash", "bash"], ["mcp__custom-tools__read", "read"]]);
 export const BASH_TOOL = { name: "bash", description: "Run a command", parameters: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } };

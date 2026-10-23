@@ -172,7 +172,7 @@ function storedFailureText(text: string): string {
 }
 
 /** A Pi tool result as the MCP handler delivered it to Claude Code
- *  (extract-tool-results.ts toolResultToMcpContent, as index.ts
+ *  (extract-tool-results.ts toolResultToMcpContent, as tool-result-callback.ts
  *  extractAllToolResults hands it to the handler), in the form Claude Code
  *  stores it. Claude Code replaces a successful result with no content, an
  *  empty array or only text blocks of whitespace with "(<tool> completed
@@ -529,7 +529,7 @@ export function planNativePrefix(
 
 	// A steer on the chain: the run of Pi's next user messages it renders as.
 	// The bridge sends every user message Pi injected while the query ran as
-	// one prompt (index.ts planDeferredUserReplay). The index after the run,
+	// one prompt (tool-result-callback.ts planDeferredUserReplay). The index after the run,
 	// or undefined when no run matches.
 	const steerRun = (record: TranscriptRecord, next: number): number | undefined => {
 		const prompt = isObject(record.attachment) ? record.attachment.prompt : undefined;
@@ -668,7 +668,7 @@ export function planNativePrefix(
 			}
 			if (next - (index + 1) !== callIds.length || new Set(callIds.map((id) => results.get(id))).size !== callIds.length || callIds.some((id) => !results.has(id))) return undefined;
 			// The notes a running query sent with one of these results: Pi's
-			// system messages right after them (index.ts tool-result callback).
+			// system messages right after them (tool-result-callback.ts deliverToolResults).
 			// Carried there, they are covered and the import must not repeat them.
 			const resultNotes: string[] = [];
 			let afterNotes = next;

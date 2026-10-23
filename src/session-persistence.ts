@@ -476,7 +476,7 @@ export interface SyncOptions {
 	// false: never fork, import Pi's whole history (the re-plan after a fork
 	// could not be used).
 	fork?: boolean;
-	// The query's map from served tool names to Pi's (index.ts
+	// The query's map from served tool names to Pi's (mcp-tool-handlers.ts
 	// resolveMcpTools), the one its stream names Pi's tool calls with. A
 	// forked rebuild compares Claude Code's tool calls to Pi's through it.
 	customToolNameToPi?: Map<string, string>;

@@ -2,48 +2,46 @@ import {
 	createAssistantMessageEventStream,
 	getCurrentSystemMessage,
 	getCurrentSystemPrompt,
-	getCurrentTools,
 	type AssistantMessage,
 	type AssistantMessageEventStream,
 	type Context,
 	type Model,
 	type SimpleStreamOptions,
-	type Tool,
 } from "@earendil-works/pi-ai";
 import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
 import { type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { ContentBlockParam, MessageParam } from "@anthropic-ai/sdk/resources";
 import { PROVIDER_ID, lastConversationIndex } from "./convert.ts";
-import { FAILED_REPLY_RETRY_PROMPT, HISTORY_REPLACED_PROMPT, extractUserPrompt, extractUserPromptBlocks, slashLed } from "./user-prompt.ts";
+import { FAILED_REPLY_RETRY_PROMPT, extractUserPrompt, extractUserPromptBlocks, slashLed } from "./user-prompt.ts";
 import { leadingSystemCount, systemPromptNotes, type SystemNotes } from "./system-notes.ts";
 import { buildModels, modelDisplayName } from "./models.ts";
-import { MCP_SERVER_NAME, MCP_TOOL_PREFIX } from "./skills.ts";
-import { extractAllToolResults as _extractAllToolResults, type McpResult } from "./extract-tool-results.ts";
-import { QueryContext, ctx, deleteQueryLane, detachContext, inheritedSystemPrompt, isForkLane, laneInUse, noteSentSystemPrompt, openForkLane, peekCtx, releaseForkLane, requestLaneFor, sessionQueryContexts, summarizeDroppedUserMessages, type DeferredUserMessage, type QueryRestartRequest } from "./query-state.ts";
-import { strandedToolCallResult, toolCallDrainCause, type ClaimedToolCall, type ToolUseIdClaim } from "./tool-call-ledger.ts";
-import { deliverSteerBeforeResults, resolveToolResults } from "./tool-result-delivery.ts";
+import { MCP_SERVER_NAME } from "./skills.ts";
+import { QueryContext, ctx, deleteQueryLane, detachContext, inheritedSystemPrompt, isForkLane, laneInUse, noteSentSystemPrompt, openForkLane, peekCtx, releaseForkLane, requestLaneFor, sessionQueryContexts, summarizeDroppedUserMessages, type DeferredUserMessage } from "./query-state.ts";
+import { toolCallDrainCause } from "./tool-call-ledger.ts";
+import { answerOrphanedResults, deliverToolResults, extractAllToolResults, onPiHistoryReplaced, restartContext, resultIdsOf, takeFailedReplyRetry } from "./tool-result-callback.ts";
+import { mcpToolHandler, resolveMcpTools } from "./mcp-tool-handlers.ts";
 import { abortSdkQuery, closeSdkQuery, teardownQuery } from "./query-teardown.ts";
 import { loadConfig, recordProjectTrust } from "./config.ts";
 import { hasClaudeCredentials } from "./auth-presence.ts";
 import { buildNativeProvider } from "./native-provider.ts";
-import { CLAUDE_CODE_TOOL_USE_ID, ServedToolServer, type ServedToolHandler } from "./served-tools.ts";
+import { ServedToolServer } from "./served-tools.ts";
 import { contentShape, debug, diagDump, makeCliDebugOptions, moduleInstanceId, parseErrorShape } from "./debug.ts";
 import { logVersions } from "./versions.ts";
 import { noteAnomaly, notePromptSource, takeAgentNotice } from "./agent-notice.ts";
 import { preflightClaudeExecutable, resolveClaudeExecutable } from "./claude-executable.ts";
-import { connectorsEnabledFor, isChildExecutedTool } from "./connectors.ts";
-import { appendIntegrityEntry, argKeyCount, argKeys, deleteSharedSessionLane, getExtensionApi, getSharedSession, markSessionForRebuild, noteReloadWithLiveWriter, recordStartedLane, reportToolResultMismatch, safeNotify, safeToolCallSummary, setExtensionApi, setPiUI, setSharedSession, takeReloadWithLiveWriter, takeStartedLane, type RebuildMark, type SessionState } from "./bridge-state.ts";
+import { connectorsEnabledFor } from "./connectors.ts";
+import { deleteSharedSessionLane, getExtensionApi, getSharedSession, markSessionForRebuild, noteReloadWithLiveWriter, recordStartedLane, reportToolResultMismatch, safeNotify, setExtensionApi, setPiUI, setSharedSession, takeReloadWithLiveWriter, takeStartedLane, type RebuildMark, type SessionState } from "./bridge-state.ts";
 import { primeConnectorServers } from "./connector-runtime.ts";
 import { cancelScheduledSessionPersistence, conversationFingerprint, isForeignConversation, persistedClaudeSessionId, restoreSharedSessionFromPi, schedulePersistSharedSession, syncSharedSession, type SyncResult } from "./session-persistence.ts";
-import { UNVERIFIED_HISTORY_DIGEST, deliveredAssistantDigest, deliveredSuffix, historyDigest } from "./history-digest.ts";
+import { UNVERIFIED_HISTORY_DIGEST, deliveredAssistantDigest, historyDigest } from "./history-digest.ts";
 import { REPEATED_STALL_ERROR_MESSAGE, STREAM_IDLE_BACKOFF_HINT_MS, activeStreamIdleWatchdogs, buildStreamIdleTimeoutErrorMessage, createStreamIdleWatchdog, formatDurationShort, streamIdleTimeoutMsFromEnv } from "./stream-idle-watchdog.ts";
 import { noteUnsavedLane, ownSession, sessionCreated } from "./session-ledger.ts";
 import { endPiSessionLane, journalLaneSessions, noteQueryRunning, retireLaneSessions, retireUnheldSessions } from "./session-retirement.ts";
 import { scheduleRetirementJournalSweep } from "./retirement-journal.ts";
 import { RATE_LIMIT_TOKEN, claimRateLimitNotice, formatResetTimestamp } from "./rate-limit.ts";
-import { mapToolArgs, markAuthoritativeManifest, mcpToolAliases } from "./tool-mapping.ts";
-import { ABORTED_MESSAGE, endStreamForFailure, finalizeCurrentStream, finalizeToolUseTurnFromMcpInvocation, markContinuationStart, scheduleToolUseTurnEnd, terminalMessage, updateTurnResponseModel, withdrawCancelledToolCall, type FailureEnding } from "./assistant-stream.ts";
+import { markAuthoritativeManifest } from "./tool-mapping.ts";
+import { ABORTED_MESSAGE, endStreamForFailure, finalizeCurrentStream, markContinuationStart, terminalMessage, updateTurnResponseModel, type FailureEnding } from "./assistant-stream.ts";
 import {
 	accountSessionScope,
 	classifyClaudeFailure,
@@ -62,7 +60,6 @@ import { registerBridgeCommands } from "./bridge-commands.ts";
 import { consumeQuery, emitRateLimitEvent, rejectedLimitFailureMessage, type ClaudeAttemptFailure } from "./consume-query.ts";
 import { buildClaudeQueryOptions, outboundSystemPrompt } from "./query-options.ts";
 import { sdkQuery as startSdkQuery } from "./sdk-query.ts";
-import { UserMessageLedger, type ClassifyOptions } from "./user-message-ledger.ts";
 import { currentRequestLaneId, runInRequestLane } from "./request-lane.ts";
 import { isLivePiSession, piSessionCwd, type SystemPromptOrigin } from "./pi-sessions.ts";
 import { attachRequestTiming, startRequestTiming, type RequestTiming } from "./request-timing.ts";
@@ -120,86 +117,6 @@ type BridgeStreamOptions = SimpleStreamOptions & {
 
 const MODELS = buildModels(getBuiltinModels("anthropic"));
 
-
-
-// Pi doesn't pass tool results directly — it appends them to the context and calls
-// the provider again. Thin wrapper over extract-tool-results.js that adds per-turn
-// debug logging at the extraction boundary.
-function extractAllToolResults(context: Context): McpResult[] {
-	const { results, stopIdx } = _extractAllToolResults(context.messages as unknown as Array<{ role: string; [key: string]: unknown }>);
-	debug(`extractAllToolResults: ${results.length} results from ${context.messages.length} msgs, stopped at index ${stopIdx}`);
-	debug(`extractAllToolResults: all msg roles:`, context.messages.map((m, i) => `[${i}]${m.role}`).join(" "));
-	for (let r = 0; r < results.length; r++) {
-		debug(`extractAllToolResults: result[${r}] id=${results[r].toolCallId}${results[r].isError ? " ERROR" : ""} content: ${contentShape(results[r].content)}`);
-	}
-	return results;
-}
-
-function resultIdsOf(results: McpResult[]): Set<string> {
-	return new Set(results.flatMap((result) => typeof result.toolCallId === "string" ? [result.toolCallId] : []));
-}
-
-export interface DeferredUserReplayPlan {
-	// Index of the first fresh user message (=== messages.length when there is
-	// none). A caller that cannot capture the plan holds its cursor here.
-	runStart: number;
-	userMessageCount: number;
-	// Every fresh user message combined into one replay prompt, in order, or
-	// null when there is nothing usable to replay (no fresh users, or all-empty
-	// text with no image blocks).
-	prompt: string | null;
-	// Present when the run carries image blocks — the replay must send these
-	// (via wrapPromptStream) or the images are silently lost.
-	blocks: ContentBlockParam[] | null;
-	// Indexes of the fresh user messages the prompt/blocks were built from.
-	freshIndexes: number[];
-	// Indexes of user messages whose identity the ledger could not settle; the
-	// caller hands them to a rebuild instead of replaying or skipping them.
-	unresolvedIndexes: number[];
-	// The last message the query already knew (-1: none, or no ledger).
-	anchorIndex: number;
-	// Owned user messages this context no longer carries (0 without a ledger).
-	missingOwned: number;
-}
-
-/** Plan replay of user messages pi injected mid-query (steer drain, followUp).
- *  Captures EVERY new user message, wherever it sits, not just a trailing run:
- *  a user followed by a system message or another tool result was skipped
- *  while the cursor advanced past it, so Claude never saw it. `owned` is the
- *  query's ledger (its starting history plus what earlier callbacks queued).
- *  Ownership is by identity: an extension's context transform can drop,
- *  insert or rewrite messages, so an index into the starting context
- *  acknowledges nothing — a position floor lost a steer behind a pruned
- *  history and replayed the prompt behind a grown one. Newness also uses the
- *  ANCHOR, the last message the query already knew (an owned user, or
- *  whatever `options.isKnown` accepts): an old message rewritten under new
- *  content and a new timestamp matches no identity. An unknown message after
- *  the anchor is new. One before it is new only while every owned message is
- *  still present; with one missing it may be that message rewritten, and a
- *  rebuild owns it (never replayed, never silently dropped). Without any
- *  ledger every user message is fresh. `historyReplaced` (Pi compacted or
- *  navigated while the query ran and the restart was declined) and a context
- *  with no anchor send every unowned message to a rebuild. */
-export function planDeferredUserReplay(messages: Context["messages"], owned?: UserMessageLedger, options: ClassifyOptions = {}): DeferredUserReplayPlan {
-	const { fresh, unresolved, anchor, missingOwned } = owned
-		? owned.classify(messages, options)
-		: { fresh: messages.flatMap((message, index) => message?.role === "user" ? [index] : []), unresolved: [], anchor: -1, missingOwned: 0 };
-	const users = fresh.map((index) => messages[index]);
-	const runStart = fresh[0] ?? messages.length;
-	const prompt = users.length > 0 ? extractUserPrompt(users) : null;
-	const blocks = users.length > 0 ? extractUserPromptBlocks(users) : null;
-	return {
-		runStart,
-		userMessageCount: users.length,
-		prompt: prompt?.trim() ? prompt : null,
-		blocks,
-		freshIndexes: fresh,
-		unresolvedIndexes: unresolved,
-		anchorIndex: anchor,
-		missingOwned,
-	};
-}
-
 async function* wrapPromptStream(content: string | ContentBlockParam[]): AsyncIterable<SDKUserMessage> {
 	yield {
 		type: "user",
@@ -213,229 +130,6 @@ async function* wrapPromptStream(content: string | ContentBlockParam[]): AsyncIt
  *  streamed message to carry `client_composed` (slashLed). */
 function queryPrompt(text: string, blocks: ContentBlockParam[] | null | undefined): string | AsyncIterable<SDKUserMessage> {
 	return blocks || slashLed(text) ? wrapPromptStream(blocks ?? text) : text;
-}
-
-// --- Provider helpers: tool resolution ---
-
-// --- Provider helpers: tool bridge ---
-
-// --- Query state ---
-// QueryContext and the per-lane current context live in query-state.js so
-// tests can import them without activating the extension. `ctx()` is imported
-// at the top of this file.
-
-export function resolveMcpTools(context: Pick<Context, "messages">, excludeToolName?: string): {
-	mcpTools: Tool[];
-	customToolNameToSdk: Map<string, string>;
-	customToolNameToPi: Map<string, string>;
-} {
-	const mcpTools: Tool[] = [];
-	const piTools = getCurrentTools(context.messages);
-	for (const tool of piTools) {
-		if (tool.name === excludeToolName) continue;
-		// Never re-offer a tool the child owns natively. The claude.ai connector
-		// namespace belongs to the child's own MCP servers, so a Pi tool sitting
-		// on it would be advertised a SECOND time under our prefix — two names
-		// for one capability, and the model picking the wrong one gets a real
-		// `Tool... not found` from the dispatcher. It would also
-		// be uncallable in any case: a `tool_use` under that namespace is treated
-		// as child-executed and never handed to Pi (isChildExecutedTool), so
-		// filtering here is what makes the two halves agree end to end.
-		if (isChildExecutedTool(tool.name)) {
-			debug(`resolveMcpTools: not re-offering child-native tool ${tool.name}`);
-			continue;
-		}
-		mcpTools.push(tool);
-	}
-
-	// Served under an alias Claude Code keeps verbatim (see mcpToolAliases);
-	// a new ServedToolServer derives the same aliases from the same names.
-	const { customToolNameToSdk, customToolNameToPi } = toolNameManifest(mcpToolAliases(mcpTools.map((tool) => tool.name)));
-	return { mcpTools, customToolNameToSdk, customToolNameToPi };
-}
-
-/** The lookup maps between Pi tool names and the qualified MCP names they are
- *  served under, from Pi name -> alias. */
-function toolNameManifest(aliases: Map<string, string>): {
-	customToolNameToSdk: Map<string, string>;
-	customToolNameToPi: Map<string, string>;
-} {
-	const customToolNameToSdk = new Map<string, string>();
-	const customToolNameToPi = new Map<string, string>();
-	for (const [piName, alias] of aliases) {
-		const sdkName = `${MCP_TOOL_PREFIX}${alias}`;
-		// Case-insensitive aliases mean two tools differing only by case would
-		// silently overwrite each other's mapping — surface it if it ever happens.
-		const lowerName = piName.toLowerCase();
-		const collision = customToolNameToSdk.get(lowerName);
-		if (collision !== undefined && collision !== sdkName) {
-			debug(`WARNING: resolveMcpTools lowercase alias collision: ${piName} overwrites mapping previously held by ${collision}`);
-		}
-		customToolNameToSdk.set(piName, sdkName);
-		customToolNameToSdk.set(lowerName, sdkName);
-		customToolNameToPi.set(sdkName, piName);
-		customToolNameToPi.set(sdkName.toLowerCase(), piName);
-	}
-	return { customToolNameToSdk, customToolNameToPi };
-}
-
-// The MCP handler that bridges one pi tool to the SDK. Each handler
-// blocks on a Promise until pi delivers the tool result via streamSimple.
-// Handlers claim the tool_use id Claude Code tags the MCP call with, or,
-// without one, match the call (tool name + arguments) against the recorded
-// tool_use blocks; results are then matched by ID. Handlers close over the
-// captured `queryCtx`, ensuring they operate on the correct query's state even
-// after a quarantine replaced the lane's current context.
-function mcpToolHandler(tool: Tool, queryCtx: QueryContext): ServedToolHandler {
-	return async (args, extra) => {
-		const mappedArgs = mapToolArgs(tool.name, args);
-		const toolUseId = extra?._meta?.[CLAUDE_CODE_TOOL_USE_ID];
-		let claim: ClaimedToolCall;
-		if (typeof toolUseId === "string") {
-			const tagged = queryCtx.calls.claimToolUseId(toolUseId, tool.name, mappedArgs, queryCtx.servedTools?.serves(tool.name) ?? true);
-			if (tagged.outcome !== "claimed") return answerUnclaimedToolUse(queryCtx, tool.name, toolUseId, tagged);
-			claim = tagged.claim;
-		} else {
-			claim = queryCtx.calls.claim(tool.name, mappedArgs);
-		}
-		const toolCallId = claim.toolCallId;
-		if (toolCallId) {
-			// This invocation may have been the last one a postponed schema change
-			// was waiting for (it was validated against the old schema already);
-			// the result below then waits for the re-list.
-			queryCtx.settleInvocations([toolCallId]);
-		}
-		if (!toolCallId) {
-			if (queryCtx.servedTools && !queryCtx.servedTools.serves(tool.name)) {
-				// A new call under a tool Pi has since deactivated (see served-tools.ts).
-				debug(`mcp handler: ${tool.name} is no longer active in Pi; rejecting unclaimed call`);
-				noteAnomaly("tool_no_longer_active");
-				return { content: [{ type: "text", text: `Tool ${tool.name} is no longer active in Pi.` }], isError: true } satisfies McpResult;
-			}
-			debug(`WARNING: mcp handler ${tool.name} has no toolCallId (available=${claim.available})`);
-			diagDump("tool_handler_unmatched", {
-				toolName: tool.name,
-				argKeyCount: argKeyCount(mappedArgs),
-				available: claim.available,
-				turnToolCallIds: queryCtx.calls.turnIds,
-				turnToolCalls: safeToolCallSummary(queryCtx.calls.turnCalls),
-			});
-			noteAnomaly("tool_handler_unmatched");
-			appendIntegrityEntry("tool_handler_unmatched", {
-				toolName: tool.name,
-				argKeys: argKeys(mappedArgs),
-				available: claim.available,
-				turnToolCallIds: queryCtx.calls.turnIds,
-			});
-			return { content: [{ type: "text", text: `Claude bridge internal error: no matching tool_call id for ${tool.name}` }], isError: true } satisfies McpResult;
-		}
-		if (claim.argsMismatch) {
-			// Claimed anyway (sole same-name candidate) — record the divergence so
-			// a schema/validator drift stays visible without stranding the call.
-			debug(`mcp handler: ${tool.name} [${toolCallId}] claimed sole same-name call despite args mismatch`);
-			diagDump("tool_claim_args_mismatch", {
-				toolName: tool.name,
-				toolCallId,
-				handlerArgKeyCount: argKeyCount(mappedArgs),
-				recordedArgKeyCount: argKeyCount(queryCtx.calls.turnCalls.find((call) => call.id === toolCallId)?.arguments),
-			});
-			noteAnomaly("tool_claim_args_mismatch");
-		} else if (claim.recordedAhead) {
-			debug(`mcp handler: ${tool.name} [${toolCallId}] claimed by tool_use id before the stream recorded it`);
-		} else if ((claim.match !== "tool-args" && claim.match !== "tool-use-id") || claim.ambiguous) {
-			debug(`mcp handler: ${tool.name} [${toolCallId}] claimed by ${claim.match}${claim.ambiguous ? " (ambiguous)" : ""}`);
-		}
-		const earlyResult = toolCallId ? queryCtx.calls.takeResult(toolCallId) : undefined;
-		if (earlyResult !== undefined) {
-			queryCtx.calls.markResolved(toolCallId);
-			queryCtx.timing?.phase("resultReleased");
-			debug(`mcp handler: ${tool.name} [${toolCallId}] → resolved from queue/parked (${queryCtx.calls.queued.size} queued, ${queryCtx.calls.parked.size} parked remaining)`);
-			const settling = queryCtx.servedToolsSettling;
-			if (!settling) return earlyResult;
-			return queryCtx.calls.trackAnswer(toolCallId, settling.then(() => earlyResult));
-		}
-		debug(`mcp handler: ${tool.name} [${toolCallId}] → waiting`);
-		// Don't end the pi turn here — message_delta (real output tokens) and
-		// message_stop are normally milliseconds behind this invocation. Arm the
-		// grace timer instead; it force-finalizes only if they never arrive.
-		scheduleToolUseTurnEnd(
-			queryCtx,
-			() => finalizeToolUseTurnFromMcpInvocation(queryCtx, toolCallId, tool.name, mappedArgs),
-			`mcp-invocation:${tool.name}`,
-		);
-		// Only a tagged call is withdrawn on cancel: an untagged claim may hold
-		// another call's id.
-		const signal = typeof toolUseId === "string" ? extra?.signal : undefined;
-		const onCancel = (): void => { withdrawCancelledToolCall(queryCtx, toolCallId); };
-		return queryCtx.calls.trackAnswer(toolCallId, new Promise<McpResult>((resolve) => {
-			queryCtx.calls.wait(toolCallId, {
-				toolName: tool.name,
-				args: mappedArgs,
-				resolve: (result) => {
-					signal?.removeEventListener("abort", onCancel);
-					queryCtx.calls.markResolved(toolCallId);
-					resolve(result);
-				},
-			});
-			if (signal?.aborted) onCancel();
-			else signal?.addEventListener("abort", onCancel, { once: true });
-		}));
-	};
-}
-
-/** Answers a tagged tools/call whose own id it cannot claim, touching no
- *  other id. */
-function answerUnclaimedToolUse(queryCtx: QueryContext, toolName: string, toolUseId: string, tagged: Exclude<ToolUseIdClaim, { outcome: "claimed" }>): McpResult | Promise<McpResult> {
-	switch (tagged.outcome) {
-		case "waiting":
-			debug(`mcp handler: ${toolName} [${toolUseId}] invoked again while its first invocation waits; both get Pi's result`);
-			return queryCtx.calls.answering.get(toolUseId)!;
-		case "dead":
-			// A dead id was never forwarded to Pi and never will be.
-			debug(`mcp handler: ${toolName} [${toolUseId}] is dead (never forwarded to Pi); answering as stranded`);
-			noteAnomaly("tool_call_dead");
-			return strandedToolCallResult();
-		case "answered":
-			debug(`WARNING: mcp handler: ${toolName} [${toolUseId}] invoked again after it was answered`);
-			diagDump("tool_call_already_answered", { toolName, toolCallId: toolUseId });
-			noteAnomaly("tool_call_already_answered");
-			return { content: [{ type: "text", text: `Claude bridge: tool call ${toolUseId} (${toolName}) was already answered and its result already returned. This repeated invocation did not run the tool.` }], isError: true };
-		case "withdrawn":
-			// A new call under a tool Pi has since deactivated (see served-tools.ts).
-			debug(`mcp handler: ${toolName} is no longer active in Pi; rejecting new call [${toolUseId}]`);
-			noteAnomaly("tool_no_longer_active");
-			return { content: [{ type: "text", text: `Tool ${toolName} is no longer active in Pi.` }], isError: true };
-		case "other-tool":
-			debug(`WARNING: mcp handler: ${toolName} [${toolUseId}] names a call recorded for ${tagged.recordedName}`);
-			diagDump("tool_call_id_other_tool", { toolName, toolCallId: toolUseId, recordedName: tagged.recordedName });
-			noteAnomaly("tool_call_id_other_tool");
-			return { content: [{ type: "text", text: `Claude bridge internal error: tool call ${toolUseId} was issued for ${tagged.recordedName}, not ${toolName}` }], isError: true };
-	}
-}
-
-/** Brings the query's served tools in line with Pi's current ones (an
- *  extension may have changed them from inside the tool call being answered).
- *  On a change, sets `servedToolsSettling` until Claude Code has re-listed. */
-function syncServedTools(queryCtx: QueryContext, context: Pick<Context, "messages">): void {
-	const served = queryCtx.servedTools;
-	if (!served) return;
-	const { mcpTools } = resolveMcpTools(context);
-	const before = served.names;
-	const update = served.update(mcpTools);
-	if (!update) return;
-	const after = served.names;
-	// Rebuilt in place (consumeQuery holds this map): a call under a name that is
-	// no longer served must stop routing to Pi. Built from the registrations the
-	// server kept, whose aliases can differ from a fresh query's (served-tools.ts).
-	const nameMap = queryCtx.servedToolNameToPi;
-	if (nameMap) {
-		nameMap.clear();
-		for (const [sdkName, piName] of toolNameManifest(served.aliases).customToolNameToPi) nameMap.set(sdkName, piName);
-	}
-	const added = after.filter((name) => !before.includes(name));
-	const removed = before.filter((name) => !after.includes(name));
-	debug(`served tools: added=[${added.join(",")}] removed=[${removed.join(",")}] now=${after.length}; holding tool results for Claude Code's re-list`);
-	queryCtx.holdResultsForRelist(update);
 }
 
 // --- Provider: streaming function ---
@@ -539,82 +233,6 @@ function applyProviderRegistration(trigger: string): void {
 		if (g[ACTIVE_STREAM_SIMPLE_KEY] === streamClaudeAgentSdk) g[ACTIVE_STREAM_SIMPLE_KEY] = undefined;
 		debug(`${trigger}: registerProvider threw; released stream guard for retry (kept primary):`, err);
 	}
-}
-
-function restartContext(context: Context): Context {
-	return {
-		...context,
-		messages: [...context.messages, { role: "user", content: HISTORY_REPLACED_PROMPT, timestamp: Date.now() }],
-	};
-}
-
-/** Pi's compaction or tree navigation invalidates the running Claude query's
- *  history. A restart rotates the session id because the killed child may
- *  still be writing its previous transcript. */
-export function onPiHistoryReplaced(event: "session_compact" | "session_tree"): void {
-	const queryCtx = ctx();
-	const running = queryCtx.activeQuery !== null;
-	const restarts = running && !queryCtx.detachedFromSharedSession;
-	if (running) {
-		if (restarts) queryCtx.piHistoryReplaced = true;
-		reportToolResultMismatch(queryCtx, event, piSessionCwd(currentRequestLaneId()), { expectedInterruption: restarts });
-	} else {
-		queryCtx.historyReplacedAfterQuery = true;
-		if (queryCtx.undeliveredFailure) {
-			// The tool-result callback it was held for answers a history Pi has
-			// just replaced; the conversation's next request starts afresh.
-			debug(`${event}: dropping a terminal failure held for a tool-result callback`);
-			queryCtx.undeliveredFailure = null;
-		}
-	}
-	debug(event + ": marking Claude session for rebuild");
-	markSessionForRebuild({ reason: "history-replaced", forceRotate: restarts });
-}
-
-/** Restart the query of `queryCtx` on the history of `request` after Pi
- *  replaced its history. A child-side call is absent from Pi's transcript, so
- *  a query that made one must finish on its own history and the next turn
- *  must rebuild: returns false then. */
-function restartOnReplacedHistory(queryCtx: QueryContext, request: QueryRestartRequest): boolean {
-	if (queryCtx.connectorCallAudit.size > 0 || queryCtx.foreignMcpCalls.size > 0) {
-		if (!queryCtx.reportedHistoryRestartDecline) {
-			queryCtx.reportedHistoryRestartDecline = true;
-			const names = [...new Set([
-				...Array.from(queryCtx.connectorCallAudit.values(), (call) => call.name),
-				...queryCtx.foreignMcpCalls.values(),
-			])];
-			debug("provider: history restart declined after child-side calls", names.join(", "));
-			appendIntegrityEntry("history_restart_declined", { reason: "child-executed calls absent from Pi history", names });
-		}
-		return false;
-	}
-	queryCtx.piHistoryReplaced = false;
-	queryCtx.restartRequest = request;
-	queryCtx.currentPiStream = null;
-	debug("provider: restarting query on replaced history", request.context.messages.length);
-	abortSdkQuery(queryCtx.activeQuery!);
-	return true;
-}
-
-/** The tool results messages[0, through) adds beyond this query context's
- *  claim when it is EXACTLY history Claude holds, else undefined. The claim
- *  (latestCursor/latestCursorDigest: the starting context, then each accepted
- *  callback) must be unchanged, and the suffix after it must be precisely what
- *  the bridge put into Claude's history since (deliveredSuffix). No claim at
- *  all vouches for nothing. */
-function verifiedHeldSuffix(
-	queryCtx: QueryContext,
-	messages: Context["messages"],
-	through: number,
-	opts: { resultReceived: (id: string) => boolean; acceptedUserIndexes: ReadonlySet<number> },
-): Set<string> | undefined {
-	const claim = queryCtx.latestCursorDigest;
-	if (claim === undefined || claim !== historyDigest(messages.slice(0, queryCtx.latestCursor))) return undefined;
-	return deliveredSuffix(messages, queryCtx.latestCursor, through, {
-		assistants: queryCtx.deliveredAssistants,
-		claimedAssistants: queryCtx.claimedAssistants,
-		claimedResultIds: queryCtx.claimedResultIds,
-	}, opts);
 }
 
 /** Provider entry point. Pi calls this for each prompt and each tool result.
@@ -754,246 +372,8 @@ function streamRequestInLane(
 	const cwd = (options as { cwd?: string } | undefined)?.cwd ?? piSessionCwd(options?.sessionId);
 	debug(`provider: streamClaudeAgentSdk called, activeQuery=${!!ctx().activeQuery}, lastMsgRole=${lastMsgRole}`);
 
-	// --- Tool result delivery ---
-	// Pi appends tool results to context and calls back. Extract this turn's results
-	// (everything after the last assistant message) and match against waiting MCP
-	// handlers. Results that arrive before their handler get queued in `calls.queued`.
-	if (ctx().activeQuery) {
-		const queryCtx = ctx();
-		if (timing) {
-			timing.kind = "tool-result";
-			attachRequestTiming(queryCtx, timing);
-		}
-		if (queryCtx.piHistoryReplaced && restartOnReplacedHistory(queryCtx, { model, context, options, stream, timing })) return stream;
-		queryCtx.currentPiStream = stream;
-		queryCtx.resetTurnState(model);
-		// Pi hands every provider call of one agent run the same signal, but
-		// this query may have started in an earlier run (a terminate:true tool
-		// batch ended it, then agent.continue() began this one): Esc here
-		// aborts only this call's signal, so it must cancel the query too.
-		queryCtx.listenForAbort(options?.signal);
-		if (options?.signal?.aborted) {
-			// Cancelled on entry: the query's abort path ends this stream.
-			debug("provider: tool-result callback arrived already cancelled; aborting the query");
-			return stream;
-		}
-		// A fresh callback separates handlers registered for settled turns from
-		// ones racing this callback's own stream — the stranded drain below only
-		// ever touches the former.
-		queryCtx.calls.generation += 1;
-		activeStreamIdleWatchdogs.get(queryCtx)?.refresh();
-		const allResults = extractAllToolResults(context);
-		debug(`provider: tool results, ${allResults.length} results, ${queryCtx.calls.waiting.size} waiting handlers, ctx.msgs=${context.messages.length}`);
-		queryCtx.callbackResultIds = resultIdsOf(allResults);
-		syncServedTools(queryCtx, context);
-		const toolsSettling = queryCtx.servedToolsSettling;
-		// Results THIS callback delivers: new input, never an anchor for the
-		// user-message split below. Acknowledged once that split is done.
-		const deliveredResultIds = allResults.flatMap((result) => queryCtx.calls.knows(result.toolCallId) ? [result.toolCallId] : []);
-		// Pi rebuilds its system prompt before every call of a run, so a tool
-		// that changes the active tools adds a system message after its results.
-		// The running query keeps the prompt it started with, and the next
-		// query's prompt run starts after this turn's reply, so this callback is
-		// the one chance to tell Claude: the note rides on the last result
-		// Claude still waits for, as Claude Code itself attaches reminders to
-		// tool results. With no such result, a rebuild imports it.
-		if (queryCtx.systemNotesFor) {
-			const added = context.messages.filter((message) => message.role === "system" && !queryCtx.heldSystemMessages.has(JSON.stringify(message)));
-			const notes = added.length > 0 ? queryCtx.systemNotesFor(context.messages) : undefined;
-			const texts = added.flatMap((message) => notes?.get(message) ?? []);
-			for (const message of added) queryCtx.heldSystemMessages.add(JSON.stringify(message));
-			const carrier = allResults.filter((result) => deliveredResultIds.includes(result.toolCallId!) && !queryCtx.calls.abandoned.has(result.toolCallId!)).at(-1);
-			if (texts.length > 0 && carrier) {
-				// Without the empty-text placeholder a result with no output gets,
-				// as native-fork.ts toolResultMatches rebuilds this form.
-				carrier.content = [...carrier.content.filter((block) => block.type !== "text" || block.text !== ""), ...texts.map((text) => ({ type: "text" as const, text }))];
-				debug(`provider: ${texts.length} system prompt change(s) sent as a note with tool result [${carrier.toolCallId}]`);
-			} else if (texts.length > 0) {
-				debug(`provider: ${texts.length} system prompt change(s) arrived with no result Claude waits for; the next turn rebuilds from Pi history`);
-				diagDump("system_note_undelivered", { contextLength: context.messages.length, notes: texts.length, results: allResults.length });
-				queryCtx.systemNoteUndelivered = true;
-				if (!queryCtx.detachedFromSharedSession) markSessionForRebuild({ reason: "system-note-undelivered" });
-			}
-		}
-		const releaseResults = (): void => resolveToolResults(queryCtx, allResults, toolsSettling, cwd);
-
-		// Detect user messages (steer/followUp) that pi injected into context
-		// during the active query. This happens when:
-		//   - User sends a steer while a tool is executing; pi drains the steer
-		//     queue at the turn boundary and appends it to context alongside the
-		//     tool result, then calls the provider again.
-		//   - A followUp is delivered between tool-result turns.
-		// While Claude still waits on one of this callback's results, the input
-		// is written to the running query before the results are released
-		// (deliverSteerBeforeResults), so Claude's next response follows it.
-		// Otherwise (a text-only turn, or only results Claude Code gave up on)
-		// it is saved for replay as a continuation query after consumeQuery ends.
-		// The cursor may only advance over messages actually accepted for
-		// delivery: claiming Claude owns a user message that was never accepted
-		// is permanent silent input loss ( — only the LAST of several trailing user
-		// messages was captured while the cursor skipped them all). Every new
-		// user message is examined, not only a trailing run: a user followed by a
-		// system message or another tool result is just as unowned.
-		let capturedThrough = context.messages.length;
-		// "New" is decided by identity against this query's own ledger (its
-		// starting history plus everything earlier callbacks accepted), never by
-		// position: an extension's context transform may prune, insert or
-		// rewrite messages between callbacks, so no index into an earlier context
-		// is a delivery boundary. The ledger keeps the prompt and already-accepted
-		// steers from being sent again (a second steer callback once re-queued
-		// the first steer). It lives on this QueryContext, so it is correct for
-		// detached foreign queries too.
-		const ledger = queryCtx.ownedUserMessages;
-		// Identity alone cannot tell a new message from an older one an
-		// extension rewrote under new content AND a new timestamp (that replayed
-		// history to Claude as a fresh instruction). Pi appends new input at the
-		// end, so the split is anchored on the last message the query knew
-		// before this callback: an owned user, an assistant message carrying a
-		// tool call this query forwarded to Pi, or a tool result an earlier
-		// callback delivered. This callback's own results are new, not anchors.
-		const isKnown = (message: { role: string }): boolean => {
-			if (message.role === "assistant") {
-				const content = (message as AssistantMessage).content;
-				return Array.isArray(content) && content.some((block) => block?.type === "toolCall" && queryCtx.calls.forwarded.has(block.id));
-			}
-			if (message.role === "toolResult") {
-				const id = (message as { toolCallId?: unknown }).toolCallId;
-				return typeof id === "string" && queryCtx.acknowledgedToolResultIds.has(id);
-			}
-			return false;
-		};
-		// piHistoryReplaced is still set here only when the restart above was
-		// declined: the query finishes on its own history and the record it
-		// persists already rebuilds.
-		const replay = planDeferredUserReplay(context.messages, ledger, { historyReplaced: queryCtx.piHistoryReplaced, isKnown });
-		// Image-only runs have no usable text but must still be delivered —
-		// accept whenever EITHER form has content.
-		const steer: DeferredUserMessage | null = replay.userMessageCount > 0 && (replay.prompt || replay.blocks)
-			? { text: replay.prompt ?? "", blocks: replay.blocks ?? undefined }
-			: null;
-		// Live only for a call of this query Claude Code still waits on: the
-		// result of a call it gave up on never reaches Claude, so nothing would
-		// carry the steer into its next request.
-		const runningQuery = queryCtx.activeQuery!;
-		let deliverLive = steer !== null && deliveredResultIds.some((id) => !queryCtx.calls.abandoned.has(id));
-		if (deliverLive && queryCtx.steeringWriteQuery === runningQuery) {
-			// Claude produces no next tool call before the earlier write's results
-			// are released, so this should not happen; never write concurrently.
-			deliverLive = false;
-			debug("provider: a steering write is still in flight; deferring this steer to a continuation");
-			diagDump("steering_write_in_flight", { contextLength: context.messages.length, userMessageCount: replay.userMessageCount, resultCount: deliveredResultIds.length });
-			noteAnomaly("steering_write_in_flight");
-		}
-		if (!deliverLive) releaseResults();
-		// The users this callback accepts for delivery to Claude, live or as a
-		// continuation.
-		let acceptedUserIndexes: ReadonlySet<number> = new Set<number>();
-		for (const id of deliveredResultIds) queryCtx.acknowledgedToolResultIds.add(id);
-		if (replay.userMessageCount > 0) {
-			if (steer) {
-				if (!deliverLive) queryCtx.deferredUserMessages.push(steer);
-				for (const index of replay.freshIndexes) ledger.own(context.messages[index]);
-				acceptedUserIndexes = new Set(replay.freshIndexes);
-				debug(`provider: ${deliverLive ? "sending" : "deferred"} ${replay.userMessageCount} user message(s) ${deliverLive ? "to the running query before its tool results" : "for replay after query"}: ${contentShape(replay.blocks ?? replay.prompt)}`);
-			} else {
-				// Not owned: a later callback plans these again together with
-				// whatever arrives behind them.
-				capturedThrough = replay.runStart;
-				diagDump("deferred_user_replay_skipped", {
-					contextLength: context.messages.length,
-					runStart: replay.runStart,
-					userMessageCount: replay.userMessageCount,
-					messageRoles: context.messages.map((m, i) => `[${i}]${m.role}`).join(" "),
-				});
-				noteAnomaly("deferred_user_replay_skipped");
-			}
-		}
-		if (replay.unresolvedIndexes.length > 0) {
-			// Identity unknown: queueing could resend content Claude already has
-			// (an extension rewrote an owned message, or replaced the history so
-			// no anchor is left), skipping could lose input (an extension may
-			// have moved a new message before a known one while an owned message
-			// went missing). A rebuild re-imports Pi's history, so it owns them.
-			// Owning them in the ledger reports each one once per query. An
-			// extension that re-stamps rewritten history on every call therefore
-			// costs one rebuild per prompt; the diag entry below records it.
-			for (const index of replay.unresolvedIndexes) ledger.own(context.messages[index]);
-			queryCtx.userInputNeedsRebuild = true;
-			debug(`provider: ${replay.unresolvedIndexes.length} mid-query user message(s) could not be identified${replay.anchorIndex < 0 ? " (no known message left in the context)" : ` (anchor ${replay.anchorIndex}, ${replay.missingOwned} owned message(s) missing)`}; the next turn rebuilds from Pi history`);
-			diagDump("user_message_identity_unresolved", {
-				contextLength: context.messages.length,
-				indexes: replay.unresolvedIndexes,
-				anchor: replay.anchorIndex,
-				missingOwned: replay.missingOwned,
-				beforeAnchor: replay.unresolvedIndexes.filter((index) => index < replay.anchorIndex).length,
-				messageRoles: context.messages.map((m, i) => `[${i}]${m.role}`).join(" "),
-			});
-			noteAnomaly("user_message_identity_unresolved");
-			if (!queryCtx.detachedFromSharedSession) markSessionForRebuild({ reason: "user-unresolved" });
-		}
-
-		// Cursor may only ADVANCE, and only for a query that holds the record's
-		// claim. The detached flag covers a foreign one-shot, whose GROWN
-		// mid-query context could otherwise out-length the parent's cursor and
-		// advance it past history Claude never saw; Math.max
-		// remains the backstop for a legacy-record foreign context the
-		// fingerprint guard could not classify.
-		// Every cursor carries the digest of the history it covers, and that
-		// digest may only describe what Claude holds. The new suffix must be
-		// exactly what the bridge put into Claude's history since this query's
-		// claim: every reply it delivered, in order, the results Claude
-		// received for their calls, and the users this callback accepted. A
-		// live steer counts like a queued continuation: Claude Code persists it
-		// as a queued-command attachment rather than a user entry, and the
-		// digest is a logical delivery ledger, not a transcript check. An
-		// extension or a Pi context edit can rewrite, drop or add messages
-		// without changing the length; this query then keeps its stale
-		// transcript, but the record never blesses the Pi view: it gets
-		// UNVERIFIED_HISTORY_DIGEST and a rebuild mark (history-digest.ts).
-		const activeSession = getSharedSession();
-		const holdsRecord = activeSession !== null && !queryCtx.detachedFromSharedSession;
-		const heldResults = queryCtx.priorHistoryRewritten ? undefined : verifiedHeldSuffix(queryCtx, context.messages, capturedThrough, {
-			resultReceived: (id) => queryCtx.acknowledgedToolResultIds.has(id),
-			acceptedUserIndexes,
-		});
-		if (!heldResults && !queryCtx.priorHistoryRewritten) {
-			queryCtx.priorHistoryRewritten = true;
-			debug(`provider: callback context (length ${context.messages.length}) is not the history Claude holds; the next turn rebuilds from Pi history`);
-		}
-		const rewritten = queryCtx.priorHistoryRewritten;
-		const capturedDigest = rewritten ? UNVERIFIED_HISTORY_DIGEST : historyDigest(context.messages.slice(0, capturedThrough));
-		if (holdsRecord) {
-			const cursor = Math.max(activeSession.cursor, capturedThrough);
-			const { trailingAssistantDigest: _covered, ...claimed } = activeSession;
-			setSharedSession({
-				...claimed,
-				cursor,
-				historyDigest: rewritten || activeSession.needsRebuild
-					? UNVERIFIED_HISTORY_DIGEST
-					: cursor === capturedThrough ? capturedDigest : activeSession.historyDigest,
-				...(rewritten ? { needsRebuild: true, rebuildReason: (claimed.needsRebuild && claimed.rebuildReason) || "history-rewritten" } : {}),
-			});
-		}
-		if (capturedThrough >= queryCtx.latestCursor) {
-			queryCtx.latestCursor = capturedThrough;
-			queryCtx.latestCursorDigest = capturedDigest;
-			if (heldResults) {
-				queryCtx.claimedAssistants = queryCtx.deliveredAssistants.length;
-				for (const id of heldResults) queryCtx.claimedResultIds.add(id);
-			}
-		}
-		if (deliverLive) {
-			deliverSteerBeforeResults(queryCtx, runningQuery, {
-				steer: steer!,
-				userMessageCount: replay.userMessageCount,
-				resultCount: deliveredResultIds.length,
-				release: releaseResults,
-				signal: options?.signal,
-				restartOnReplacedHistory: () => restartOnReplacedHistory(queryCtx, { model, context, options, stream, timing }),
-			});
-		}
-		return stream;
-	}
+	// A request while this lane's query runs is that query's tool-result callback.
+	if (ctx().activeQuery) return deliverToolResults(ctx(), { model, context, options, stream, timing }, cwd);
 
 	// Pi retrying a turn after it replaced the history (historyReplacedAfterQuery)
 	// restarts it the way a running query restarts on replaced history. The
@@ -1003,97 +383,12 @@ function streamRequestInLane(
 		context = restartContext(context);
 	}
 
-	// Pi's auto-retry of a request a failure ended after this lane's query
-	// took its tool results (QueryContext.failedCallback): Pi dropped the
-	// failed message and sends the same history, ending in those results, and
-	// no query will answer them. The turn continues from them in a fresh
-	// query whose prompt is FAILED_REPLY_RETRY_PROMPT. The prompt is not a
-	// message of Pi's, so only the sync and the prompt see it
-	// (promptContext): the cursor and digest this query writes cover Pi's
-	// history, and the next turn resumes warm. Taken whatever happens.
-	const failedCallback = ctx().failedCallback;
-	const trailingMessage = context.messages[lastConversationIndex(context.messages)];
-	const trailingResultId = trailingMessage?.role === "toolResult" ? (trailingMessage as { toolCallId?: unknown }).toolCallId : undefined;
-	if (trailingResultId !== undefined) ctx().failedCallback = null;
-	const continuesFailedReply = failedCallback !== null && typeof trailingResultId === "string"
-		&& failedCallback.toolCallIds.has(trailingResultId) && !options?.signal?.aborted;
+	const continuesFailedReply = takeFailedReplyRetry(ctx(), context, options);
 	const promptContext: Context = continuesFailedReply
 		? { ...context, messages: [...context.messages, { role: "user", content: FAILED_REPLY_RETRY_PROMPT, timestamp: Date.now() }] }
 		: context;
-	if (continuesFailedReply) debug(`provider: Pi is retrying a failed reply to tool result [${trailingResultId}]; continuing the turn from its results`);
-
-	// --- Orphaned tool result (e.g. user aborted a tool call) ---
-	// The query is gone but pi still delivered the result. Report the failure
-	// that ended the query after this tool turn, if one did (never an abort);
-	// otherwise emit end_turn so pi waits for the next real user message.
-	// Pi 0.87.1 appends a steer after the results, so the callback of the
-	// same Pi run (its signal) that answers a call of the failed query is this
-	// callback even when it ends in a user message; a rebuild then owns the
-	// steer. A later run's new prompt of the same shape still starts fresh.
 	const lastMsg = context.messages[lastConversationIndex(context.messages)];
-	const heldForRun = ctx().undeliveredFailure;
-	const steeredResultId = lastMsg?.role !== "toolResult" && heldForRun && options?.signal && !options.signal.aborted && heldForRun.runSignals.has(options.signal)
-		? extractAllToolResults(context).map((result) => result.toolCallId).find((id) => id !== undefined && heldForRun.toolCallIds.has(id))
-		: undefined;
-	if (!continuesFailedReply && (lastMsg?.role === "toolResult" || steeredResultId !== undefined)) {
-		if (timing) {
-			timing.kind = "continuation";
-			attachRequestTiming(ctx(), timing);
-		}
-		const resultId = steeredResultId ?? (lastMsg as { toolCallId: string }).toolCallId;
-		// Taken whatever happens: only the callback that directly follows the
-		// failed query may report it.
-		const held = ctx().undeliveredFailure;
-		ctx().undeliveredFailure = null;
-		const lateFailure = held && !options?.signal?.aborted && held.toolCallIds.has(resultId) ? held : null;
-		if (held && !lateFailure) debug(`provider: orphaned tool result does not report the held terminal failure (${options?.signal?.aborted ? "aborted" : "not a call of the failed query"})`);
-		const abandoned = ctx().calls.abandoned.get(resultId);
-		if (abandoned) {
-			debug(`provider: orphaned tool result for ${abandoned.toolName} [${resultId}] that Claude Code gave up on (${abandoned.reason}); the query already ended, emitting ${lateFailure ? "its terminal failure" : "end_turn"}`);
-			appendIntegrityEntry("late_tool_result_after_claude_gave_up", { id: resultId, toolName: abandoned.toolName, queryEnded: true });
-		} else {
-			debug(`provider: orphaned tool result${steeredResultId !== undefined ? " under a trailing user message" : ""}, emitting ${lateFailure ? `the query's terminal failure: ${lateFailure.errorMessage}` : "end_turn"}`);
-		}
-		// The detached flag deliberately survives query end: an orphaned result
-		// from a foreign one-shot indexes ITS conversation, and writing that
-		// length here would move (even shrink) the parent's cursor.
-		const activeSession = getSharedSession();
-		if (activeSession && !ctx().detachedFromSharedSession) {
-			// No query delivers anything here: beyond the ended query's claim the
-			// context may hold only its undelivered replies and results for calls
-			// it made (verifiedHeldSuffix with no queued users). Anything else is
-			// unverified. The end_turn reply Pi appends here carries no reply
-			// digest, so a later REUSE past it rebuilds.
-			const verified = !activeSession.needsRebuild && verifiedHeldSuffix(ctx(), context.messages, context.messages.length, {
-				resultReceived: () => true,
-				acceptedUserIndexes: new Set<number>(),
-			}) !== undefined;
-			const { trailingAssistantDigest: _covered, ...claimed } = activeSession;
-			setSharedSession({
-				...claimed,
-				cursor: context.messages.length,
-				historyDigest: verified ? historyDigest(context.messages) : UNVERIFIED_HISTORY_DIGEST,
-				...(verified ? {} : { needsRebuild: true, rebuildReason: (claimed.needsRebuild && claimed.rebuildReason) || "orphan-unverified" }),
-			});
-		}
-		const c = ctx();  // capture current context for the microtask
-		// Reported here as this request's error: Pi's auto-retry of it sends
-		// these results again, and that request continues the turn.
-		if (lateFailure) c.failedCallback = { toolCallIds: resultIdsOf(extractAllToolResults(context)) };
-		queueMicrotask(() => {
-			c.resetTurnState(model);
-			if (lateFailure) {
-				// A fresh message: the delivered tool-use turn stays as it was.
-				const error: AssistantMessage = { ...c.turnOutput!, ...lateFailure.fields, stopReason: "error", errorMessage: lateFailure.errorMessage };
-				stream.push({ type: "error", reason: "error", error });
-			} else {
-				stream.push({ type: "done", reason: "stop", message: c.turnOutput });
-			}
-			stream.end();
-			releaseEphemeralLane();
-		});
-		return stream;
-	}
+	if (!continuesFailedReply && answerOrphanedResults({ model, context, options, stream, timing }, lastMsg, releaseEphemeralLane)) return stream;
 
 	// --- Fresh query ---
 
@@ -1131,53 +426,9 @@ function streamRequestInLane(
 	// so the lane is idle here. Its context may still hold the previous
 	// query's state; reset it.
 	if (timing) attachRequestTiming(ctx(), timing);
-	ctx().currentPiStream = stream;
-	ctx().calls.resetQuery();
-	ctx().connectorCallAudit.clear();
-	ctx().foreignMcpCalls.clear();
-	ctx().deferredUserMessages = [];
-	ctx().steeringWriteQuery = null;
-	ctx().queryGeneration += 1;
-	ctx().stopListeningForAbort();
-	ctx().onRequestAbort = null;
-	ctx().abortRequested = false;
-	// Reported only by the tool-result callback that directly follows the
-	// failed query; a fresh query means that callback carried a new prompt.
-	if (ctx().undeliveredFailure) debug(`provider: fresh query drops an unreported terminal failure: ${ctx().undeliveredFailure!.errorMessage}`);
-	ctx().undeliveredFailure = null;
-	ctx().resetTurnState(model);
-	ctx().resetToolTracking();
-	// The starting context is what Claude holds once this query runs: the
-	// history syncSharedSession verified or imported, plus the prompt.
-	ctx().latestCursor = context.messages.length;
-	ctx().latestCursorDigest = historyDigest(context.messages);
-	ctx().priorHistoryRewritten = false;
-	ctx().deliveredAssistants = [];
-	ctx().claimedAssistants = 0;
-	ctx().claimedResultIds.clear();
-	// The query's prompt covers its whole starting context, so it owns every
-	// user message there: a mid-query callback never re-queues the prompt or
-	// earlier history, wherever a context transform moves them.
-	ctx().ownedUserMessages = UserMessageLedger.fromHistory(context.messages);
-	ctx().acknowledgedToolResultIds.clear();
-	ctx().systemNotesFor = null;
-	ctx().heldSystemMessages = new Set(context.messages.flatMap((message) => message.role === "system" ? [JSON.stringify(message)] : []));
-	ctx().userInputNeedsRebuild = false;
-	ctx().systemNoteUndelivered = false;
-	ctx().committedOutput = false;
-	ctx().apiResponded = false;
-	ctx().transcriptLeaf = undefined;
-	ctx().piHistoryReplaced = false;
-	ctx().historyReplacedAfterQuery = false;
-	ctx().failedCallback = null;
 	// A query continuing a failed reply answers that request's tool results,
 	// so a failure of its own is retried the same way.
-	ctx().callbackResultIds = continuesFailedReply ? resultIdsOf(extractAllToolResults(context)) : new Set();
-	ctx().reportedHistoryRestartDecline = false;
-	ctx().servedToolsSettling = null;
-	// A foreign-conversation one-shot sets it below once syncSharedSession has
-	// ruled.
-	ctx().detachedFromSharedSession = false;
+	ctx().startQuery(model, context, stream, continuesFailedReply ? resultIdsOf(extractAllToolResults(context)) : new Set());
 
 	// --- Account routing (optional) ---
 	// A companion router selects the subscription profile for this attempt.
@@ -1410,7 +661,7 @@ function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMe
 	// module-level record, never mark it for rebuild. The flag also rides the
 	// QueryContext so the mismatch/abort/teardown paths that mutate the record
 	// OUTSIDE this closure (reportToolResultMismatch, the cursor advances in
-	// the delivery paths above) observe the same non-claim.
+	// tool-result-callback.ts) observe the same non-claim.
 	const foreignContext = syncResult.foreignContext === true;
 	if (foreignContext) ctx().detachedFromSharedSession = true;
 	// Identity anchor stamped onto every record this outermost query persists,

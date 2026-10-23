@@ -13,7 +13,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Type } from "@earendil-works/pi-ai";
 
-import { resolveMcpTools, streamClaudeAgentSdk } from "../src/index.ts";
+import { streamClaudeAgentSdk } from "../src/index.ts";
+import { resolveMcpTools } from "../src/mcp-tool-handlers.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { mapPiToolNameToSdk } from "../src/convert.ts";
 import { ServedToolServer } from "../src/served-tools.ts";

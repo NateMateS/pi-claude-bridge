@@ -7,7 +7,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { mapPiToolNameToSdk } from "../src/convert.ts";
 import { isChildExecutedTool } from "../src/connectors.ts";
-import { resolveMcpTools } from "../src/index.ts";
+import { resolveMcpTools } from "../src/mcp-tool-handlers.ts";
 
 const CONNECTOR_TOOL = "mcp__claude_ai_Slack__slack_search_channels";
 const contextWithTools = (tools) => ({

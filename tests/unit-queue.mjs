@@ -3,9 +3,9 @@
  * Exercises all timing orderings without hitting any API.
  *
  * extractAllToolResults is imported from the real module. `createBridge` below
- * is a test model of the queue pattern — the production implementation inlines
- * the same state machine in MCP handlers + provider callbacks (index.ts).
- * A future ToolResultBridge refactor would let this test import the real class.
+ * is a test model of the queue pattern; the production state lives in
+ * ToolCallLedger (tool-call-ledger.ts), driven by mcp-tool-handlers.ts and
+ * tool-result-callback.ts.
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";

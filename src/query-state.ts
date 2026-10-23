@@ -14,6 +14,7 @@ import { isConnectorTool } from "./connectors.ts";
 import { lastConversationIndex } from "./convert.ts";
 import { currentRequestLaneId } from "./request-lane.ts";
 import { debug } from "./debug.ts";
+import { historyDigest } from "./history-digest.ts";
 import type { RequestTiming, StepTotals } from "./request-timing.ts";
 import type { ServedToolServer, ServedToolUpdate } from "./served-tools.ts";
 import type { SystemNotes } from "./system-notes.ts";
@@ -109,7 +110,7 @@ export class QueryContext {
 	 *  results, after this lane's query took them. Pi's auto-retry drops the
 	 *  failed message and sends the same history again, ending in those
 	 *  results; no query will answer them, so that request continues the turn
-	 *  from them instead of ending it (index.ts FAILED_REPLY_RETRY_PROMPT).
+	 *  from them instead of ending it (tool-result-callback.ts takeFailedReplyRetry).
 	 *  Set on the lane's current context, which a quarantine has replaced;
 	 *  routes such a request into this lane (requestLaneFor). Taken by the next
 	 *  request that ends in a tool result, cleared at fresh-query setup. */
@@ -446,6 +447,59 @@ export class QueryContext {
 	get turnBlocks(): Array<any> {
 		if (!this.turnOutput) throw new Error("turnBlocks accessed before resetTurnState");
 		return this.turnOutput.content;
+	}
+
+	/** Ready this context for a fresh query on `context`: clear everything the
+	 *  previous query left behind. The lane is idle, since a request while a
+	 *  query runs is that query's tool-result callback. `callbackResultIds` are
+	 *  the tool results the fresh query answers (a query continuing a failed
+	 *  reply), else empty. */
+	startQuery(model: Model<any>, context: Context, stream: AssistantMessageEventStream, callbackResultIds: Set<string>): void {
+		this.currentPiStream = stream;
+		this.calls.resetQuery();
+		this.connectorCallAudit.clear();
+		this.foreignMcpCalls.clear();
+		this.deferredUserMessages = [];
+		this.steeringWriteQuery = null;
+		this.queryGeneration += 1;
+		this.stopListeningForAbort();
+		this.onRequestAbort = null;
+		this.abortRequested = false;
+		// Reported only by the tool-result callback that directly follows the
+		// failed query; a fresh query means that callback carried a new prompt.
+		if (this.undeliveredFailure) debug(`provider: fresh query drops an unreported terminal failure: ${this.undeliveredFailure.errorMessage}`);
+		this.undeliveredFailure = null;
+		this.resetTurnState(model);
+		this.resetToolTracking();
+		// The starting context is what Claude holds once this query runs: the
+		// history syncSharedSession verified or imported, plus the prompt.
+		this.latestCursor = context.messages.length;
+		this.latestCursorDigest = historyDigest(context.messages);
+		this.priorHistoryRewritten = false;
+		this.deliveredAssistants = [];
+		this.claimedAssistants = 0;
+		this.claimedResultIds.clear();
+		// The query's prompt covers its whole starting context, so it owns every
+		// user message there: a mid-query callback never re-queues the prompt or
+		// earlier history, wherever a context transform moves them.
+		this.ownedUserMessages = UserMessageLedger.fromHistory(context.messages);
+		this.acknowledgedToolResultIds.clear();
+		this.systemNotesFor = null;
+		this.heldSystemMessages = new Set(context.messages.flatMap((message) => message.role === "system" ? [JSON.stringify(message)] : []));
+		this.userInputNeedsRebuild = false;
+		this.systemNoteUndelivered = false;
+		this.committedOutput = false;
+		this.apiResponded = false;
+		this.transcriptLeaf = undefined;
+		this.piHistoryReplaced = false;
+		this.historyReplacedAfterQuery = false;
+		this.failedCallback = null;
+		this.callbackResultIds = callbackResultIds;
+		this.reportedHistoryRestartDecline = false;
+		this.servedToolsSettling = null;
+		// A foreign-conversation one-shot sets it once syncSharedSession has
+		// ruled.
+		this.detachedFromSharedSession = false;
 	}
 
 	resetTurnState(model: Model<any>): void {
