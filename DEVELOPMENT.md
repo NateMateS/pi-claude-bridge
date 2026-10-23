@@ -4,6 +4,43 @@ For maintainers of this fork. [README.md](README.md) covers user-facing behavior
 
 ## Invariants
 
+Find the rule here, then read its bullet below for the reason. Paths are under `src/` and `tests/`.
+
+| Area | Rule | Code | Tests |
+|---|---|---|---|
+| Models | Supported models are an explicit list | `models.ts::buildModels` | `unit-models` |
+| Lanes | Request state lives in a lane keyed by `sessionId` | `request-lane.ts::runInRequestLane` | `unit-session-lanes`, `unit-foreign-conversation` |
+| Lanes | `session_shutdown` removes only its own entries; `/reload` restores the record | `index.ts` (session events) | `unit-reload-restore` |
+| Fork requests | `x-claude-bridge-fork: 1` runs on a copy of the session | `index.ts::FORK_REQUEST_HEADER` | `unit-fork-request`, `unit-native-fork` |
+| Shutdown | Closes the session's queries that have no live stream | `index.ts` (session events) | `unit-shutdown-closes-query` |
+| Shutdown | A session with no file deletes its Claude sessions | `session-retirement.ts::endPiSessionLane` | `unit-unsaved-session-cleanup` |
+| Cleanup | Every Claude session the bridge creates is in the ledger | `session-ledger.ts` | `unit-claude-session-ledger` |
+| Cleanup | Retirements are journaled so a later process finishes them | `retirement-journal.ts` | `unit-claude-session-ledger` |
+| Cleanup | A rotated transcript is deleted after its writers exit | `session-retirement.ts` | `unit-claude-session-ledger` |
+| Sessions | Claude Code starts in the Pi session's directory | `pi-sessions.ts` | `unit-session-cwd` |
+| Tool calls | A tool-use turn ends at `message_stop` | `assistant-stream.ts::scheduleToolUseTurnEnd` | `unit-cut-tool-call` |
+| Tool calls | A result pairs only with its own call | `tool-call-ledger.ts` | `unit-tool-call-ledger`, `unit-tool-claim-by-id`, `unit-tool-drain` |
+| Steering | A steer is written before the results it came with | `tool-result-delivery.ts::deliverSteerBeforeResults` | `unit-live-steering`, `int-tool-message` |
+| Prompts | A slash-led prompt never runs a Claude Code command | `user-prompt.ts::slashLed` | `unit-live-steering` |
+| History | Pi's compaction or `/tree` restarts a running query | `tool-result-callback.ts::onPiHistoryReplaced` | `unit-compact-restart` |
+| History | Warm reuse needs a matching history digest | `history-digest.ts` | `unit-history-digest`, `int-context-edit` |
+| Retries | Pi's retry of a failed reply continues the turn | `tool-result-callback.ts::takeFailedReplyRetry` | `unit-transient-retry` |
+| Narration | A narration thinking block reaches Pi as text | `narration.ts` | `unit-narration` |
+| Rebuild | The latest assistant turn is imported only if it replays exactly | `convert.ts::unreplayedTurnNote` | `unit-sync-shared-session`, `unit-import` |
+| Rebuild | An unpaired `tool_use` gets an explicit error result | `tool-pairing-audit.ts` | |
+| Rebuild | A rebuild copies Claude Code's own records, for the cache | `native-fork.ts::planNativePrefix` | `unit-native-fork` |
+| Rebuild | A forked Pi session rebuilds from its parent's transcript | `session-persistence.ts::restoreSharedSessionFromPi` | `unit-native-fork` |
+| Rebuild | The copied prefix stops before unreplayable turns | `convert.ts::unreplayableTrailingTurns` | `unit-native-fork` |
+| Rebuild | A rebuilt transcript never ends on a user record | `user-prompt.ts::promptRunStart`, `session-persistence.ts::endOnAssistant` | `int-esc-resume`, `unit-sync-shared-session` |
+| System prompt | A session's system prompt never changes; later changes go as notes | `system-notes.ts` | `unit-system-notes`, `unit-prompt-rules` |
+| Registration | The provider registers once, from the primary instance | `native-provider.ts::buildNativeProvider` | |
+| Stalls | The idle watchdog counts only silence that is the child's | `stream-idle-watchdog.ts` | |
+| Stalls | A second idle timeout in a row is not retried | `stream-idle-watchdog.ts` (`REPEATED_STALL_ERROR_MESSAGE`) | `unit-failure-frames` |
+| Teardown | Claude Code's result ends the turn within 5 s | `consume-query.ts::consumeQuery` | `unit-shutdown-stall` |
+| Teardown | Abort and idle-timeout teardown never wait on the child | `query-teardown.ts::abortSdkQuery` | `unit-query-lifecycle` |
+| Logging | Logs only with `CLAUDE_BRIDGE_DEBUG=1`, never payloads | `debug.ts` | `unit-debug-discipline`, `unit-debug-payload` |
+| Usage | A message's usage is its latest child message's counters | `query-state.ts::beginChildMessage` | `unit-child-executed-tools` |
+
 - `src/models.ts::buildModels` maintains an explicit supported-model list and projects Pi metadata; it does not synchronize from SDK picker snapshots. Anthropic's [model configuration](https://code.claude.com/docs/en/model-config#work-with-fable) documents that Fable picker entries depend on organization availability and explicit selection can succeed without an entry. Fable metadata and effort support follow the [migration guide](https://platform.claude.com/docs/en/models/fable-5-1/migration-guide). `tests/unit-models.mjs` checks projection and metadata; `tests/unit-account-rotation-stream.mjs` checks the selected provider model reaches SDK query options.
 - Request-owned state lives in a lane, never in a module-level binding. Pi calls one provider instance concurrently for parents, subagents and sibling conversations, so `src/request-lane.ts::runInRequestLane` keys an `AsyncLocalStorage` lane by `SimpleStreamOptions.sessionId`, and the active query context, Pi stream, pushed-context stack, watchdog and Claude session record resolve through it. A callback registered on a host-owned emitter (an `AbortSignal` listener) runs in the caller's context and must re-enter its lane explicitly. Presence is judged against `undefined`: an empty string is a named lane. The lane carrier and the per-session registries sit on `globalThis` under versioned symbols, because a parent and a child can load separate copies of the module. `tests/unit-session-lanes.mjs`, `tests/unit-foreign-conversation.mjs`.
 - `session_shutdown` removes only the entries recorded for that `SessionManager` at its `session_start`, since an in-memory session forks by mutating the same manager's id. A `/reload` is that shutdown followed by a `session_start` with reason `reload` in a new module copy, and that start restores the record from Pi's marker as `startup` does, so the next prompt can resume warm. It skips the restore when a Claude Code child may still be writing that transcript: the shutdown found a query still in the lane, or the lane's record carries `forceRotate` (an aborted or killed query leaves the lane at once while its child exits, and the shutdown cancels the persist that would have saved the mark). The shutdown reads both before it clears the lane (`tests/unit-reload-restore.mjs`). A request with `cacheRetention: "none"` (Pi's compaction and branch-summary one-shots, fresh `sessionId` each, no shutdown ever) releases its lane when it settles, and with it the lane's Claude sessions (below). `src/index.ts` around `ephemeralLane`. One that carries a live Pi session's id (Pi's bug-report summary, an extension's one-shot) runs in a fork lane of its own instead: the session's own turns send no `cacheRetention`, and in the session's lane the one-shot would continue or replace the session's record, then delete it on release.
