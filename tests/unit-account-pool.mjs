@@ -33,11 +33,47 @@ afterEach(() => {
 	__testSetBridgeIntegrityState({ sharedSession: null, ui: null });
 });
 
-function pool() {
+function pool(mode = "primary-first") {
 	const clock = { now: Date.parse("2026-10-23T12:00:00Z") };
-	return { clock, pool: new AccountPool(ACCOUNTS, undefined, () => clock.now) };
+	return { clock, pool: new AccountPool(ACCOUNTS, { mode, now: () => clock.now }) };
 }
 const limit = (type, atMs) => ({ status: "rejected", rateLimitType: type, resetsAt: Math.floor(atMs / 1000) });
+// What Claude Code's usage call reports for an account's plan windows.
+const usage = (fiveHour, weekly, resetsAtMs) => ({ rate_limits: {
+	five_hour: { utilization: fiveHour, resets_at: new Date(resetsAtMs).toISOString() },
+	seven_day: { utilization: weekly, resets_at: new Date(resetsAtMs + 100 * HOUR).toISOString() },
+} });
+
+describe("balanced accounts (the default)", () => {
+	it("starts each new conversation on the account with the most usage left and keeps it there", () => {
+		const clock = { now: Date.parse("2026-10-23T12:00:00Z") };
+		const accounts = new AccountPool(ACCOUNTS, { now: () => clock.now });
+		assert.equal(accounts.acquire({ modelId: OPUS, sessionId: "a" }).profileId, "max-1", "nothing known yet: list order");
+		accounts.recordUsage("max-1", usage(70, 20, clock.now + HOUR));
+		accounts.recordUsage("max-2", usage(10, 30, clock.now + HOUR));
+		assert.equal(accounts.acquire({ modelId: OPUS, sessionId: "b" }).profileId, "max-2", "max-1's 5-hour window is fuller");
+		accounts.recordUsage("max-2", usage(90, 30, clock.now + HOUR));
+		assert.equal(accounts.acquire({ modelId: OPUS, sessionId: "b" }).profileId, "max-2", "an ongoing conversation keeps its cache");
+		assert.equal(accounts.acquire({ modelId: OPUS, sessionId: "c" }).profileId, "max-1");
+		assert.match(accounts.statusLines()[1], /max-2: ready \(5-hour 90% used, weekly 30% used\)/);
+	});
+
+	it("counts a window that has reset as unused", () => {
+		const { clock, pool: accounts } = pool("balanced");
+		accounts.recordUsage("max-1", usage(95, 10, clock.now + HOUR));
+		accounts.recordUsage("max-2", usage(50, 10, clock.now + 3 * HOUR));
+		assert.equal(accounts.acquire({ modelId: OPUS, sessionId: "a" }).profileId, "max-2");
+		clock.now += HOUR + 1;
+		assert.equal(accounts.acquire({ modelId: OPUS, sessionId: "b" }).profileId, "max-1");
+	});
+
+	it("primary-first ignores usage and uses the first ready account", () => {
+		const { clock, pool: accounts } = pool("primary-first");
+		accounts.recordUsage("max-1", usage(90, 90, clock.now + HOUR));
+		accounts.recordUsage("max-2", usage(0, 0, clock.now + HOUR));
+		assert.equal(accounts.acquire({ modelId: OPUS, sessionId: "a" }).profileId, "max-1");
+	});
+});
 
 describe("switching between Claude accounts", () => {
 	it("keeps a conversation on its account until that account hits a limit, then moves it once", () => {
@@ -200,5 +236,39 @@ describe("provider.accounts on a real request", () => {
 		const next = { messages: [...opening.messages, { role: "user", content: "again", timestamp: 2 }] };
 		await collect(streamClaudeAgentSdk(model, next, { sessionId: "pi-credits" }));
 		assert.deepEqual(configDirs, [first, second], "the next turn does not pay credits on max-1 again");
+	});
+
+	it("starts the next new conversation on the account whose reported usage is lower", async () => {
+		const first = join(agentDir, "balanced-1");
+		const second = join(agentDir, "balanced-2");
+		writeFileSync(join(agentDir, "claude-bridge.json"), JSON.stringify({ provider: { accounts: [
+			{ name: "max-1", configDir: first },
+			{ name: "max-2", configDir: second },
+		] } }));
+		const configDirs = [];
+		const usageCalls = [];
+		__testSetSdkQueryFactory(({ options }) => {
+			const dir = options.env.CLAUDE_CONFIG_DIR;
+			configDirs.push(dir);
+			const query = fakeQuery(async function* () {
+				yield { type: "system", subtype: "init", session_id: `on-${configDirs.length}` };
+				yield { type: "result", subtype: "success", result: "ok" };
+			});
+			const resets = new Date(Date.now() + HOUR).toISOString();
+			return Object.assign(query, {
+				accountInfo: async () => ({}),
+				usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async (opts) => {
+					usageCalls.push(opts);
+					return { rate_limits: { five_hour: { utilization: dir === first ? 80 : 10, resets_at: resets }, seven_day: null } };
+				},
+			});
+		});
+		const opening = { messages: [{ role: "system", content: "test system prompt", timestamp: 0 }, { role: "user", content: "hello", timestamp: 1 }] };
+		await collect(streamClaudeAgentSdk(model, opening, { sessionId: "pi-balanced-1" }));
+		// A new Pi session starts with no shared Claude session.
+		__testSetBridgeIntegrityState({ sharedSession: null });
+		await collect(streamClaudeAgentSdk(model, opening, { sessionId: "pi-balanced-2" }));
+		assert.deepEqual(configDirs, [first, second], "max-1 reported 80% of its 5-hour window used");
+		assert.deepEqual(usageCalls[0], { skipBehaviors: true }, "no seven-day transcript scan per request");
 	});
 });

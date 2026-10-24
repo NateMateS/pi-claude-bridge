@@ -21,7 +21,12 @@ function showBridgeStatus(ctx: { ui: ExtensionUIContext; cwd?: string }): void {
 	const router = resolveClaudeAccountRouter();
 	ctx.ui.notify([
 		`Pi Claude: ${config.enabled === false ? "disabled" : "enabled"}`,
-		...(router instanceof AccountPool ? ["Claude accounts, in order of use:", ...router.statusLines().map((line) => `  ${line}`)] : []),
+		...(router instanceof AccountPool ? [
+			router.mode === "balanced"
+				? "Claude accounts (balanced: a new conversation takes the one with the most usage left):"
+				: "Claude accounts (primary-first: in this order):",
+			...router.statusLines().map((line) => `  ${line}`),
+		] : []),
 		"Claude account billing settings (including Extra Usage) are managed in Claude.",
 	].join("\n"), "info");
 }

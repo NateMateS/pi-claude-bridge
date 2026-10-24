@@ -89,14 +89,21 @@ export interface Config {
 		 */
 		allowUsageCredits?: boolean;
 		/**
-		 * Claude subscription accounts to switch between, in order of
-		 * preference. Each is a Claude Code login folder (`CLAUDE_CONFIG_DIR`).
-		 * A conversation stays on its account until that account hits a limit
-		 * or fails; then it moves to the next ready one (src/account-pool.ts).
+		 * Claude subscription accounts to switch between. Each is a Claude Code
+		 * login folder (`CLAUDE_CONFIG_DIR`). A conversation stays on its
+		 * account until that account hits a limit or fails; then it moves to
+		 * another ready one, picked by `accountMode` (src/account-pool.ts).
 		 * Resolved from USER-scope config only: a project could otherwise point
 		 * requests at another login.
 		 */
 		accounts?: ConfiguredAccount[];
+		/**
+		 * How a conversation picks among `accounts`. "balanced" (default): the
+		 * ready account with the most plan usage left, as Claude Code last
+		 * reported it. "primary-first": the first ready account in list order.
+		 * Resolved from USER-scope config only, like `accounts`.
+		 */
+		accountMode?: AccountMode;
 	};
 }
 
@@ -104,6 +111,8 @@ export interface ConfiguredAccount {
 	name: string;
 	configDir: string;
 }
+
+export type AccountMode = "balanced" | "primary-first";
 
 type SettingsRecord = Record<string, unknown>;
 
@@ -331,7 +340,7 @@ function tryParseJson(path: string): Partial<Config> {
 // resolve from USER scope and the env vars only, mirroring the
 // settingSourcesForQuery rationale — whoever writes user scope already owns
 // the process.
-const USER_SCOPE_ONLY_PROVIDER_KEYS = ["enableConnectors", "connectorWriteMode", "inheritAnthropicEnv", "allowUsageCredits", "accounts"] as const;
+const USER_SCOPE_ONLY_PROVIDER_KEYS = ["enableConnectors", "connectorWriteMode", "inheritAnthropicEnv", "allowUsageCredits", "accounts", "accountMode"] as const;
 
 function stripUserScopeOnlyProviderKeys(config: Partial<Config>): Partial<Config> {
 	if (!config.provider) return config;
@@ -420,6 +429,7 @@ function normalizeProviderConfig(provider: Config["provider"] | undefined): Conf
 	const accounts = normalizeAccounts(raw.accounts);
 	if (accounts) out.accounts = accounts;
 	else delete out.accounts;
+	if (raw.accountMode !== "balanced" && raw.accountMode !== "primary-first") delete out.accountMode;
 	return out;
 }
 

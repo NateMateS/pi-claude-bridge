@@ -411,7 +411,9 @@ export async function consumeQuery(
 								organization: info.organization,
 								subscriptionType: info.subscriptionType,
 							})),
-							sdkQuery.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET()
+							// skipBehaviors: only the plan windows are used; without it Claude
+							// Code scans every transcript from the last seven days per request.
+							sdkQuery.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true })
 								.then((usage) => router.recordUsage(account.profileId, usage)),
 						]).then((results) => {
 							const labels = ["recordIdentity", "recordUsage"];

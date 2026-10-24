@@ -4,16 +4,18 @@
 // A conversation (Pi session) stays on the account it last used while that
 // account is ready, because the prompt cache belongs to one account: moving
 // a conversation makes its next request write the whole conversation to the
-// cache again. A conversation with no account yet takes the first ready one in
-// the configured order, so new conversations go back to the first account once
-// its limit resets.
+// cache again. A conversation with no account yet, or whose account holds,
+// takes a ready one by `provider.accountMode`: "balanced" picks the account
+// with the most plan usage left as Claude Code last reported it (unknown
+// counts as unused; ties keep list order), "primary-first" the first in list
+// order, so new conversations go back to the first account once it resets.
 
 import type { ClaudeAccountFailureKind, ClaudeAccountRoute, ClaudeAccountRouter } from "./account-router.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { rateLimitResetMs, rateLimitTypeFromInfo } from "./account-router.ts";
 import { safeNotify } from "./bridge-state.ts";
-import { loadConfig, type ConfiguredAccount } from "./config.ts";
+import { loadConfig, type AccountMode, type ConfiguredAccount } from "./config.ts";
 import { debug } from "./debug.ts";
 import { FABLE_MODEL_ID, fallbackModelForPrimaryModel } from "./models.ts";
 import { formatResetTimestamp } from "./rate-limit.ts";
@@ -37,6 +39,15 @@ interface AccountState {
 	whole?: Hold;
 	models: Map<string, Hold>;
 	email?: string;
+	/** The account-wide plan windows Claude Code last reported. */
+	usage?: UsageWindow[];
+}
+
+interface UsageWindow {
+	label: string;
+	/** Percent of the window used, 0-100. */
+	utilization: number;
+	resetsAtMs?: number;
 }
 
 /** What the pool knows. Kept apart from the class so a /reload's new module
@@ -55,13 +66,16 @@ function emptyMemory(): PoolMemory {
 
 export class AccountPool implements ClaudeAccountRouter {
 	readonly accounts: readonly ConfiguredAccount[];
+	readonly mode: AccountMode;
 	private readonly state: Map<string, AccountState>;
 	private readonly pins: Map<string, string>;
 	private readonly announced: WeakSet<Hold>;
 	private readonly now: () => number;
 
-	constructor(accounts: readonly ConfiguredAccount[], memory: PoolMemory = emptyMemory(), now: () => number = Date.now) {
+	constructor(accounts: readonly ConfiguredAccount[], options: { mode?: AccountMode; memory?: PoolMemory; now?: () => number } = {}) {
+		const { mode = "balanced", memory = emptyMemory(), now = Date.now } = options;
 		this.accounts = accounts;
+		this.mode = mode;
 		this.now = now;
 		this.state = memory.state;
 		this.pins = memory.pins;
@@ -76,7 +90,7 @@ export class AccountPool implements ClaudeAccountRouter {
 		const pinned = (input.sessionId === undefined ? undefined : this.pins.get(input.sessionId)) ?? remembered;
 		const chosen = pinned !== undefined && usable(pinned, input.modelId)
 			? pinned
-			: this.accounts.find((account) => usable(account.name, input.modelId))?.name;
+			: this.pick((name) => usable(name, input.modelId));
 		if (chosen !== undefined) {
 			this.pin(input.sessionId, chosen);
 			this.announceSwitch(pinned ?? this.accounts[0].name, chosen, input.modelId);
@@ -86,7 +100,7 @@ export class AccountPool implements ClaudeAccountRouter {
 		const fallback = input.modelId === FABLE_MODEL_ID ? fallbackModelForPrimaryModel(FABLE_MODEL_ID) : undefined;
 		const fallbackAccount = fallback === undefined ? undefined
 			: pinned !== undefined && usable(pinned, fallback) ? pinned
-			: this.accounts.find((account) => usable(account.name, fallback))?.name;
+			: this.pick((name) => usable(name, fallback));
 		if (fallback !== undefined && fallbackAccount !== undefined) {
 			this.pin(input.sessionId, fallbackAccount);
 			return { ...this.route(fallbackAccount), modelId: fallback, fallbackReason: "fable-quota" };
@@ -135,13 +149,26 @@ export class AccountPool implements ClaudeAccountRouter {
 		if (identity.email) this.stateOf(profileId).email = identity.email;
 	}
 
-	recordUsage(): void {}
+	recordUsage(profileId: string, usage: unknown): void {
+		// Experimental SDK data (usage_EXPERIMENTAL_…): read only the fields used.
+		const limits = (usage as { rate_limits?: unknown } | null | undefined)?.rate_limits;
+		if (!limits || typeof limits !== "object") return;
+		const windows: UsageWindow[] = [];
+		for (const [key, label] of [["five_hour", "5-hour"], ["seven_day", "weekly"]]) {
+			const window = (limits as Record<string, { utilization?: unknown; resets_at?: unknown } | null | undefined>)[key];
+			if (typeof window?.utilization !== "number") continue;
+			const resetsAtMs = typeof window.resets_at === "string" ? Date.parse(window.resets_at) : Number.NaN;
+			windows.push({ label, utilization: window.utilization, ...(Number.isFinite(resetsAtMs) ? { resetsAtMs } : {}) });
+		}
+		this.stateOf(profileId).usage = windows;
+		debug(`accounts: ${profileId} usage ${windows.map((window) => `${window.label} ${window.utilization}%`).join(", ") || "unknown"}`);
+	}
 
 	current(modelId: string, sessionId?: string): ClaudeAccountRoute | undefined {
 		const pinned = sessionId === undefined ? undefined : this.pins.get(sessionId);
 		if (pinned !== undefined && this.holdOn(pinned, modelId) === undefined) return this.route(pinned);
-		const ready = this.accounts.find((account) => this.holdOn(account.name, modelId) === undefined);
-		return ready ? this.route(ready.name) : undefined;
+		const ready = this.pick((name) => this.holdOn(name, modelId) === undefined);
+		return ready === undefined ? undefined : this.route(ready);
 	}
 
 	resolveProfile(profileId: string): Pick<ClaudeAccountRoute, "profileId" | "configDir"> | undefined {
@@ -157,8 +184,23 @@ export class AccountPool implements ClaudeAccountRouter {
 			const whole = this.live(state.whole);
 			if (whole) return `${account.name}${who}: waiting, hit ${whole.reason}, ready ${formatResetTimestamp(whole.untilMs)}`;
 			const models = [...state.models].flatMap(([modelId, hold]) => this.live(hold) ? [`${modelId} hit ${hold.reason}, ready ${formatResetTimestamp(hold.untilMs)}`] : []);
-			return `${account.name}${who}: ready${models.length > 0 ? `, except ${models.join("; ")}` : ""}`;
+			const used = this.currentUsage(account.name).map((window) => `${window.label} ${Math.round(window.utilization)}% used`);
+			return `${account.name}${who}: ready${used.length > 0 ? ` (${used.join(", ")})` : ""}${models.length > 0 ? `, except ${models.join("; ")}` : ""}`;
 		});
+	}
+
+	/** The ready account a conversation without a usable one takes. */
+	private pick(ready: (name: string) => boolean): string | undefined {
+		const candidates = this.accounts.filter((account) => ready(account.name));
+		if (this.mode === "primary-first") return candidates[0]?.name;
+		const fullness = (name: string) => Math.max(0, ...this.currentUsage(name).map((window) => window.utilization));
+		// Strictly less, so ties (and accounts with no usage known yet) keep list order.
+		return candidates.reduce<ConfiguredAccount | undefined>((best, account) => best === undefined || fullness(account.name) < fullness(best.name) ? account : best, undefined)?.name;
+	}
+
+	/** The reported usage windows that have not reset since. */
+	private currentUsage(name: string): UsageWindow[] {
+		return (this.stateOf(name).usage ?? []).filter((window) => window.resetsAtMs === undefined || window.resetsAtMs > this.now());
 	}
 
 	private route(name: string): ClaudeAccountRoute {
@@ -219,7 +261,8 @@ let testRouter: ClaudeAccountRouter | undefined;
  *  accounts, or none when fewer than one is configured. */
 export function resolveClaudeAccountRouter(): ClaudeAccountRouter | undefined {
 	if (testRouter) return testRouter;
-	const accounts = loadConfig(process.cwd()).provider?.accounts;
+	const provider = loadConfig(process.cwd()).provider;
+	const accounts = provider?.accounts;
 	if (!accounts) return undefined;
 	const host = globalThis as Record<symbol, unknown>;
 	const memories = (host[POOLS_KEY] ??= new Map<string, PoolMemory>()) as Map<string, PoolMemory>;
@@ -229,7 +272,7 @@ export function resolveClaudeAccountRouter(): ClaudeAccountRouter | undefined {
 		memory = emptyMemory();
 		memories.set(key, memory);
 	}
-	return new AccountPool(accounts, memory);
+	return new AccountPool(accounts, { mode: provider?.accountMode, memory });
 }
 
 export function __testSetAccountRouter(router: ClaudeAccountRouter | undefined): void {

@@ -2,6 +2,14 @@
 
 Notable changes to this fork, newest first. The fork has no version numbers yet, so changes are grouped by the date they landed on main (Pacific time). A change that took several days to finish sits under the day it was finished. Each entry says what was wrong or missing, and what the bridge does now. Most entries list the commits behind them.
 
+## 2026-10-24
+
+### Added
+
+- **Several Claude accounts now fill up evenly by default.**
+  - **Before:** every new conversation started on the first listed account, so it hit its limits while the others sat unused.
+  - **Now:** a new conversation starts on the ready account with the most of its 5-hour and weekly limits left, as Claude Code last reported them, and stays there. `"accountMode": "primary-first"` keeps the old order, for when the later accounts should stay free as a backup. `/pi-claude` shows how much of each limit every account has used. Reading that usage no longer makes Claude Code scan the last seven days of transcripts on every request.
+
 ## 2026-10-23
 
 ### Added
