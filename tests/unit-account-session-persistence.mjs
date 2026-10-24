@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { after, afterEach, beforeEach, describe, it } from "node:test";
 import { createSession } from "cc-session-io";
 
-import { CLAUDE_ACCOUNT_ROUTER_SYMBOL } from "../src/account-router.ts";
+import { __testSetAccountRouter } from "../src/account-pool.ts";
 import {
 	__testGetBridgeIntegrityState,
 	__testSetBridgeIntegrityState,
@@ -40,14 +40,14 @@ beforeEach(() => {
 	__testCancelAllScheduledSessionPersistence();
 	setExtensionApi(undefined);
 	__testSetBridgeIntegrityState({ sharedSession: null, ui: null });
-	delete globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL];
+	__testSetAccountRouter(undefined);
 });
 
 afterEach(() => {
 	__testCancelAllScheduledSessionPersistence();
 	setExtensionApi(undefined);
 	__testSetBridgeIntegrityState({ sharedSession: null, ui: null });
-	delete globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL];
+	__testSetAccountRouter(undefined);
 });
 
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -91,13 +91,12 @@ describe("account-scoped session persistence", () => {
 		child.addUserMessage("hello");
 		child.save();
 		const resolved = [];
-		globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL] = {
-			version: 1,
+		__testSetAccountRouter({
 			resolveProfile(profileId) {
 				resolved.push(profileId);
 				return { profileId: "profile-a", configDir: profileDir };
 			},
-		};
+		});
 		const marker = {
 			type: "custom",
 			customType: "claude-bridge-session",

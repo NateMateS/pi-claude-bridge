@@ -33,6 +33,7 @@ import * as sessionPersistence from "../src/session-persistence.ts";
 // without fork lanes (the fail-before proof runs it on the parent commit).
 const forkLaneCount = () => queryState.__testForkLaneCount?.() ?? 0;
 import { runInRequestLane } from "../src/request-lane.ts";
+import { __testSetAccountRouter } from "../src/account-pool.ts";
 import { useClaudeDirTestEnv } from "./lib/stream-harness.mjs";
 import { model } from "./lib/model.mjs";
 
@@ -865,13 +866,10 @@ describe("a foreign query's held failure when no callback ever comes", () => {
 // the forwarding attempt finishing must not release the lane: the genuine
 // tool-result callback has to find the replacement query there.
 
-const ACCOUNT_ROUTER_KEY = Symbol.for("kendex.pi.claude-account-router.v1");
-
-/** A companion account router with profiles `a` and `b`: an attempt that
- *  excluded `a` gets `b`. */
+/** An account router with profiles `a` and `b`: an attempt that excluded `a`
+ *  gets `b`. */
 function installTwoAccountRouter() {
-	globalThis[ACCOUNT_ROUTER_KEY] = {
-		version: 1,
+	__testSetAccountRouter({
 		acquire({ excludedProfileIds = [] }) {
 			const id = excludedProfileIds.includes("a") ? "b" : "a";
 			return { profileId: id, label: id };
@@ -879,8 +877,8 @@ function installTwoAccountRouter() {
 		recordIdentity() {}, recordUsage() {},
 		recordRateLimit() { return Date.now() + 60_000; },
 		recordFailure() {}, recordSuccess() {}, current() {},
-	};
-	return () => { delete globalThis[ACCOUNT_ROUTER_KEY]; };
+	});
+	return () => __testSetAccountRouter(undefined);
 }
 
 describe("a replacement query keeps its lane until it ends", () => {

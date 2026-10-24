@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 
 import { streamClaudeAgentSdk } from "../src/index.ts";
 import { __testSetBridgeIntegrityState, setExtensionApi } from "../src/bridge-state.ts";
-import { CLAUDE_ACCOUNT_ROUTER_SYMBOL } from "../src/account-router.ts";
+import { __testSetAccountRouter } from "../src/account-pool.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { collect, fakeQuery, useStreamTestEnv } from "./lib/stream-harness.mjs";
 import { model } from "./lib/model.mjs";
@@ -26,7 +26,7 @@ beforeEach(() => {
 	setExtensionApi({ events: { emit: (name, payload) => emitted.push({ name, payload }) }, appendEntry: () => {} });
 });
 afterEach(() => {
-	delete globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL];
+	__testSetAccountRouter(undefined);
 });
 
 const se = (event) => ({ type: "stream_event", event });
@@ -106,11 +106,10 @@ describe("the same rate-limit state on later requests", () => {
 	it("tells a managed route's rejection once", async () => {
 		// A rejection after visible output cannot move to another account, so
 		// surfaceFailure reports it.
-		globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL] = {
-			version: 1,
+		__testSetAccountRouter({
 			acquire: () => ({ profileId: "a", label: "account-a" }),
 			recordIdentity() {}, recordUsage() {}, recordRateLimit: () => Date.now() + 3_600_000, recordFailure() {}, recordSuccess() {}, current() {},
-		};
+		});
 		const probes = { accountInfo: async () => ({}), usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => ({}) };
 		const rejectedAfterOutput = [...answer.slice(0, 3), EVENTS["a rejected limit"].event, { type: "result", subtype: "error_during_execution", errors: [LIMIT] }];
 		const first = await request("managed-1", rejectedAfterOutput, probes);

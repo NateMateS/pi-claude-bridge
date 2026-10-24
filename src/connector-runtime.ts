@@ -39,8 +39,7 @@ const connectorServerPending = new Set<string>();
 const connectorServerFailureAt = new Map<string, number>();
 
 // Deadline on the inventory round trip. Without one, a hung claude.ai request
-// held the pending flag forever — same budget as the account-host probe's
-// ACCOUNT_PROBE_DEADLINE_MS.
+// held the pending flag forever.
 const CONNECTOR_PRIME_TIMEOUT_MS = 10_000;
 const CONNECTOR_PRIME_FAILURE_COOLDOWN_MS = 60_000;
 

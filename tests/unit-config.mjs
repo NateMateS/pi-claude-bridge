@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 
@@ -111,6 +111,24 @@ describe("loadConfig", () => {
 		writeFileSync(join(project, ".pi", "claude-bridge.json"), JSON.stringify({ provider: { inheritAnthropicEnv: true } }));
 		recordProjectTrust({ cwd: project, isProjectTrusted: () => true });
 		assert.equal(loadConfig(project).provider?.inheritAnthropicEnv, undefined);
+	}));
+
+	it("reads provider.accounts from user config only, in order, with ~ expanded", () => withTempDirs(({ user, project }) => {
+		writeFileSync(join(user, "claude-bridge.json"), JSON.stringify({ provider: { accounts: [
+			{ name: "max-1", configDir: "~/.claude" },
+			{ name: "", configDir: "/nowhere" },
+			{ name: "max-2", configDir: "/logins/max-2" },
+			{ name: "max-1", configDir: "/logins/duplicate" },
+		] } }));
+		assert.deepEqual(loadConfig(project).provider?.accounts, [
+			{ name: "max-1", configDir: join(homedir(), ".claude") },
+			{ name: "max-2", configDir: "/logins/max-2" },
+		]);
+
+		writeFileSync(join(user, "claude-bridge.json"), "{}");
+		writeFileSync(join(project, ".pi", "claude-bridge.json"), JSON.stringify({ provider: { accounts: [{ name: "other", configDir: "/logins/other" }] } }));
+		recordProjectTrust({ cwd: project, isProjectTrusted: () => true });
+		assert.equal(loadConfig(project).provider?.accounts, undefined, "a project cannot point requests at another login");
 	}));
 
 	it("drops malformed provider values", () => withTempDirs(({ user, project }) => {

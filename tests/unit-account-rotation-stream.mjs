@@ -11,14 +11,13 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { streamClaudeAgentSdk } from "../src/index.ts";
 import { __testSetBridgeIntegrityState, __testGetBridgeIntegrityState, setExtensionApi } from "../src/bridge-state.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
-import { probeClaudeAccountProfile } from "../src/account-host.ts";
 import { Type } from "@earendil-works/pi-ai";
 import { runAgentLoop } from "../node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-agent-core/dist/index.js";
 import { buildModels } from "../src/models.ts";
 import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
 import { buildNativeProvider } from "../src/native-provider.ts";
 import { RATE_LIMIT_TOKEN } from "../src/rate-limit.ts";
-import { CLAUDE_ACCOUNT_ROUTER_SYMBOL } from "../src/account-router.ts";
+import { __testSetAccountRouter } from "../src/account-pool.ts";
 import { setConnectorCallAuditSink } from "../src/connector-audit.ts";
 import { ctx, resetStack } from "../src/query-state.ts";
 import { runInRequestLane } from "../src/request-lane.ts";
@@ -142,7 +141,7 @@ afterEach(() => {
 	delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
 	delete process.env.CLAUDE_BRIDGE_DIAG_PATH;
 	rmSync(diagDir, { recursive: true, force: true });
-	delete globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL];
+	__testSetAccountRouter(undefined);
 	__testSetSdkQueryFactory();
 	setExtensionApi(undefined);
 	resetStack();
@@ -337,7 +336,7 @@ describe("legacy sessions (no account router)", () => {
 describe("managed account stream rotation", () => {
 	it("retries a rejected pre-output request on the next profile without leaking the first attempt", async () => {
 		const observed = observedState();
-		globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL] = makeRouter(observed);
+		__testSetAccountRouter(makeRouter(observed));
 		let calls = 0;
 		__testSetSdkQueryFactory((input) => {
 			observed.queryEnvs.push(input.options.env);
@@ -391,7 +390,7 @@ describe("managed account stream rotation", () => {
 		// Managed twin of the B1 legacy test: the CLI's own fallback recovery
 		// clears the held failure; the router still learns the rate limit.
 		const observed = observedState();
-		globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL] = makeRouter(observed);
+		__testSetAccountRouter(makeRouter(observed));
 		let calls = 0;
 		__testSetSdkQueryFactory(() => {
 			calls += 1;
@@ -420,7 +419,7 @@ describe("managed account stream rotation", () => {
 
 	it("still rotates a held rate limit whose attempt only started an empty text block", async () => {
 		const observed = observedState();
-		globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL] = makeRouter(observed);
+		__testSetAccountRouter(makeRouter(observed));
 		let calls = 0;
 		__testSetSdkQueryFactory(() => {
 			calls += 1;
@@ -441,7 +440,7 @@ describe("managed account stream rotation", () => {
 
 	it("rotates on a pre-output network failure", async () => {
 		const observed = observedState();
-		globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL] = makeRouter(observed);
+		__testSetAccountRouter(makeRouter(observed));
 		let calls = 0;
 		__testSetSdkQueryFactory((input) => {
 			observed.queryEnvs.push(input.options.env);
@@ -467,7 +466,7 @@ describe("managed account stream rotation", () => {
 	it("rotates a request that went idle before any output, telling no one about a retry Pi never sees", { timeout: 10_000 }, async () => {
 		process.env.CLAUDE_BRIDGE_STREAM_IDLE_TIMEOUT = "200ms";
 		const observed = observedState();
-		globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL] = makeRouter(observed);
+		__testSetAccountRouter(makeRouter(observed));
 		let calls = 0;
 		__testSetSdkQueryFactory(() => {
 			calls += 1;
@@ -504,7 +503,7 @@ describe("managed account stream rotation", () => {
 		// between queueing the retry and starting it must still terminate the
 		// stream — silently skipping the retry left the consumer hanging forever.
 		const observed = observedState();
-		globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL] = makeRouter(observed);
+		__testSetAccountRouter(makeRouter(observed));
 		const controller = new AbortController();
 		let calls = 0;
 		__testSetSdkQueryFactory(() => {
@@ -541,7 +540,7 @@ describe("managed account stream rotation", () => {
 		// already-ended stream — a silent drop. The consumer read a failed
 		// rotation as a normal completion.
 		const observed = observedState();
-		globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL] = makeRouter(observed);
+		__testSetAccountRouter(makeRouter(observed));
 		let calls = 0;
 		__testSetSdkQueryFactory(() => {
 			calls += 1;
@@ -579,7 +578,7 @@ describe("managed account stream rotation", () => {
 
 	it("treats an Extra Usage rejection as a model limit and rotates accounts", async () => {
 		const observed = observedState();
-		globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL] = makeRouter(observed);
+		__testSetAccountRouter(makeRouter(observed));
 		let calls = 0;
 		__testSetSdkQueryFactory(() => {
 			calls += 1;
@@ -605,7 +604,7 @@ describe("managed account stream rotation", () => {
 	// A replay on the next account may be charged to usage credits too.
 	it("stops at a request charged to usage credits without replaying it on another account", async () => {
 		const observed = observedState();
-		globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL] = makeRouter(observed);
+		__testSetAccountRouter(makeRouter(observed));
 		let calls = 0;
 		__testSetSdkQueryFactory(() => {
 			calls += 1;
@@ -627,7 +626,7 @@ describe("managed account stream rotation", () => {
 		// success-labelled error result, then the iterator throws with its text.
 		const rejection = "API Error: 400 Third-party apps now draw from your extra usage, not your plan limits. Add more at claude.ai/settings/usage and keep going.";
 		const observed = observedState();
-		globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL] = makeRouter(observed);
+		__testSetAccountRouter(makeRouter(observed));
 		let calls = 0;
 		__testSetSdkQueryFactory(() => {
 			calls += 1;
@@ -655,7 +654,7 @@ describe("managed account stream rotation", () => {
 
 	it("never replays after visible text has committed", async () => {
 		const observed = observedState();
-		globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL] = makeRouter(observed);
+		__testSetAccountRouter(makeRouter(observed));
 		let calls = 0;
 		__testSetSdkQueryFactory(() => {
 			calls += 1;
@@ -688,7 +687,7 @@ describe("managed account stream rotation", () => {
 
 	it("uses the attempt buffer as a replay guard if context commit state is disturbed", async () => {
 		const observed = observedState();
-		globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL] = makeRouter(observed);
+		__testSetAccountRouter(makeRouter(observed));
 		let calls = 0;
 		__testSetSdkQueryFactory(() => {
 			calls += 1;
@@ -719,7 +718,7 @@ describe("managed account stream rotation", () => {
 
 	it("records a post-output transport failure without replaying the request", async () => {
 		const observed = observedState();
-		globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL] = makeRouter(observed);
+		__testSetAccountRouter(makeRouter(observed));
 		let calls = 0;
 		__testSetSdkQueryFactory(() => {
 			calls += 1;
@@ -739,7 +738,7 @@ describe("managed account stream rotation", () => {
 
 	it("never replays after a child-executed connector call starts", async () => {
 		const observed = observedState();
-		globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL] = makeRouter(observed);
+		__testSetAccountRouter(makeRouter(observed));
 		let calls = 0;
 		__testSetSdkQueryFactory(() => {
 			calls += 1;
@@ -769,7 +768,7 @@ describe("managed account stream rotation", () => {
 		// B3: ToolSearch is pure plumbing with no account-visible side effect —
 		// it must NOT mark the turn non-rotatable the way a connector call does.
 		const observed = observedState();
-		globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL] = makeRouter(observed);
+		__testSetAccountRouter(makeRouter(observed));
 		let calls = 0;
 		__testSetSdkQueryFactory(() => {
 			calls += 1;
@@ -814,7 +813,7 @@ describe("managed account stream rotation", () => {
 				fallbackReason: "fable-quota",
 			};
 		};
-		globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL] = router;
+		__testSetAccountRouter(router);
 		let queryOptions;
 		__testSetSdkQueryFactory((input) => {
 			queryOptions = input.options;
@@ -840,7 +839,7 @@ describe("managed account stream rotation", () => {
 		const provider = buildNativeProvider(buildModels(getBuiltinModels("anthropic")), streamClaudeAgentSdk);
 		const fableModel = provider.getModels()[0];
 		assert.equal(fableModel.name, "Claude Fable 5.1");
-		globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL] = makeRouter(observed);
+		__testSetAccountRouter(makeRouter(observed));
 		let queryOptions;
 		__testSetSdkQueryFactory((input) => {
 			queryOptions = input.options;
@@ -858,7 +857,7 @@ describe("managed account stream rotation", () => {
 	it("surfaces an unavailable pool without starting Claude Code", async () => {
 		const observed = observedState();
 		const resetAtMs = Date.now() + 60_000;
-		globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL] = makeRouter(observed, { unavailable: true, resetAtMs });
+		__testSetAccountRouter(makeRouter(observed, { unavailable: true, resetAtMs }));
 		let calls = 0;
 		__testSetSdkQueryFactory(() => {
 			calls += 1;
@@ -876,7 +875,7 @@ describe("managed account stream rotation", () => {
 
 	it("reports an already-aborted request without rotating", async () => {
 		const observed = observedState();
-		globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL] = makeRouter(observed);
+		__testSetAccountRouter(makeRouter(observed));
 		let calls = 0;
 		__testSetSdkQueryFactory(() => {
 			calls += 1;
@@ -899,7 +898,7 @@ describe("managed account stream rotation", () => {
 
 	it("does not rotate an unclassified invalid request", async () => {
 		const observed = observedState();
-		globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL] = makeRouter(observed);
+		__testSetAccountRouter(makeRouter(observed));
 		let calls = 0;
 		__testSetSdkQueryFactory(() => {
 			calls += 1;
@@ -919,7 +918,7 @@ describe("managed account stream rotation", () => {
 		// A transient needsRebuild/forceRotate set mid-turn must not survive a
 		// completed managed query: success persists a fresh record on purpose.
 		const observed = observedState();
-		globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL] = makeRouter(observed);
+		__testSetAccountRouter(makeRouter(observed));
 		runInRequestLane("clear-flags", () => __testSetBridgeIntegrityState({
 			sharedSession: {
 				sessionId: "existing-session",
@@ -1085,7 +1084,7 @@ describe("stream-independent metadata capture (C3)", () => {
 		// terminal `result` failure arriving after that boundary was skipped by
 		// the stream guard: the attempt looked like a success to the router.
 		const observed = observedState();
-		globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL] = makeRouter(observed);
+		__testSetAccountRouter(makeRouter(observed));
 		__testSetSdkQueryFactory(() => fakeSdkQuery([
 			{ type: "system", subtype: "init", session_id: "session-a" },
 			{ type: "stream_event", event: { type: "message_start", message: { id: "m1", model: model.id, usage: { input_tokens: 1 } } } },
@@ -1143,7 +1142,7 @@ describe("router callback safety (C5/C7)", () => {
 		// recordFailure ran on top of the recordRateLimit the event already
 		// delivered — a double-counted cooldown.
 		const observed = observedState();
-		globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL] = makeRouter(observed);
+		__testSetAccountRouter(makeRouter(observed));
 		let calls = 0;
 		__testSetSdkQueryFactory(() => {
 			calls += 1;
@@ -1177,7 +1176,7 @@ describe("router callback safety (C5/C7)", () => {
 		const observed = observedState();
 		const router = makeRouter(observed);
 		router.recordSuccess = () => { throw new Error("telemetry exploded"); };
-		globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL] = router;
+		__testSetAccountRouter(router);
 		__testSetSdkQueryFactory(() => fakeSdkQuery([
 			{ type: "system", subtype: "init", session_id: "session-a" },
 			...STREAMED_TEXT("delivered"),
@@ -1188,84 +1187,5 @@ describe("router callback safety (C5/C7)", () => {
 		assert.deepEqual(textEvents(events), ["delivered"]);
 		assert.equal(events.filter((event) => event.type === "error").length, 0, "no error after a throwing telemetry callback");
 		assert.equal(events.filter((event) => event.type === "done").length, 1);
-	});
-});
-
-describe("account host probe (probeProfile)", () => {
-	it("settles within its deadline and kills a stalled probe child", async () => {
-		// probeProfile is a published entry point and `signal` is optional: a
-		// wedged child (never ends, even after close) must not hang the returned
-		// promise forever.
-		let closed = false;
-		__testSetSdkQueryFactory(() => ({
-			async *[Symbol.asyncIterator]() {
-				yield { type: "system", subtype: "init", session_id: "probe-session" };
-				await new Promise(() => {});
-			},
-			close() { closed = true; },
-			async interrupt() {},
-			async accountInfo() {
-				return { email: "a@example.com", subscriptionType: "max" };
-			},
-			async usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET() {
-				return { subscription_type: "max" };
-			},
-		}));
-
-		const result = await probeClaudeAccountProfile({
-			profile: { profileId: "a", label: "account-a" },
-			cwd: process.cwd(),
-			deadlineMs: 100,
-		});
-		assert.deepEqual(result, {});
-		assert.equal(closed, true, "the expired probe must kill its child");
-	});
-
-	it("spawns the probe child with tool isolation AND a deny-all PreToolUse hook", async () => {
-		// The probe runs /usage under bypassPermissions, so tool containment is
-		// the only gate — it must carry both layers (C12).
-		let probeOptions;
-		__testSetSdkQueryFactory((input) => {
-			probeOptions = input.options;
-			return fakeSdkQuery([{ type: "system", subtype: "init", session_id: "probe-session" }], "a", observedState());
-		});
-
-		await probeClaudeAccountProfile({
-			profile: { profileId: "a", label: "account-a" },
-			cwd: process.cwd(),
-			deadlineMs: 500,
-		});
-		assert.deepEqual(probeOptions.tools, [], "built-in tool set removed");
-		assert.ok(probeOptions.disallowedTools.includes("Bash"), "built-ins disallowed");
-		const hook = probeOptions.hooks?.PreToolUse?.[0]?.hooks?.[0];
-		assert.equal(typeof hook, "function", "deny-all PreToolUse hook registered");
-		const out = await hook({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: {} }, "t1", { signal: new AbortController().signal });
-		assert.equal(out.hookSpecificOutput.permissionDecision, "deny", "every tool call is denied");
-	});
-
-	it("returns identity and usage when the probe completes before the deadline", async () => {
-		__testSetSdkQueryFactory(() => {
-			let closed = false;
-			return {
-				async *[Symbol.asyncIterator]() {
-					if (!closed) yield { type: "system", subtype: "init", session_id: "probe-session" };
-				},
-				close() { closed = true; },
-				async interrupt() { closed = true; },
-				async accountInfo() {
-					return { email: "a@example.com", organization: "Org", subscriptionType: "max" };
-				},
-				async usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET() {
-					return { subscription_type: "max" };
-				},
-			};
-		});
-
-		const result = await probeClaudeAccountProfile({
-			profile: { profileId: "a", label: "account-a" },
-			cwd: process.cwd(),
-		});
-		assert.equal(result.identity?.email, "a@example.com");
-		assert.deepEqual(result.usage, { subscription_type: "max" });
 	});
 });

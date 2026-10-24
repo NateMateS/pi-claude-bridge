@@ -1,11 +1,8 @@
-// Optional multi-account subscription routing contract.
-//
-// A companion extension may publish a router on `globalThis` under the
-// versioned symbol below to supply a subscription profile for each fresh
-// Claude request. The bridge passes only an opaque profile id, a display
-// label, and an optional CLAUDE_CONFIG_DIR; credentials remain owned by the
-// official Claude CLI. An incompatible shape must use a separate
-// symbol or version instead of mutating this contract in place.
+// Multi-account subscription routing: the router interface the request path
+// uses (implemented by src/account-pool.ts from `provider.accounts`), the
+// child environment per account, and failure classification. A route carries
+// only the account name and its CLAUDE_CONFIG_DIR; credentials stay with the
+// official Claude CLI in that folder.
 
 import type { AssistantMessageEvent, AssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { homedir } from "node:os";
@@ -15,14 +12,12 @@ import { debug } from "./debug.ts";
 import { resetTimestampMs } from "./rate-limit.ts";
 import { isThirdPartyAppRejection } from "./third-party-rejection.ts";
 
-export const CLAUDE_ACCOUNT_ROUTER_SYMBOL = Symbol.for("kendex.pi.claude-account-router.v1");
-export const CLAUDE_BRIDGE_ACCOUNT_HOST_SYMBOL = Symbol.for("kendex.pi.claude-bridge.account-host.v1");
 
 export interface ClaudeAccountRoute {
 	profileId: string;
 	label: string;
 	configDir?: string;
-	/** Effective model selected by the companion after model-scoped quota exhaustion. */
+	/** Effective model selected by the router after model-scoped quota exhaustion. */
 	modelId?: string;
 	fallbackReason?: "fable-quota";
 }
@@ -30,11 +25,14 @@ export interface ClaudeAccountRoute {
 export const CLAUDE_ACCOUNT_FAILURE_KINDS = ["auth", "billing", "rate-limit", "overloaded", "server", "network"] as const;
 export type ClaudeAccountFailureKind = typeof CLAUDE_ACCOUNT_FAILURE_KINDS[number];
 
-export interface ClaudeAccountRouterV1 {
-	version: 1;
+export interface ClaudeAccountRouter {
 	acquire(input: {
 		modelId: string;
 		sessionId?: string;
+		/** The account the conversation's Claude session is on, from its saved
+		 *  record: where the conversation stays when the router has not seen it
+		 *  yet in this process (after a Pi restart). */
+		lastProfileId?: string;
 		excludedProfileIds?: string[];
 		forceRerank?: boolean;
 		reason?: string;
@@ -59,32 +57,9 @@ export interface ClaudeAccountRouterV1 {
 	resolveProfile?(profileId: string): Pick<ClaudeAccountRoute, "profileId" | "configDir"> | undefined;
 }
 
-export interface ClaudeBridgeAccountHostV1 {
-	version: 1;
-	probeProfile(input: {
-		profile: ClaudeAccountRoute;
-		cwd: string;
-		signal?: AbortSignal;
-	}): Promise<{
-		identity?: {
-			email?: string;
-			organization?: string;
-			subscriptionType?: string;
-			authMethod?: string;
-		};
-		usage?: unknown;
-	}>;
-}
-
-export function resolveClaudeAccountRouter(): ClaudeAccountRouterV1 | undefined {
-	const host = globalThis as unknown as Record<PropertyKey, unknown>;
-	const candidate = host[CLAUDE_ACCOUNT_ROUTER_SYMBOL] as ClaudeAccountRouterV1 | undefined;
-	return candidate?.version === 1 ? candidate : undefined;
-}
-
-/** Run a companion-router telemetry callback without letting it fail the turn.
- *  The router is third-party code reached from delivery paths (a throwing
- *  recordSuccess would otherwise error a turn whose answer already rendered). */
+/** Run a router bookkeeping callback without letting it fail the turn: it is
+ *  reached from delivery paths (a throwing recordSuccess would otherwise error
+ *  a turn whose answer already rendered). */
 export function safeRouterCall(label: string, call: () => void): void {
 	try {
 		call();

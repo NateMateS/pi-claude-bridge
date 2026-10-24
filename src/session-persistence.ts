@@ -21,7 +21,8 @@ import {
 	insertLostToolResultPlaceholders,
 	recoverLaterToolResults,
 } from "./tool-pairing-audit.ts";
-import { claudeDirForProfile, resolveClaudeAccountRouter, type AccountSessionScope } from "./account-router.ts";
+import { claudeDirForProfile, type AccountSessionScope } from "./account-router.ts";
+import { resolveClaudeAccountRouter } from "./account-pool.ts";
 
 // --- Session persistence ---
 

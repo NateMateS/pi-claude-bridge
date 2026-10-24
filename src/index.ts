@@ -24,8 +24,8 @@ import { noteUnsavedLane } from "./session-ledger.ts";
 import { endPiSessionLane, retireLaneSessions } from "./session-retirement.ts";
 import { scheduleRetirementJournalSweep } from "./retirement-journal.ts";
 import { updateTurnResponseModel } from "./assistant-stream.ts";
-import { accountSessionScope, CLAUDE_BRIDGE_ACCOUNT_HOST_SYMBOL, resolveClaudeAccountRouter, RetryEventBuffer, unmanagedClaudeEnv, type ClaudeAccountRoute } from "./account-router.ts";
-import { BRIDGE_ACCOUNT_HOST } from "./account-host.ts";
+import { accountSessionScope, RetryEventBuffer, unmanagedClaudeEnv, type ClaudeAccountRoute } from "./account-router.ts";
+import { resolveClaudeAccountRouter } from "./account-pool.ts";
 import { registerBridgeCommands } from "./bridge-commands.ts";
 import { emitRateLimitEvent } from "./consume-query.ts";
 import { outboundSystemPrompt } from "./query-options.ts";
@@ -109,9 +109,6 @@ function claimPrimaryInstance(): boolean {
 // replace-by-id), and logout-hiding is the provider's own auth check.
 function releaseProviderTokens(event: string): void {
 	const g = globalThis as Record<symbol, any>;
-	if (g[CLAUDE_BRIDGE_ACCOUNT_HOST_SYMBOL] === BRIDGE_ACCOUNT_HOST) {
-		g[CLAUDE_BRIDGE_ACCOUNT_HOST_SYMBOL] = undefined;
-	}
 	if (g[ACTIVE_STREAM_SIMPLE_KEY] === streamClaudeAgentSdk) {
 		debug(`${event}: clearing ACTIVE_STREAM_SIMPLE_KEY`);
 		g[ACTIVE_STREAM_SIMPLE_KEY] = undefined;
@@ -164,8 +161,8 @@ function applyProviderRegistration(trigger: string): void {
 			MODELS,
 			streamClaudeAgentSdk as (...args: unknown[]) => unknown,
 			process.env,
-			// Availability includes a companion account pool: the router owns
-			// credentials the direct existence probes cannot see.
+			// Availability includes configured accounts (provider.accounts): their
+			// logins are in folders the direct existence probes do not check.
 			() => hasClaudeCredentials(unmanagedClaudeEnv()) || Boolean(resolveClaudeAccountRouter()),
 		);
 		(pi.registerProvider as (provider: unknown) => void)(nativeProviderInstance);
@@ -339,7 +336,7 @@ function streamRequestInLane(
 	// tool-result delivery of an in-flight query, handled above, where creds were
 	// valid at start and failing mid-turn would break tool pairing). This bounds
 	// the logout-visibility window from "next session boundary" to "first use":
-	// if neither a direct Claude login nor a companion account pool exists,
+	// if neither a direct Claude login nor configured accounts exist,
 	// (a) re-upsert the provider (primary-only) so pi's availability recompute
 	// hides the models, and (b) fail this request with a clear, actionable
 	// message instead of letting the SDK spawn die with a generic error. The
@@ -374,7 +371,7 @@ function streamRequestInLane(
 	ctx().startQuery(model, context, stream, continuesFailedReply ? resultIdsOf(extractAllToolResults(context)) : new Set());
 
 	// --- Account routing (optional) ---
-	// A companion router selects the subscription profile for this attempt.
+	// The configured accounts' pool (account-pool.ts) picks the account for this attempt.
 	// Rotation state rides the options object so a retry re-entry excludes the
 	// profiles that already failed this request.
 	const router = resolveClaudeAccountRouter();
@@ -389,6 +386,7 @@ function streamRequestInLane(
 			account = router.acquire({
 				modelId: model.id,
 				sessionId: options?.sessionId,
+				lastProfileId: getSharedSession()?.accountProfileId,
 				excludedProfileIds: [...rotationState.excludedProfileIds],
 				forceRerank: rotationState.attempts > 0,
 				reason: rotationState.attempts > 0 ? "automatic-failover" : undefined,
@@ -527,14 +525,6 @@ export default function (pi: ExtensionAPI) {
 		debug("provider: disabled by configuration");
 		return;
 	}
-	// Publish the reciprocal account-host service (a local /usage probe) for the
-	// companion account manager. Primary instance only — a subagent reload must
-	// not swap the owner from under an in-flight probe.
-	if (claimPrimaryInstance()) {
-		const host = globalThis as Record<symbol, any>;
-		host[CLAUDE_BRIDGE_ACCOUNT_HOST_SYMBOL] = BRIDGE_ACCOUNT_HOST;
-	}
-
 	// Reset shared (Claude) conversation state on pi session lifecycle events.
 	// Registration tokens are managed separately by applyProviderRegistration
 	// (load / session_start / pre-spawn) and releaseProviderTokens (shutdown), so

@@ -58,7 +58,7 @@ describe("buildNativeProvider", () => {
 		assert.equal(provider.getModels()[0].api, "claude-bridge");
 	});
 
-	it("accepts a dynamic companion account-pool credential probe", async () => {
+	it("accepts a dynamic credential probe (configured accounts)", async () => {
 		let available = false;
 		const provider = buildNativeProvider(MODELS, () => {}, {}, () => available);
 		assert.equal(await provider.auth.apiKey.check({ ctx: {} }), undefined);

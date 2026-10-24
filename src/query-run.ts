@@ -43,9 +43,9 @@ import {
 	safeRouterCall,
 	type accountSessionScope,
 	type ClaudeAccountRoute,
-	type resolveClaudeAccountRouter,
 	type RetryEventBuffer,
 } from "./account-router.ts";
+import type { resolveClaudeAccountRouter } from "./account-pool.ts";
 import { consumeQuery, emitRateLimitEvent, rejectedLimitFailureMessage, type ClaudeAttemptFailure } from "./consume-query.ts";
 import { buildClaudeQueryOptions } from "./query-options.ts";
 import { sdkQuery as startSdkQuery } from "./sdk-query.ts";

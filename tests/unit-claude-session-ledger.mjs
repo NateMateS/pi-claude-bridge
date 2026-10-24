@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
 import { streamClaudeAgentSdk } from "../src/index.ts";
-import { CLAUDE_ACCOUNT_ROUTER_SYMBOL } from "../src/account-router.ts";
+import { __testSetAccountRouter } from "../src/account-pool.ts";
 import { getSharedSession, markSessionForRebuild, setSharedSession } from "../src/bridge-state.ts";
 import { ctx } from "../src/query-state.ts";
 import { runInRequestLane } from "../src/request-lane.ts";
@@ -43,7 +43,7 @@ beforeEach(() => {
 afterEach(() => {
 	process.env.PI_CODING_AGENT_DIR = agentDir;
 	__testSetChildExitMs();
-	delete globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL];
+	__testSetAccountRouter(undefined);
 });
 
 /** Resolves once the ledger no longer holds `sessionId`: its retirement ran.
@@ -63,8 +63,7 @@ function installRouter(pick = () => "a") {
 		b: { profileId: "b", label: "account-b", configDir: join(ws.root, "profile-b") },
 	};
 	let requests = 0;
-	globalThis[CLAUDE_ACCOUNT_ROUTER_SYMBOL] = {
-		version: 1,
+	__testSetAccountRouter({
 		acquire(input) {
 			const excluded = new Set(input.excludedProfileIds ?? []);
 			const wanted = accounts[pick(requests++)];
@@ -76,7 +75,7 @@ function installRouter(pick = () => "a") {
 		recordFailure() {},
 		recordSuccess() {},
 		current() { return undefined; },
-	};
+	});
 	return accounts;
 }
 

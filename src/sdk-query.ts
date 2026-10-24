@@ -1,6 +1,6 @@
-// Shared mutable SDK query factory + its test seam. In its own module so both
-// the provider entry (index.ts) and the account host spawn children through
-// the same seam — tests swap the factory once and every spawn path honors it.
+// Shared mutable SDK query factory + its test seam. In its own module so every
+// spawn path goes through the same seam — tests swap the factory once and
+// every spawn path honors it.
 
 import { query } from "@anthropic-ai/claude-agent-sdk";
 

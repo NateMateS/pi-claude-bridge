@@ -3,7 +3,8 @@
 
 import { type Model } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
-import { accountSessionScope, resolveClaudeAccountRouter } from "./account-router.ts";
+import { accountSessionScope } from "./account-router.ts";
+import { AccountPool, resolveClaudeAccountRouter } from "./account-pool.ts";
 import { loadConfig } from "./config.ts";
 import { listAccountConnectors, resolveClaudeOAuth } from "./connector-inventory.ts";
 import { connectorCredentialEnv, readCredentialFile } from "./connector-runtime.ts";
@@ -17,8 +18,10 @@ function commandCwd(ctx: unknown): string {
 
 function showBridgeStatus(ctx: { ui: ExtensionUIContext; cwd?: string }): void {
 	const config = loadConfig(commandCwd(ctx));
+	const router = resolveClaudeAccountRouter();
 	ctx.ui.notify([
 		`Pi Claude: ${config.enabled === false ? "disabled" : "enabled"}`,
+		...(router instanceof AccountPool ? ["Claude accounts, in order of use:", ...router.statusLines().map((line) => `  ${line}`)] : []),
 		"Claude account billing settings (including Extra Usage) are managed in Claude.",
 	].join("\n"), "info");
 }

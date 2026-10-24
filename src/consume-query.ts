@@ -12,7 +12,7 @@ import {
 	safeRouterCall,
 	type ClaudeAccountFailureKind,
 	type ClaudeAccountRoute,
-	type ClaudeAccountRouterV1,
+	type ClaudeAccountRouter,
 } from "./account-router.ts";
 import { dropCallsClaudeCodeAnswered, endStreamForFailure, ensureTurnStarted, noteChildExecutedToolResults, processAssistantMessage, processStreamEvent, queryBlocks, updateTurnResponseModel } from "./assistant-stream.ts";
 import { appendIntegrityEntry, getExtensionApi, safeNotify } from "./bridge-state.ts";
@@ -214,7 +214,7 @@ export async function consumeQuery(
 	bridgeConfig: Config,
 	wasAborted: () => boolean,
 	account?: ClaudeAccountRoute,
-	router?: ClaudeAccountRouterV1,
+	router?: ClaudeAccountRouter,
 	// Mirror of the held failure for the caller's .catch: the SDK iterator can
 	// THROW after the failure-signal message (a rejected rate_limit_event is the
 	// known case), and the rejection loses this function's return value. Without
@@ -459,6 +459,9 @@ export async function consumeQuery(
 					debug("consumeQuery: request charged to usage credits; ending the query", JSON.stringify(info).slice(0, 300));
 					holdFailure({ message: USAGE_CREDITS_STOP_MESSAGE });
 					usageCreditsStop = true;
+					// The plan's limit is spent on this account: the next request
+					// goes to another account instead of paying credits again.
+					if (account && router) safeRouterCall("recordRateLimit", () => router.recordRateLimit(account.profileId, { ...info, rateLimitType: "overage" }, model.id));
 					break;
 				}
 				if (!streamLive) break;

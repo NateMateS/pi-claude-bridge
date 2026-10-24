@@ -4,6 +4,12 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ## 2026-10-23
 
+### Added
+
+- **Switching between several Claude accounts, built in.**
+  - **Before:** the bridge could move a request to another Claude account only if a separate companion extension supplied the accounts and decided between them, and none was available.
+  - **Now:** list your accounts' Claude Code login folders under `provider.accounts` in the user `claude-bridge.json`. Each conversation stays on its account (the prompt cache belongs to one account) until that account hits a limit; then the request goes to the next ready account and a notice says which limit was hit and when it resets. New conversations go back to the first account once its limit resets. `/pi-claude` lists the accounts and which ones are waiting. The companion-extension hook and its account probe are gone.
+
 ### Fixed
 
 - **A retried response no longer raises a false bridge warning.**

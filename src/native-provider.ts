@@ -42,7 +42,7 @@ export function buildNativeProvider(
 	streamSimple: (...args: unknown[]) => unknown,
 	env: NodeJS.ProcessEnv = process.env,
 	// Availability probe. Defaults to direct credential presence; the extension
-	// passes a probe that also accepts a companion account-router pool.
+	// passes a probe that also accepts configured accounts (provider.accounts).
 	hasCredentials: () => boolean = () => hasClaudeCredentials(unmanagedClaudeEnv(env)),
 ): unknown {
 	// createProvider passes models through verbatim, so stamp provider/api/baseUrl
