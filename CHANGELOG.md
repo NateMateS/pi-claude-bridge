@@ -6,6 +6,10 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ### Fixed
 
+- **A retried response no longer raises a false bridge warning.**
+  - **Before:** when a response stream broke while Claude was still writing a tool call, Claude Code dropped that response and asked again, which is normal recovery. The bridge still counted it as an anomaly, so the agent was told that tool calls had been cut off and dropped.
+  - **Now:** the bridge treats a response Claude Code retries as expected cleanup. A response that finishes with every tool call cut off is still reported.
+
 - **A tool that asks Claude something in its own Pi session no longer hangs.**
   - **Before:** while Pi ran a tool, a model request the tool made in the same session (with the session's history so far, up to the tool call) was taken as the reply to that tool call. It joined the running query, which was waiting for the tool, so neither ever finished, and the tool's question showed up in the main reply.
   - **Now:** a request that carries a running tool call without its result runs as a query of its own, answers the tool, and leaves the main conversation alone.

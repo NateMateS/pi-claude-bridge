@@ -258,21 +258,24 @@ describe("Claude Code's retry after a stalled stream", () => {
 		assert.deepEqual(integrity, []);
 	});
 
-	it("drops the cut attempt that Claude Code closed itself before restreaming", async () => {
-		// A stream cut before any block completed: Claude Code stops the open
-		// text and thinking blocks and the message (no message_delta), reports
-		// the retry, then streams the request again.
-		const closedByClaudeCode = [
-			...stalledAttempt({ toolJson: false }),
-			se({ type: "content_block_stop", index: 0 }),
-			se({ type: "content_block_stop", index: 1 }),
-			se({ type: "message_stop" }),
-			{ type: "system", subtype: "api_retry", attempt: 1, max_retries: 10, retry_delay_ms: 0, error_status: null, error: "unknown" },
-		];
-		installFakeClaudeCode({ calls: [] }, [...closedByClaudeCode, ...restreamedAttempt], { callsTool: true });
-		const { done } = await runLikePi(initial(), "cut-closed-restream");
-		assert.deepEqual(summarize(done.message.content), [["text", "Checking."], ["toolCall", "toolu_b", { command: "ls" }]], "only the retried stream's blocks");
-	});
+	for (const toolJson of [false, true]) {
+		it(`drops the cut attempt that Claude Code closed itself before restreaming${toolJson ? ", unfinished call included" : ""}`, async () => {
+			// A stream cut before any block completed: Claude Code stops the open
+			// text and thinking blocks (not an open tool call) and the message (no
+			// message_delta), reports the retry, then streams the request again.
+			const closedByClaudeCode = [
+				...stalledAttempt({ toolJson }),
+				se({ type: "content_block_stop", index: 0 }),
+				se({ type: "content_block_stop", index: 1 }),
+				se({ type: "message_stop" }),
+				{ type: "system", subtype: "api_retry", attempt: 1, max_retries: 10, retry_delay_ms: 0, error_status: null, error: "unknown" },
+			];
+			installFakeClaudeCode({ calls: [] }, [...closedByClaudeCode, ...restreamedAttempt], { callsTool: true });
+			const { done } = await runLikePi(initial(), "cut-closed-restream");
+			assert.deepEqual(summarize(done.message.content), [["text", "Checking."], ["toolCall", "toolu_b", { command: "ls" }]], "only the retried stream's blocks");
+			assert.deepEqual(integrity, [], "a retried cut is expected cleanup, not an anomaly");
+		});
+	}
 
 	it("still ignores the completed copy of a message that streamed normally", async () => {
 		installFakeClaudeCode({ calls: [] }, [

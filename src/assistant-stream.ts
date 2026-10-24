@@ -522,9 +522,14 @@ function dropUnclosedBlocksAtMessageStop(c: QueryContext): boolean {
 	// The cut message's message_delta set a tool-use stop reason.
 	if (c.turnOutput!.stopReason === "toolUse") c.turnOutput!.stopReason = "stop";
 	debug(`dropUnclosedBlocksAtMessageStop: every tool call of the turn was cut off; dropped ${unclosed.length} block(s) and kept the turn open:`, calls.map((entry) => `${entry.name} [${entry.id}]`).join(", "));
-	// Not expected cleanup: every call of the turn was cut off, and Claude Code
-	// may have dispatched one.
-	diagDump("partial_tool_calls_pruned", { count: calls.length, calls });
+	// With no message_delta the attempt is still open: Claude Code stopped the
+	// cut response itself and asks again, and the retry's message_start
+	// discards the rest of the attempt. Expected cleanup.
+	const retried = c.streamAttempt?.open === true;
+	diagDump("partial_tool_calls_pruned", { count: calls.length, calls, retried });
+	if (retried) return true;
+	// Not expected cleanup: the response completed with every call of the turn
+	// cut off, and Claude Code may have dispatched one.
 	noteAnomaly("partial_tool_calls_pruned");
 	appendIntegrityEntry("partial_tool_calls_pruned", { count: calls.length, calls });
 	return true;
