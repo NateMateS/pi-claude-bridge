@@ -898,7 +898,6 @@ export function processStreamEvent(
 	const held = c.heldThinking;
 	const heldEvent = held !== null && (event?.type === "content_block_delta" || event?.type === "content_block_stop") && event.index === held.index;
 	if (held && !heldEvent) releaseHeldThinking(c);
-	if (event?.type === "message_stop" && c.streamAttempt) c.streamAttempt.open = false;
 	if (event?.type === "message_stop" && !c.turnSawToolCall) {
 		debug("processStreamEvent: ignoring bare message_stop with no streamed content/tool call");
 		return;
@@ -906,9 +905,11 @@ export function processStreamEvent(
 
 	if (event?.type === "message_start") {
 		// A message_start while the previous attempt never completed (no
-		// message_delta or message_stop): Claude Code gave up on that stream and
-		// is retrying the same request as a new one. Its blocks are not part of
-		// the answer.
+		// message_delta): Claude Code gave up on that stream and is retrying the
+		// same request as a new one. Its blocks are not part of the answer. A
+		// message_stop does not complete an attempt: when a stream is cut before
+		// any block completed, Claude Code stops its open text and thinking
+		// blocks and the message itself, with no message_delta, then retries.
 		const retry = Boolean(c.streamAttempt?.open);
 		if (retry) discardAbandonedAttempt(c, "restreamed", event.message?.id);
 		// The child moving on to another message is where a still-queued result

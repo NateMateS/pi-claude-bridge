@@ -393,8 +393,8 @@ export class QueryContext {
 	turnSawToolCall = false;
 	/**
 	 * The streamed API attempt the current child message is being rendered
-	 * from: its message id, whether it has completed (message_delta or
-	 * message_stop), and the content indexes its blocks occupy in turnBlocks.
+	 * from: its message id, whether it has completed (message_delta), and the
+	 * content indexes its blocks occupy in turnBlocks.
 	 *
 	 * An attempt still OPEN when another one begins was abandoned by Claude
 	 * Code: a stalled stream is retried as a new stream (a second

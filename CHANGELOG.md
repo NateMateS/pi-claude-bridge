@@ -6,6 +6,10 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ### Fixed
 
+- **A reply no longer starts with the text of a response Claude Code cut off and asked for again.**
+  - **Before:** when a response stream broke before any block was finished, Claude Code closed the half-written text and thinking itself and then asked again. The bridge took that close as a finished response, so Pi's reply kept the cut-off text, or thinking with no signature, in front of the real answer.
+  - **Now:** a response counts as finished only when the API says how it stopped, so the cut-off attempt is dropped and Pi gets only the retried answer.
+
 - **Claude Code session files no longer carry a copy of every API request.**
   - **Before:** Claude Code 2.1.308 and later write each request they send into the session file. In a real bridge session these records were about a third of the file, and every resume, fork and transcript copy had to read past them.
   - **Now:** the bridge turns that logging off for the Claude Code processes it starts.
