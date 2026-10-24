@@ -14,7 +14,7 @@ import {
 	type ClaudeAccountRoute,
 	type ClaudeAccountRouterV1,
 } from "./account-router.ts";
-import { endStreamForFailure, ensureTurnStarted, noteChildExecutedToolResults, processAssistantMessage, processStreamEvent, queryBlocks, updateTurnResponseModel } from "./assistant-stream.ts";
+import { dropCallsClaudeCodeAnswered, endStreamForFailure, ensureTurnStarted, noteChildExecutedToolResults, processAssistantMessage, processStreamEvent, queryBlocks, updateTurnResponseModel } from "./assistant-stream.ts";
 import { appendIntegrityEntry, getExtensionApi, safeNotify } from "./bridge-state.ts";
 import { type Config } from "./config.ts";
 import { debug, diagDump } from "./debug.ts";
@@ -443,6 +443,7 @@ export async function consumeQuery(
 				// boundary nulled the stream (noteChildExecutedToolResults is
 				// side-effect-free on the Pi stream).
 				noteChildExecutedToolResults(message, queryCtx);
+				dropCallsClaudeCodeAnswered(message, queryCtx);
 				noteAbandonedToolCalls(message, queryCtx);
 				settleReportedToolCalls(message, queryCtx);
 				break;

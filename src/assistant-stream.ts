@@ -1222,6 +1222,42 @@ export function noteChildExecutedToolResults(message: SDKMessage, c: QueryContex
 	}
 }
 
+/** Drop the live turn's tool calls that Claude Code answered itself before any
+ *  handler ran, from the SDK's `user` message carrying its tool_result records.
+ *  Claude Code writes such a result when it cannot parse a call's arguments
+ *  (2.1.307+ then asks the model again, up to twice) or refuses the call on
+ *  its own. The call never reaches the MCP server, so Pi must not run it
+ *  either: its result would answer nothing. Claude Code's next message
+ *  continues this Pi turn. */
+export function dropCallsClaudeCodeAnswered(message: SDKMessage, c: QueryContext = ctx()): void {
+	if (!c.currentPiStream || !c.turnOutput) return;
+	const content = (message as SDKMessage & { message?: { content?: unknown } }).message?.content;
+	if (!Array.isArray(content)) return;
+	const dropped: Array<{ id: string; name: string }> = [];
+	for (const result of content) {
+		const id = result?.type === "tool_result" ? result.tool_use_id : undefined;
+		if (typeof id !== "string") continue;
+		// A handler reached the call, or Pi has it: the result is the call's own.
+		if (c.calls.settled.has(id) || c.calls.waiting.has(id) || c.calls.answering.has(id) || c.calls.forwarded.has(id)) continue;
+		const block = c.turnBlocks.find((b: any) => b?.type === "toolCall" && b.id === id && isLiveBlock(b)) as any;
+		if (!block) continue;
+		discardedBlocks.add(block);
+		delete block.index;
+		dropped.push({ id, name: block.name });
+	}
+	if (dropped.length === 0) return;
+	const ids = dropped.map((call) => call.id);
+	c.calls.forget(ids);
+	for (const id of ids) c.calls.dead.add(id);
+	c.turnSawToolCall = c.turnBlocks.some((b: any) => b?.type === "toolCall" && isLiveBlock(b));
+	// The call's completed copy armed the grace timer; with no call left it
+	// would end the turn before Claude Code's next message streams.
+	if (!c.turnSawToolCall && c.calls.waitingEarlyCalls().length === 0) cancelScheduledToolUseEnd(c);
+	debug("dropCallsClaudeCodeAnswered: Claude Code answered these calls itself; Pi never gets them:", dropped.map((call) => `${call.name} [${call.id}]`).join(", "));
+	// Expected cleanup: Claude Code told the model the call failed and asks again.
+	diagDump("tool_calls_answered_by_claude_code", { count: dropped.length, calls: dropped });
+}
+
 /** Render a COMPLETED assistant message's blocks into the live Pi message:
  *  the content path for a message that produced no stream events of its own.
  *  Text and thinking are deduped against what the current SDK query rendered

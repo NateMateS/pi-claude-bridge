@@ -6,6 +6,10 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ### Fixed
 
+- **Pi no longer runs a tool call Claude Code already rejected.**
+  - **Before:** since 2.1.307, when Claude writes tool arguments that are not valid JSON, Claude Code answers the call with an error itself and asks Claude to try again. The bridge still handed Pi that call, with Claude Code's placeholder as its arguments. Pi ran it (a tool whose arguments are all optional really ran), and Pi's history kept a result Claude never saw.
+  - **Now:** a call Claude Code answers before handing it to Pi is dropped from Pi's reply, and the reply goes on with Claude's next attempt.
+
 - **A reply no longer starts with the text of a response Claude Code cut off and asked for again.**
   - **Before:** when a response stream broke before any block was finished, Claude Code closed the half-written text and thinking itself and then asked again. The bridge took that close as a finished response, so Pi's reply kept the cut-off text, or thinking with no signature, in front of the real answer.
   - **Now:** a response counts as finished only when the API says how it stopped, so the cut-off attempt is dropped and Pi gets only the retried answer.
