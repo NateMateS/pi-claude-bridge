@@ -6,8 +6,6 @@
 // fires. Without the latestCursor fix, the .then handler falls back to the
 // stale closure's context.messages.length (=1), causing a spurious rebuild
 // on the next turn.
-//
-// See: https://github.com/elidickinson/pi-claude-bridge/issues/4
 
 import { test } from "node:test";
 import assert from "node:assert";

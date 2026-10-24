@@ -11,9 +11,6 @@
  * with unsigned thinking, a partial tool call shipped in a stop message
  * (Pi executes it with truncated arguments), and a retried stream's deltas
  * landed in the abandoned attempt's blocks.
- *
- * Adapted from elidickinson/pi-claude-bridge PR 120
- * (5919fffa05f7dc5a2574ac44c7861c3f8938f827) to this fork's provider path.
  */
 import "./lib/debug-env.mjs";
 
