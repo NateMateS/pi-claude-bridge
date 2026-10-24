@@ -771,14 +771,20 @@ function contextToolCallIds(messages: ReadonlyArray<unknown>): string[] {
 }
 
 /** Whether `queryCtx`'s query handed Pi one of `ids`, or a failure ended the
- *  request that delivered one (QueryContext.failedCallback): Pi retrying it. */
-function handedToPi(queryCtx: QueryContext, ids: readonly string[]): boolean {
+ *  request that delivered one (QueryContext.failedCallback): Pi retrying it.
+ *  Never when the request carries a call whose handler still waits on Pi
+ *  without its result (`answered`): Pi is running that tool, and the request
+ *  comes from inside it (a tool asking the model in its own session). As the
+ *  query's callback it would wait on the tool that waits on it. */
+function handedToPi(queryCtx: QueryContext, ids: readonly string[], answered: ReadonlySet<string>): boolean {
+	if (ids.some((id) => queryCtx.calls.waiting.has(id) && !answered.has(id))) return false;
 	return ids.some((id) => queryCtx.calls.forwarded.has(id) || queryCtx.failedCallback?.toolCallIds.has(id) === true);
 }
 
 /** The lane a provider request with `sessionId` and `messages` runs in:
  *  - the lane (or a fork of it) whose query handed Pi a tool call the context
- *    carries: the request is that query's callback, running or ended;
+ *    carries (handedToPi): the request is that query's callback, running or
+ *    ended;
  *  - otherwise the `sessionId` lane itself while its conversation is idle,
  *    unless the request ends with a tool result (a callback no query of the
  *    lane owns) or `otherConversation(sessionId)` says the lane belongs to
@@ -795,12 +801,13 @@ export function requestLaneFor(
 ): string | undefined {
 	const own = peekQueryContext(sessionId);
 	const ids = contextToolCallIds(messages);
+	const answered = new Set((messages as ReadonlyArray<{ role?: unknown; toolCallId?: unknown } | null | undefined>).flatMap((message) => message?.role === "toolResult" && typeof message.toolCallId === "string" ? [message.toolCallId] : []));
 	if (ids.length > 0) {
-		if (own && handedToPi(own, ids)) return sessionId;
+		if (own && handedToPi(own, ids, answered)) return sessionId;
 		for (const [forkId, fork] of forkLaneStore()) {
 			if (fork.base !== sessionId) continue;
 			const forkCtx = peekQueryContext(forkId);
-			if (forkCtx && handedToPi(forkCtx, ids)) return forkId;
+			if (forkCtx && handedToPi(forkCtx, ids, answered)) return forkId;
 		}
 	}
 	const reason = contextInUse(own) ? "its lane is busy"

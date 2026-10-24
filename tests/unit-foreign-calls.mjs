@@ -271,6 +271,40 @@ describe("a foreign call carrying a running query's session id", () => {
 		});
 	}
 
+	for (const [label, sessionId] of [["the parent's session id", "MAIN"], ["no session id, parent in the default lane", undefined]]) {
+		it(`runs a request made from inside the parked tool, carrying its call, as its own query (${label})`, BOUNDED, async () => {
+			// The tool asks the model a question in its own session: the request
+			// carries the parent's history up to the tool call, then a prompt.
+			let releaseParent;
+			const parentGate = new Promise((resolve) => { releaseParent = resolve; });
+			installFakeClaudeCode((prompt) => {
+				if (prompt === PARENT_PROMPT) return async function* ({ tools, text }) {
+					yield* tools([{ id: "call-1", tool: SLOW.name, args: { id: "one" } }]);
+					await parentGate;
+					yield* text("parent done");
+					yield { type: "result", subtype: "success", result: "parent done" };
+				};
+				if (prompt === REVIEWER_PROMPT) return reviewerScript;
+			});
+			const initial = [systemMessage("parent system", [SLOW]), user(PARENT_PROMPT)];
+			const first = await collect(streamClaudeAgentSdk(model, { messages: initial }, { sessionId }));
+			const toolTurn = first.at(-1);
+			await tick(10);
+			const before = parentState(sessionId);
+
+			const nested = await settleWithin(streamClaudeAgentSdk(model, { messages: [...initial, toolTurn.message, user(REVIEWER_PROMPT)] }, { sessionId }));
+			assert.equal(nested.settled, true, "the nested request answers while its tool still waits");
+			assert.equal(textOf(nested.events), REVIEWER_ANSWER);
+			assert.deepEqual(parentState(sessionId), before, "no parent state changed");
+
+			releaseParent();
+			const callback = await settleWithin(streamClaudeAgentSdk(model, { messages: [...initial, toolTurn.message, toolResult("call-1")] }, { sessionId }));
+			assert.equal(textOf(callback.events), "parent done", "the parent's reply is its own");
+			await tick(20);
+			assert.equal(forkLaneCount(), 0, "no fork lane stays registered");
+		});
+	}
+
 	it("routes a tool-using foreign Agent's own callbacks back to its own query", BOUNDED, async () => {
 		let releaseParent;
 		const parentGate = new Promise((resolve) => { releaseParent = resolve; });

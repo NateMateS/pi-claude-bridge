@@ -6,6 +6,10 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ### Fixed
 
+- **A tool that asks Claude something in its own Pi session no longer hangs.**
+  - **Before:** while Pi ran a tool, a model request the tool made in the same session (with the session's history so far, up to the tool call) was taken as the reply to that tool call. It joined the running query, which was waiting for the tool, so neither ever finished, and the tool's question showed up in the main reply.
+  - **Now:** a request that carries a running tool call without its result runs as a query of its own, answers the tool, and leaves the main conversation alone.
+
 - **Pi no longer runs a tool call Claude Code already rejected.**
   - **Before:** since 2.1.307, when Claude writes tool arguments that are not valid JSON, Claude Code answers the call with an error itself and asks Claude to try again. The bridge still handed Pi that call, with Claude Code's placeholder as its arguments. Pi ran it (a tool whose arguments are all optional really ran), and Pi's history kept a result Claude never saw.
   - **Now:** a call Claude Code answers before handing it to Pi is dropped from Pi's reply, and the reply goes on with Claude's next attempt.
