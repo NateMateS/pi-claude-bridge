@@ -2,6 +2,14 @@
 
 Notable changes to this fork, newest first. The fork has no version numbers yet, so changes are grouped by the date they landed on main (Pacific time). A change that took several days to finish sits under the day it was finished. Each entry says what was wrong or missing, and what the bridge does now. Most entries list the commits behind them.
 
+## 2026-10-23
+
+### Fixed
+
+- **Claude Code session files no longer carry a copy of every API request.**
+  - **Before:** Claude Code 2.1.308 and later write each request they send into the session file. In a real bridge session these records were about a third of the file, and every resume, fork and transcript copy had to read past them.
+  - **Now:** the bridge turns that logging off for the Claude Code processes it starts.
+
 ## 2026-10-22
 
 ### Fixed

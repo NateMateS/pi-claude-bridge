@@ -204,6 +204,9 @@ export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): Bu
 	// holds each tool argument value until the model finishes writing it, so a
 	// large write shows only its path for minutes and then arrives in one burst.
 	// With it, the argument streams as it is written and Pi sees it grow.
+	// CLAUDE_CODE_ELEGANT_MEADOW=0: Claude Code 2.1.308+ otherwise writes every
+	// API request it sends into the session file as api-request* records, about
+	// a third of a bridge transcript's bytes. The bridge never reads them.
 	const childEnv = {
 		...claudeChildEnv(account, providerSettings.inheritAnthropicEnv),
 		ENABLE_CLAUDEAI_MCP_SERVERS: enableCloudMcp ? "1" : "0",
@@ -211,6 +214,7 @@ export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): Bu
 		CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: "0",
 		CLAUDE_CODE_RESUME_INTERRUPTED_TURN_MAX_AGE_MS: "1",
 		CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING: "1",
+		CLAUDE_CODE_ELEGANT_MEADOW: "0",
 	};
 	const queryOptions: NonNullable<Parameters<typeof query>[0]["options"]> = {
 		cwd,

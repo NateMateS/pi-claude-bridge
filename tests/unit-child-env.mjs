@@ -8,7 +8,7 @@ import { buildClaudeQueryOptions } from "../src/query-options.ts";
 
 const ROUTING_KEYS = ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
 const PARENT_SESSION_KEYS = ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_EFFORT"];
-const SENTINEL_KEYS = [...ROUTING_KEYS, ...PARENT_SESSION_KEYS, "ANTHROPIC_MODEL", "DISABLE_AUTO_COMPACT", "CLAUDE_CODE_RESUME_INTERRUPTED_TURN_MAX_AGE_MS", "CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"];
+const SENTINEL_KEYS = [...ROUTING_KEYS, ...PARENT_SESSION_KEYS, "ANTHROPIC_MODEL", "DISABLE_AUTO_COMPACT", "CLAUDE_CODE_RESUME_INTERRUPTED_TURN_MAX_AGE_MS", "CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING", "CLAUDE_CODE_ELEGANT_MEADOW", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"];
 const saved = new Map(SENTINEL_KEYS.map((key) => [key, process.env[key]]));
 
 afterEach(() => {
@@ -67,6 +67,11 @@ describe("Claude Code child environment", () => {
 	it("streams tool arguments as Claude writes them", () => {
 		process.env.CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING = "0";
 		assert.equal(childEnv({}).CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING, "1");
+	});
+
+	it("keeps Claude Code from logging every API request into the session file", () => {
+		process.env.CLAUDE_CODE_ELEGANT_MEADOW = "1";
+		assert.equal(childEnv({}).CLAUDE_CODE_ELEGANT_MEADOW, "0");
 	});
 
 	it("does not run as nested in the Claude Code session Pi was started from", () => {
