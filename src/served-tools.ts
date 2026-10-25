@@ -65,6 +65,7 @@ import { z } from "zod";
 import { debug } from "./debug.ts";
 import type { McpResult } from "./extract-tool-results.ts";
 import { isDraft2020Schema } from "./json-schema-2020.ts";
+import { NARRATION_TOOL_NOTE } from "./narration.ts";
 import { mcpToolAliases } from "./tool-mapping.ts";
 
 const RELIST_TIMEOUT_MS = 2_000;
@@ -184,7 +185,7 @@ export class ServedToolServer {
 		// Tools are registered here rather than through createSdkMcpServer's
 		// `tools` option so every tool, initial or added later, has a
 		// RegisteredTool handle that can remove it.
-		this.config = createSdkMcpServer({ name, version: "1.0.0", tools: [], timeout: PI_TOOL_CALL_TIMEOUT_MS });
+		this.config = createSdkMcpServer({ name, version: "1.0.0", instructions: NARRATION_TOOL_NOTE, tools: [], timeout: PI_TOOL_CALL_TIMEOUT_MS });
 		const aliases = mcpToolAliases(tools.map((tool) => tool.name));
 		for (const tool of tools) this.register(tool, aliases.get(tool.name) ?? tool.name);
 		this.observeRelist();

@@ -31,6 +31,12 @@ async function connect(instance) {
 const macrotask = () => new Promise((resolve) => setTimeout(resolve, 10));
 
 describe("ServedToolServer", () => {
+	it("tells Claude to put text a tool reads in the call's arguments, since prose after a tool call can arrive summarized", async () => {
+		const served = new ServedToolServer("custom-tools", [piTool("subagent")], echoHandler);
+		const { client } = await connect(served.config.instance);
+		assert.match(client.getInstructions() ?? "", /summary, without code blocks.*tool call's arguments/);
+	});
+
 	it("adds a tool on the live server and holds the update until the client re-lists", async () => {
 		const served = new ServedToolServer("custom-tools", [piTool("alpha")], echoHandler);
 		const { client, notifications, listNames } = await connect(served.config.instance);

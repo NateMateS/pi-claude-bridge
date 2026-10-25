@@ -2,6 +2,14 @@
 
 Notable changes to this fork, newest first. The fork has no version numbers yet, so changes are grouped by the date they landed on main (Pacific time). A change that took several days to finish sits under the day it was finished. Each entry says what was wrong or missing, and what the bridge does now. Most entries list the commits behind them.
 
+## 2026-10-25
+
+### Fixed
+
+- **Claude puts code a tool needs into the tool call, where it arrives intact.**
+  - **Before:** through Claude Code, a Claude 5 model's text written after a tool call in the same turn reaches Pi only as the server's summary, so a script written there for a tool to read (a pi-subagents ```` ```js workflow ```` block, for example) was lost, and the call failed.
+  - **Now:** the Pi tool server's MCP instructions tell Claude that prose after a tool call can arrive summarized without code blocks, and to put anything a tool must read in that call's arguments. The text is fixed, so it costs one cache refresh when the bridge updates and nothing after.
+
 ## 2026-10-24
 
 ### Added

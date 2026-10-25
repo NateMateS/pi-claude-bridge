@@ -20,6 +20,11 @@
 /** The kind the bridge shows as text. */
 const NARRATION_KIND = "narration";
 
+/** The Pi tool server's MCP instructions. Nothing can recover a narrated code
+ *  block, so the model is told up front where text a tool reads must go. Fixed
+ *  text, so what Claude Code sends stays the same across a session. */
+export const NARRATION_TOOL_NOTE = "Text you write to the user after a tool call in the same turn may reach the session only as a short summary, without code blocks. Put anything a tool must read, such as a script, in that tool call's arguments.";
+
 /** How long a streamed thinking block may grow while the bridge waits for its
  *  signature, in characters of thinking text. A longer block is released as
  *  thinking and streams live from then on. The longest of about 2,000 progress
