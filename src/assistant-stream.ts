@@ -1244,7 +1244,7 @@ export function dropCallsClaudeCodeAnswered(message: SDKMessage, c: QueryContext
 		if (typeof id !== "string") continue;
 		// A handler reached the call, or Pi has it: the result is the call's own.
 		if (c.calls.settled.has(id) || c.calls.waiting.has(id) || c.calls.answering.has(id) || c.calls.forwarded.has(id)) continue;
-		const block = c.turnBlocks.find((b: any) => b?.type === "toolCall" && b.id === id && isLiveBlock(b)) as any;
+		const block = c.turnBlocks.find((b: any) => b?.type === "toolCall" && b.id === id && isLiveBlock(b));
 		if (!block) continue;
 		discardedBlocks.add(block);
 		delete block.index;

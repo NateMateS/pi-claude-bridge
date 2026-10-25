@@ -246,7 +246,7 @@ export function restoreSharedSessionFromPi(ctx: { sessionManager?: unknown; cwd?
 	// default-profile rule, which may fail the existence check and rebuild).
 	const accountProfileId = typeof persisted.accountProfileId === "string" ? persisted.accountProfileId : undefined;
 	const claudeConfigDir = accountProfileId
-		? claudeDirForProfile(resolveClaudeAccountRouter()?.resolveProfile?.(accountProfileId) ?? {})
+		? claudeDirForProfile(resolveClaudeAccountRouter()?.resolveProfile(accountProfileId) ?? {})
 		: undefined;
 	// Its transcript is read only by the rebuild's plan, which takes a missing
 	// one, and the record that may still be in writing, in its stride.

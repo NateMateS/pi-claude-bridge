@@ -1,5 +1,4 @@
-// Shared mutable SDK query factory + its test seam. In its own module so every
-// spawn path goes through the same seam — tests swap the factory once and
+// Shared mutable SDK query factory + its test seam: tests swap it once and
 // every spawn path honors it.
 
 import { query } from "@anthropic-ai/claude-agent-sdk";

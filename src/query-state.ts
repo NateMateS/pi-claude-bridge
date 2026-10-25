@@ -755,19 +755,22 @@ function peekLane(laneId: string | undefined): QueryLaneState | undefined {
 	return laneId === undefined ? store.defaultLane : store.sessionLanes.get(laneId);
 }
 
-/** Every tool-call id a provider context carries: assistant tool calls and
- *  tool results. */
-function contextToolCallIds(messages: ReadonlyArray<unknown>): string[] {
+/** Every tool-call id a provider context carries (assistant tool calls and
+ *  tool results), and the ones with a result. */
+function contextToolCallIds(messages: ReadonlyArray<unknown>): { ids: string[]; answered: Set<string> } {
 	const ids: string[] = [];
+	const answered = new Set<string>();
 	for (const message of messages as ReadonlyArray<{ role?: unknown; content?: unknown; toolCallId?: unknown } | null | undefined>) {
-		if (message?.role === "toolResult" && typeof message.toolCallId === "string") ids.push(message.toolCallId);
-		else if (message?.role === "assistant" && Array.isArray(message.content)) {
+		if (message?.role === "toolResult" && typeof message.toolCallId === "string") {
+			ids.push(message.toolCallId);
+			answered.add(message.toolCallId);
+		} else if (message?.role === "assistant" && Array.isArray(message.content)) {
 			for (const block of message.content as Array<{ type?: unknown; id?: unknown } | null | undefined>) {
 				if (block?.type === "toolCall" && typeof block.id === "string") ids.push(block.id);
 			}
 		}
 	}
-	return ids;
+	return { ids, answered };
 }
 
 /** Whether `queryCtx`'s query handed Pi one of `ids`, or a failure ended the
@@ -800,8 +803,7 @@ export function requestLaneFor(
 	otherConversation: (laneId: string | undefined) => boolean = () => false,
 ): string | undefined {
 	const own = peekQueryContext(sessionId);
-	const ids = contextToolCallIds(messages);
-	const answered = new Set((messages as ReadonlyArray<{ role?: unknown; toolCallId?: unknown } | null | undefined>).flatMap((message) => message?.role === "toolResult" && typeof message.toolCallId === "string" ? [message.toolCallId] : []));
+	const { ids, answered } = contextToolCallIds(messages);
 	if (ids.length > 0) {
 		if (own && handedToPi(own, ids, answered)) return sessionId;
 		for (const [forkId, fork] of forkLaneStore()) {

@@ -371,7 +371,6 @@ function streamRequestInLane(
 	ctx().startQuery(model, context, stream, continuesFailedReply ? resultIdsOf(extractAllToolResults(context)) : new Set());
 
 	// --- Account routing (optional) ---
-	// The configured accounts' pool (account-pool.ts) picks the account for this attempt.
 	// Rotation state rides the options object so a retry re-entry excludes the
 	// profiles that already failed this request.
 	const router = resolveClaudeAccountRouter();
@@ -396,8 +395,6 @@ function streamRequestInLane(
 				lastProfileId: getSharedSession()?.accountProfileId,
 				lastReplyAtMs,
 				excludedProfileIds: [...rotationState.excludedProfileIds],
-				forceRerank: rotationState.attempts > 0,
-				reason: rotationState.attempts > 0 ? "automatic-failover" : undefined,
 			});
 			rotationState.attempts += 1;
 		} catch (error) {

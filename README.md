@@ -184,7 +184,7 @@ Maintainer notes and the test suites are in [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Several Claude accounts
 
-With two or more Claude subscriptions, the bridge can move to the next account when one hits a limit, so a weekly or five-hour limit does not stop your work.
+With two or more Claude subscriptions, the bridge moves to another account when one hits a limit.
 
 1. Give each extra account its own Claude Code login folder. For a second account:
    ```bash
@@ -206,10 +206,10 @@ With two or more Claude subscriptions, the bridge can move to the next account w
 
 How it switches:
 
-- A new conversation starts on the ready account with the most of its limits left, so the accounts fill up evenly. The bridge learns each account's usage from its answers, so after Pi starts it uses list order until each account has answered once. To use them in list order instead, keeping the later accounts free until the first hits a limit, set `"accountMode": "primary-first"` next to `accounts`.
-- Each conversation stays on its account. Claude's prompt cache belongs to one account, so moving a conversation makes its next request send the whole conversation again.
+- A new conversation starts on the ready account with the most of its limits left. An account that has not answered since Pi started counts as unused. Set `"accountMode": "primary-first"` next to `accounts` to use them in list order instead, keeping later accounts free as a backup.
+- Each conversation stays on its account, because Claude's prompt cache belongs to one account and moving resends the whole conversation. After an hour without a reply the cache has expired, so the next message picks an account the way a new conversation does.
 - When an account hits a limit, the request that hit it is sent again on another ready account (only if nothing of its reply was shown yet), and that conversation stays there. A notice says which account it moved to, which limit was hit, and when it resets.
-- Once the limit resets, new conversations can start on that account again. A conversation that moved stays where it is while you keep working in it; after an hour without a reply its cache has expired, so its next message picks an account the way a new conversation does.
+- Once the limit resets, new conversations can start on that account again.
 - A five-hour, weekly or overage limit holds the whole account. A limit for one model (such as a weekly Opus limit) holds only that model there. Claude Fable moves to its fallback model only when every account is out of Fable.
 - A login or billing error holds an account for an hour, and other failures for two minutes. When no account is ready, the request fails with each account's reset time.
 - Which account a conversation is on is saved with its session, so it survives `/reload` and a Pi restart. Limits and usage Claude Code reported are remembered across `/reload`; after a restart the bridge learns them again from each account's next answer or rejected request.
@@ -244,7 +244,6 @@ Upstream here is the bridge in dot314, whose changes this fork merges. Everythin
 - Claude Code children do not inherit `ANTHROPIC_BASE_URL`, `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` unless `provider.inheritAnthropicEnv` is set.
 - The debug log rotates, and old Claude Code CLI logs are pruned.
 - With `agentNotices` on, the agent is told about bridge anomalies with the next prompt.
-- Several Claude accounts are built in (`provider.accounts`): no companion extension is needed to switch between them.
 
 The Claude Agent SDK may prepend its own identity text to the system prompt.
 

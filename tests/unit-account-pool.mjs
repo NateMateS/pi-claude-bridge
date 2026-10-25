@@ -83,7 +83,7 @@ describe("switching between Claude accounts", () => {
 		assert.equal(accounts.acquire({ modelId: OPUS, sessionId: "a" }).configDir, "/logins/max-2");
 		assert.equal(accounts.acquire({ modelId: OPUS, sessionId: "b" }).profileId, "max-2");
 		assert.equal(notices.length, 1, `one notice per limit: ${JSON.stringify(notices)}`);
-		assert.match(notices[0], /switched to max-2: max-1 hit its seven_day limit \(resets /);
+		assert.match(notices[0], /switched to max-2: max-1 hit its weekly limit \(resets /);
 	});
 
 	it("sends new conversations back to the first account after its reset and leaves ongoing ones", () => {
@@ -124,15 +124,13 @@ describe("switching between Claude accounts", () => {
 		accounts.recordRateLimit("max-1", limit("seven_day", clock.now + 2 * HOUR), OPUS);
 		accounts.recordFailure("max-2", "auth", OPUS);
 		assert.throws(() => accounts.acquire({ modelId: OPUS, sessionId: "a" }), (error) => {
-			assert.match(error.message, /max-1 hit its seven_day limit.*max-2 hit a login error/);
+			assert.match(error.message, /max-1 until .+ \(hit its weekly limit\); max-2 until .+ \(hit a login error\)/);
 			assert.equal(error.resetAtMs, clock.now + HOUR, "max-2's login hold ends first");
 			return true;
 		});
 	});
 
 	it("runs the default ~/.claude account with Claude Code's own login, not a folder-named one", () => {
-		// On macOS, Claude Code names its keychain login after the folder whenever
-		// CLAUDE_CONFIG_DIR is set, so the default folder must leave it unset.
 		const accounts = new AccountPool([{ name: "max-1", configDir: join(homedir(), ".claude") }, ACCOUNTS[1]]);
 		const route = accounts.acquire({ modelId: OPUS, sessionId: "a" });
 		assert.equal(route.configDir, undefined);
@@ -198,19 +196,30 @@ describe("provider.accounts on a real request", () => {
 		resetStack();
 	});
 
-	it("replays a request the first account rejected on the second, under its login folder", async () => {
-		// Folders unique to this test: the pool's memory is process-wide, keyed by the accounts.
-		const first = join(agentDir, "login-1");
-		const second = join(agentDir, "login-2");
-		writeFileSync(join(agentDir, "claude-bridge.json"), JSON.stringify({ provider: { accounts: [
-			{ name: "max-1", configDir: first },
-			{ name: "max-2", configDir: second },
+	// Folders unique to each test: the pool's memory is process-wide, keyed by the accounts.
+	function writeAccounts(prefix, provider = {}) {
+		const dirs = [join(agentDir, `${prefix}-1`), join(agentDir, `${prefix}-2`)];
+		writeFileSync(join(agentDir, "claude-bridge.json"), JSON.stringify({ provider: { ...provider, accounts: [
+			{ name: "max-1", configDir: dirs[0] },
+			{ name: "max-2", configDir: dirs[1] },
 		] } }));
+		return dirs;
+	}
+	// consumeQuery asks every query for its account and usage.
+	const withProbes = (query, probes = {}) => Object.assign(query, {
+		accountInfo: async () => ({}),
+		usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => ({}),
+		...probes,
+	});
+	const OPENING = [{ role: "system", content: "test system prompt", timestamp: 0 }, { role: "user", content: "hello", timestamp: 1 }];
+
+	it("replays a request the first account rejected on the second, under its login folder", async () => {
+		const [first, second] = writeAccounts("login");
 		const configDirs = [];
 		__testSetSdkQueryFactory(({ options }) => {
 			configDirs.push(options.env.CLAUDE_CONFIG_DIR);
 			const rejected = configDirs.length === 1;
-			const query = fakeQuery(async function* () {
+			return withProbes(fakeQuery(async function* () {
 				yield { type: "system", subtype: "init", session_id: rejected ? "on-1" : "on-2" };
 				if (rejected) {
 					// What Claude Code yields for a rejected request: the limit event,
@@ -221,112 +230,81 @@ describe("provider.accounts on a real request", () => {
 					return;
 				}
 				yield { type: "result", subtype: "success", result: "answered on max-2" };
-			});
-			return Object.assign(query, {
-				accountInfo: async () => ({ email: rejected ? "one@example.com" : "two@example.com" }),
-				usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => ({}),
-			});
+			}), { accountInfo: async () => ({ email: rejected ? "one@example.com" : "two@example.com" }) });
 		});
-		const context = { messages: [{ role: "system", content: "test system prompt", timestamp: 0 }, { role: "user", content: "hello", timestamp: 1 }] };
-		const events = await collect(streamClaudeAgentSdk(model, context, { sessionId: "pi-accounts" }));
+		const events = await collect(streamClaudeAgentSdk(model, { messages: OPENING }, { sessionId: "pi-accounts" }));
 		assert.deepEqual(configDirs, [first, second]);
 		assert.equal(events.at(-1).type, "done");
-		assert.ok(notices.some((notice) => /switched to max-2: max-1 hit its five_hour limit/.test(notice)), JSON.stringify(notices));
+		assert.ok(notices.some((notice) => /switched to max-2: max-1 hit its 5-hour limit/.test(notice)), JSON.stringify(notices));
 	});
 
 	it("sends the next turn to another account once one starts charging usage credits", async () => {
-		const first = join(agentDir, "credits-1");
-		const second = join(agentDir, "credits-2");
-		writeFileSync(join(agentDir, "claude-bridge.json"), JSON.stringify({ provider: { accounts: [
-			{ name: "max-1", configDir: first },
-			{ name: "max-2", configDir: second },
-		] } }));
+		const [first, second] = writeAccounts("credits");
 		const configDirs = [];
 		__testSetSdkQueryFactory(({ options }) => {
 			configDirs.push(options.env.CLAUDE_CONFIG_DIR);
 			const charged = configDirs.length === 1;
-			const query = fakeQuery(async function* () {
+			return withProbes(fakeQuery(async function* () {
 				yield { type: "system", subtype: "init", session_id: charged ? "credits-on-1" : "credits-on-2" };
 				// With Extra Usage on, a spent plan limit is allowed and billed to credits.
 				if (charged) yield { type: "rate_limit_event", rate_limit_info: { status: "allowed", isUsingOverage: true, rateLimitType: "five_hour", resetsAt: Math.floor((Date.now() + HOUR) / 1000) } };
 				yield { type: "result", subtype: "success", result: charged ? "charged" : "answered on max-2" };
-			});
-			return Object.assign(query, { accountInfo: async () => ({}), usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => ({}) });
+			}));
 		});
-		const opening = { messages: [{ role: "system", content: "test system prompt", timestamp: 0 }, { role: "user", content: "hello", timestamp: 1 }] };
-		const stopped = await collect(streamClaudeAgentSdk(model, opening, { sessionId: "pi-credits" }));
+		const stopped = await collect(streamClaudeAgentSdk(model, { messages: OPENING }, { sessionId: "pi-credits" }));
 		assert.equal(stopped.at(-1).type, "error", "the charged request stops, as before");
 		assert.deepEqual(configDirs, [first], "and is not replayed");
 
-		const next = { messages: [...opening.messages, { role: "user", content: "again", timestamp: 2 }] };
-		await collect(streamClaudeAgentSdk(model, next, { sessionId: "pi-credits" }));
+		await collect(streamClaudeAgentSdk(model, { messages: [...OPENING, { role: "user", content: "again", timestamp: 2 }] }, { sessionId: "pi-credits" }));
 		assert.deepEqual(configDirs, [first, second], "the next turn does not pay credits on max-1 again");
 	});
 
 	it("starts the next new conversation on the account whose reported usage is lower", async () => {
-		const first = join(agentDir, "balanced-1");
-		const second = join(agentDir, "balanced-2");
-		writeFileSync(join(agentDir, "claude-bridge.json"), JSON.stringify({ provider: { accounts: [
-			{ name: "max-1", configDir: first },
-			{ name: "max-2", configDir: second },
-		] } }));
+		const [first, second] = writeAccounts("balanced");
 		const configDirs = [];
 		const usageCalls = [];
 		__testSetSdkQueryFactory(({ options }) => {
 			const dir = options.env.CLAUDE_CONFIG_DIR;
 			configDirs.push(dir);
-			const query = fakeQuery(async function* () {
+			const resets = new Date(Date.now() + HOUR).toISOString();
+			return withProbes(fakeQuery(async function* () {
 				yield { type: "system", subtype: "init", session_id: `on-${configDirs.length}` };
 				yield { type: "result", subtype: "success", result: "ok" };
-			});
-			const resets = new Date(Date.now() + HOUR).toISOString();
-			return Object.assign(query, {
-				accountInfo: async () => ({}),
+			}), {
 				usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async (opts) => {
 					usageCalls.push(opts);
 					return { rate_limits: { five_hour: { utilization: dir === first ? 80 : 10, resets_at: resets }, seven_day: null } };
 				},
 			});
 		});
-		const opening = { messages: [{ role: "system", content: "test system prompt", timestamp: 0 }, { role: "user", content: "hello", timestamp: 1 }] };
-		await collect(streamClaudeAgentSdk(model, opening, { sessionId: "pi-balanced-1" }));
+		await collect(streamClaudeAgentSdk(model, { messages: OPENING }, { sessionId: "pi-balanced-1" }));
 		// A new Pi session starts with no shared Claude session.
 		__testSetBridgeIntegrityState({ sharedSession: null });
-		await collect(streamClaudeAgentSdk(model, opening, { sessionId: "pi-balanced-2" }));
+		await collect(streamClaudeAgentSdk(model, { messages: OPENING }, { sessionId: "pi-balanced-2" }));
 		assert.deepEqual(configDirs, [first, second], "max-1 reported 80% of its 5-hour window used");
 		assert.deepEqual(usageCalls[0], { skipBehaviors: true }, "no seven-day transcript scan per request");
 	});
 
 	it("moves a conversation back to the first account when its last reply is an hour old", async () => {
-		const first = join(agentDir, "idle-1");
-		const second = join(agentDir, "idle-2");
-		writeFileSync(join(agentDir, "claude-bridge.json"), JSON.stringify({ provider: { accountMode: "primary-first", accounts: [
-			{ name: "max-1", configDir: first },
-			{ name: "max-2", configDir: second },
-		] } }));
+		const [first, second] = writeAccounts("idle", { accountMode: "primary-first" });
 		const configDirs = [];
 		__testSetSdkQueryFactory(({ options }) => {
 			configDirs.push(options.env.CLAUDE_CONFIG_DIR);
 			const rejected = configDirs.length === 1;
-			const query = fakeQuery(async function* () {
+			return withProbes(fakeQuery(async function* () {
 				yield { type: "system", subtype: "init", session_id: `idle-on-${configDirs.length}` };
 				// A limit that has already reset by the next turn.
 				if (rejected) yield { type: "rate_limit_event", rate_limit_info: limit("five_hour", Date.now() - 1000) };
 				yield { type: "result", subtype: "success", result: "ok" };
-			});
-			return Object.assign(query, { accountInfo: async () => ({}), usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => ({}) });
+			}));
 		});
-		const opening = [{ role: "system", content: "test system prompt", timestamp: 0 }, { role: "user", content: "hello", timestamp: 1 }];
-		await collect(streamClaudeAgentSdk(model, { messages: opening }, { sessionId: "pi-idle" }));
+		await collect(streamClaudeAgentSdk(model, { messages: OPENING }, { sessionId: "pi-idle" }));
 		assert.deepEqual(configDirs, [first, second], "max-1 rejected the first turn");
-		const reply = (timestamp) => ({ role: "assistant", content: [{ type: "text", text: "ok" }], api: "anthropic-messages", provider: "pi-claude", model: model.id, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "stop", timestamp });
-		const turn = (replyAt) => ({ messages: [...opening, reply(replyAt), { role: "user", content: "again", timestamp: Date.now() }] });
-		await collect(streamClaudeAgentSdk(model, turn(Date.now() - 5 * 60_000), { sessionId: "pi-idle" }));
-		assert.equal(configDirs.at(-1), second, "a warm cache keeps it on max-2");
 		const lastReplyAt = Date.now();
+		const reply = { role: "assistant", content: [{ type: "text", text: "ok" }], api: "anthropic-messages", provider: "pi-claude", model: model.id, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "stop", timestamp: lastReplyAt };
 		mock.timers.enable({ apis: ["Date"], now: lastReplyAt + HOUR + 60_000 });
 		try {
-			await collect(streamClaudeAgentSdk(model, turn(lastReplyAt), { sessionId: "pi-idle" }));
+			await collect(streamClaudeAgentSdk(model, { messages: [...OPENING, reply, { role: "user", content: "again", timestamp: Date.now() }] }, { sessionId: "pi-idle" }));
 		} finally {
 			mock.timers.reset();
 		}

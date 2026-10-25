@@ -12,7 +12,7 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 - **Several Claude accounts now fill up evenly by default.**
   - **Before:** every new conversation started on the first listed account, so it hit its limits while the others sat unused.
-  - **Now:** a new conversation starts on the ready account with the most of its 5-hour and weekly limits left, as Claude Code last reported them, and stays there. `"accountMode": "primary-first"` keeps the old order, for when the later accounts should stay free as a backup. `/pi-claude` shows how much of each limit every account has used. Reading that usage no longer makes Claude Code scan the last seven days of transcripts on every request.
+  - **Now:** a new conversation starts on the ready account with the most of its 5-hour and weekly limits left, as Claude Code last reported them. `"accountMode": "primary-first"` keeps the old order, leaving later accounts free as a backup. `/pi-claude` shows how much of each limit every account has used, and it and the account-switch notices name limits in words ("its weekly limit", not "its seven_day limit"). Reading that usage no longer makes Claude Code scan the last seven days of transcripts on every request.
 
 ## 2026-10-23
 
@@ -20,7 +20,7 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 - **Switching between several Claude accounts, built in.**
   - **Before:** the bridge could move a request to another Claude account only if a separate companion extension supplied the accounts and decided between them, and none was available.
-  - **Now:** list your accounts' Claude Code login folders under `provider.accounts` in the user `claude-bridge.json`. Each conversation stays on its account (the prompt cache belongs to one account) until that account hits a limit; then the request goes to the next ready account and a notice says which limit was hit and when it resets. New conversations go back to the first account once its limit resets. `/pi-claude` lists the accounts and which ones are waiting. The companion-extension hook and its account probe are gone.
+  - **Now:** list your accounts' Claude Code login folders under `provider.accounts` in the user `claude-bridge.json`. Each conversation stays on its account (the prompt cache belongs to one account) until that account hits a limit; then the request goes to the next ready account and a notice says which limit was hit and when it resets. New conversations go back to the first account once its limit resets. `/pi-claude` lists the accounts and which ones are waiting.
 
 ### Fixed
 
@@ -29,11 +29,11 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
   - **Now:** the bridge treats a response Claude Code retries as expected cleanup. A response that finishes with every tool call cut off is still reported.
 
 - **A tool that asks Claude something in its own Pi session no longer hangs.**
-  - **Before:** while Pi ran a tool, a model request the tool made in the same session (with the session's history so far, up to the tool call) was taken as the reply to that tool call. It joined the running query, which was waiting for the tool, so neither ever finished, and the tool's question showed up in the main reply.
+  - **Before:** while Pi ran a tool, a model request the tool made in the same session (with the session's history so far, up to the tool call) was taken as the reply to that tool call. It joined the running query, which was waiting on that tool, so both hung and the tool's question showed up in the main reply.
   - **Now:** a request that carries a running tool call without its result runs as a query of its own, answers the tool, and leaves the main conversation alone.
 
 - **Pi no longer runs a tool call Claude Code already rejected.**
-  - **Before:** since 2.1.307, when Claude writes tool arguments that are not valid JSON, Claude Code answers the call with an error itself and asks Claude to try again. The bridge still handed Pi that call, with Claude Code's placeholder as its arguments. Pi ran it (a tool whose arguments are all optional really ran), and Pi's history kept a result Claude never saw.
+  - **Before:** since 2.1.307, when Claude writes tool arguments that are not valid JSON, Claude Code answers the call with an error itself and asks Claude to try again. The bridge still handed Pi that call, with Claude Code's placeholder as its arguments. Pi ran it, and Pi's history kept a result Claude never saw.
   - **Now:** a call Claude Code answers before handing it to Pi is dropped from Pi's reply, and the reply goes on with Claude's next attempt.
 
 - **A reply no longer starts with the text of a response Claude Code cut off and asked for again.**

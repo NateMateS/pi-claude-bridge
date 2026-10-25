@@ -9,7 +9,6 @@ import {
 	rateLimitResetFromInfo,
 	rateLimitResetMs,
 	rateLimitTypeFromInfo,
-	safeRouterCall,
 	type ClaudeAccountFailureKind,
 	type ClaudeAccountRoute,
 	type ClaudeAccountRouter,
@@ -102,7 +101,7 @@ export interface ClaudeAttemptFailure {
 
 // Fixed text: "billing" makes Pi's retry classifier treat it as final (pi-ai
 // utils/retry.ts), and it matches no retryable or context-overflow pattern.
-export const USAGE_CREDITS_STOP_MESSAGE = "Claude bridge billing stop: Claude Code charged this request to your Claude usage credits "
+const USAGE_CREDITS_STOP_MESSAGE = "Claude bridge billing stop: Claude Code charged this request to your Claude usage credits "
 	+ "instead of your plan, so the bridge ended it before Claude Code could send more. To stay on your plan, turn off usage "
 	+ "credits at claude.ai/settings/usage. To allow them, set provider.allowUsageCredits to true in the user claude-bridge.json.";
 
@@ -406,11 +405,7 @@ export async function consumeQuery(
 					noteFastModeDisabledReason(message, bridgeConfig);
 					if (account && router && !accountProbe) {
 						accountProbe = Promise.allSettled([
-							sdkQuery.accountInfo().then((info) => router.recordIdentity(account.profileId, {
-								email: info.email,
-								organization: info.organization,
-								subscriptionType: info.subscriptionType,
-							})),
+							sdkQuery.accountInfo().then((info) => router.recordIdentity(account.profileId, { email: info.email })),
 							// skipBehaviors: only the plan windows are used; without it Claude
 							// Code scans every transcript from the last seven days per request.
 							sdkQuery.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true })
@@ -463,7 +458,7 @@ export async function consumeQuery(
 					usageCreditsStop = true;
 					// The plan's limit is spent on this account: the next request
 					// goes to another account instead of paying credits again.
-					if (account && router) safeRouterCall("recordRateLimit", () => router.recordRateLimit(account.profileId, { ...info, rateLimitType: "overage" }, model.id));
+					if (account && router) router.recordRateLimit(account.profileId, { ...info, rateLimitType: "overage" }, model.id);
 					break;
 				}
 				if (!streamLive) break;
@@ -479,7 +474,7 @@ export async function consumeQuery(
 						// Surfacing (event + toast) happens once in surfaceFailure — only
 						// if the attempt is not replayed on another profile.
 						holdFailure({ kind: "rate-limit", message: reason, rateLimitInfo: info });
-						safeRouterCall("recordRateLimit", () => router.recordRateLimit(account.profileId, info, model.id));
+						router.recordRateLimit(account.profileId, info, model.id);
 					} else {
 						// Legacy: notify once and set NO failure state. The SDK's own
 						// fallback-model path may still stream a successful recovery, and

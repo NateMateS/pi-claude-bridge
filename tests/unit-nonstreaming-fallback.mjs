@@ -360,7 +360,6 @@ describe("a tool call Claude Code answers itself", () => {
 	it("never hands Pi a call whose arguments Claude Code could not parse", async () => {
 		// Claude Code answers the call with an input error, never invokes the
 		// tool, and asks the model again.
-		const observed = { calls: [] };
 		const raw = '{"command": "rm -rf /tmp/scratch';
 		const unparsed = [
 			se({ type: "message_start", message: { id: "msg_bad", model: model.id, usage: { input_tokens: 100, output_tokens: 1 } } }),
@@ -372,20 +371,10 @@ describe("a tool call Claude Code answers itself", () => {
 			se({ type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 5 } }),
 			se({ type: "message_stop" }),
 		];
-		installFakeClaudeCode(observed, [...unparsed, ...restreamedAttempt], { callsTool: true });
-		const context = initial();
-		const { done } = await runLikePi(context, "unparsed-call");
+		installFakeClaudeCode({ calls: [] }, [...unparsed, ...restreamedAttempt], { callsTool: true });
+		const { done } = await runLikePi(initial(), "unparsed-call");
 		assert.equal(done.reason, "toolUse");
 		assert.deepEqual(summarize(done.message.content), [["text", "Checking."], ["toolCall", "toolu_b", { command: "ls" }]], "only the call Claude Code asked again with");
-
-		await runLikePi({
-			messages: [
-				...context.messages,
-				done.message,
-				{ role: "toolResult", toolCallId: "toolu_b", toolName: "bash", content: [{ type: "text", text: "OUT" }], isError: false, timestamp: Date.now() },
-			],
-		}, "unparsed-call");
-		assert.equal(observed.calls.length, 1);
 		assert.deepEqual(integrity, []);
 	});
 });

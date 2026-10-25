@@ -5,10 +5,10 @@
 // official Claude CLI in that folder.
 
 import type { AssistantMessageEvent, AssistantMessageEventStream } from "@earendil-works/pi-ai";
+import type { SDKControlGetUsageResponse } from "@anthropic-ai/claude-agent-sdk";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "./config.ts";
-import { debug } from "./debug.ts";
 import { resetTimestampMs } from "./rate-limit.ts";
 import { isThirdPartyAppRejection } from "./third-party-rejection.ts";
 
@@ -22,8 +22,7 @@ export interface ClaudeAccountRoute {
 	fallbackReason?: "fable-quota";
 }
 
-export const CLAUDE_ACCOUNT_FAILURE_KINDS = ["auth", "billing", "rate-limit", "overloaded", "server", "network"] as const;
-export type ClaudeAccountFailureKind = typeof CLAUDE_ACCOUNT_FAILURE_KINDS[number];
+export type ClaudeAccountFailureKind = "auth" | "billing" | "rate-limit" | "overloaded" | "server" | "network";
 
 export interface ClaudeAccountRouter {
 	acquire(input: {
@@ -37,38 +36,17 @@ export interface ClaudeAccountRouter {
 		 *  prompt cache has expired, so the router may pick its account anew. */
 		lastReplyAtMs?: number;
 		excludedProfileIds?: string[];
-		forceRerank?: boolean;
-		reason?: string;
 	}): ClaudeAccountRoute;
-	recordIdentity(profileId: string, identity: {
-		email?: string;
-		organization?: string;
-		organizationId?: string;
-		subscriptionType?: string;
-		authMethod?: string;
-	}): void;
-	recordUsage(profileId: string, usage: unknown): void;
+	recordIdentity(profileId: string, identity: { email?: string }): void;
+	recordUsage(profileId: string, usage: SDKControlGetUsageResponse): void;
 	recordRateLimit(profileId: string, info: Record<string, unknown> | undefined, modelId: string): number;
 	recordFailure(profileId: string, kind: ClaudeAccountFailureKind, modelId: string): void;
 	recordSuccess(profileId: string, sessionId?: string): void;
 	current(modelId: string, sessionId?: string): ClaudeAccountRoute | undefined;
-	/** Resolve an issued profile id back to its route. The bridge
-	 *  persists ONLY the opaque profile id into Pi session entries (config-dir
-	 *  paths are account-identifying and travel with shared session archives),
-	 *  so restoring a session re-derives the config dir here. A missing router
-	 *  or unknown id degrades to the default-profile rule. */
-	resolveProfile?(profileId: string): Pick<ClaudeAccountRoute, "profileId" | "configDir"> | undefined;
-}
-
-/** Run a router bookkeeping callback without letting it fail the turn: it is
- *  reached from delivery paths (a throwing recordSuccess would otherwise error
- *  a turn whose answer already rendered). */
-export function safeRouterCall(label: string, call: () => void): void {
-	try {
-		call();
-	} catch (error) {
-		debug(`router callback ${label} threw:`, error);
-	}
+	/** The route for a saved profile id. Pi session entries store only the
+	 *  id (config-dir paths identify the account and travel with shared
+	 *  session archives), so restoring a session re-derives the folder here. */
+	resolveProfile(profileId: string): ClaudeAccountRoute | undefined;
 }
 
 export function subscriberProfileEnv(

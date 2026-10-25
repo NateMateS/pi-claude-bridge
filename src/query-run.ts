@@ -40,7 +40,6 @@ import {
 	rateLimitResetFromInfo,
 	rateLimitResetMs,
 	rateLimitTypeFromInfo,
-	safeRouterCall,
 	type accountSessionScope,
 	type ClaudeAccountRoute,
 	type RetryEventBuffer,
@@ -483,7 +482,7 @@ class QueryRun {
 			this.accountFailureRecorded || !account || !router || !failure.kind ||
 			failure.rateLimitInfo || this.wasAborted || options?.signal?.aborted
 		) return;
-		safeRouterCall("recordFailure", () => router.recordFailure(account.profileId, failure.kind!, queryModel.id));
+		router.recordFailure(account.profileId, failure.kind!, queryModel.id);
 		this.accountFailureRecorded = true;
 	}
 
@@ -701,7 +700,7 @@ class QueryRun {
 			this.persistSession({ sessionId, cursor, cwd, ...accountScope });
 		}
 		// The failure branch above returned, so reaching here means success.
-		if (account && router) safeRouterCall("recordSuccess", () => router.recordSuccess(account.profileId, options?.sessionId));
+		if (account && router) router.recordSuccess(account.profileId, options?.sessionId);
 
 		// Awaited only when a steer waits, so a turn without one finalizes
 		// synchronously, as it always has. Either branch restores activeQuery.

@@ -1,16 +1,14 @@
 // Built-in switching between the Claude subscription accounts the user lists
 // in `provider.accounts`. Each account is a Claude Code login folder.
 //
-// A conversation (Pi session) stays on the account it last used while that
-// account is ready, because the prompt cache belongs to one account: moving
-// a conversation makes its next request write the whole conversation to the
-// cache again. A conversation with no account yet, or whose account holds,
-// takes a ready one by `provider.accountMode`: "balanced" picks the account
-// with the most plan usage left as Claude Code last reported it (unknown
-// counts as unused; ties keep list order), "primary-first" the first in list
-// order, so new conversations go back to the first account once it resets.
+// A conversation (Pi session) stays on the account it last used, because the
+// prompt cache belongs to one account: moving a conversation makes its next
+// request write the whole conversation to the cache again. A conversation
+// with no account yet, whose account holds, or whose cache has expired takes
+// a ready one by `provider.accountMode` (config.ts).
 
 import type { ClaudeAccountFailureKind, ClaudeAccountRoute, ClaudeAccountRouter } from "./account-router.ts";
+import type { SDKControlGetUsageResponse } from "@anthropic-ai/claude-agent-sdk";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { rateLimitResetMs, rateLimitTypeFromInfo } from "./account-router.ts";
@@ -18,11 +16,13 @@ import { safeNotify } from "./bridge-state.ts";
 import { loadConfig, type AccountMode, type ConfiguredAccount } from "./config.ts";
 import { debug } from "./debug.ts";
 import { FABLE_MODEL_ID, fallbackModelForPrimaryModel } from "./models.ts";
-import { formatResetTimestamp } from "./rate-limit.ts";
+import { formatResetTimestamp, resetTimestampMs } from "./rate-limit.ts";
 
 // Limits Claude Code reports for the whole account; any other limit type
 // (seven_day_opus, …) holds only the model that hit it.
 const ACCOUNT_WIDE_LIMITS = new Set(["five_hour", "seven_day", "overage", "seven_day_overage_included"]);
+// How notices and /pi-claude name Claude Code's limit types.
+const LIMIT_LABELS: Record<string, string> = { five_hour: "5-hour", seven_day: "weekly" };
 const UNKNOWN_RESET_MS = 60 * 60_000;
 const LOGIN_PROBLEM_MS = 60 * 60_000;
 const TRANSIENT_PROBLEM_MS = 2 * 60_000;
@@ -32,7 +32,7 @@ const CACHE_LIFETIME_MS = 60 * 60_000;
 
 interface Hold {
 	untilMs: number;
-	/** What the account hit, as the switch notice says it: "its seven_day limit". */
+	/** What the account hit, as the switch notice says it: "its weekly limit". */
 	reason: string;
 	/** A reset time worth naming in the notice (a limit's own reset). */
 	resetsAtMs?: number;
@@ -71,9 +71,9 @@ function emptyMemory(): PoolMemory {
 export class AccountPool implements ClaudeAccountRouter {
 	readonly accounts: readonly ConfiguredAccount[];
 	readonly mode: AccountMode;
-	private readonly state: Map<string, AccountState>;
-	private readonly pins: Map<string, { name: string; atMs: number }>;
-	private readonly announced: WeakSet<Hold>;
+	private readonly state: PoolMemory["state"];
+	private readonly pins: PoolMemory["pins"];
+	private readonly announced: PoolMemory["announced"];
 	private readonly now: () => number;
 
 	constructor(accounts: readonly ConfiguredAccount[], options: { mode?: AccountMode; memory?: PoolMemory; now?: () => number } = {}) {
@@ -122,7 +122,7 @@ export class AccountPool implements ClaudeAccountRouter {
 			return hold ? [{ name: account.name, hold }] : [];
 		});
 		const resetAtMs = holds.length > 0 ? Math.min(...holds.map(({ hold }) => hold.untilMs)) : undefined;
-		const details = holds.map(({ name, hold }) => `${name} hit ${hold.reason}, ready ${formatResetTimestamp(hold.untilMs)}`);
+		const details = holds.map(({ name, hold }) => `${name} until ${formatResetTimestamp(hold.untilMs)} (hit ${hold.reason})`);
 		throw Object.assign(
 			new Error(`No Claude account is ready${details.length > 0 ? `: ${details.join("; ")}` : ""}.`),
 			resetAtMs === undefined ? {} : { resetAtMs, rateLimitType: "all_accounts" },
@@ -133,11 +133,15 @@ export class AccountPool implements ClaudeAccountRouter {
 		const type = rateLimitTypeFromInfo(info);
 		const label = typeof type === "string" && type ? type : "usage";
 		const resetsAtMs = rateLimitResetMs(info);
-		const hold: Hold = { untilMs: resetsAtMs ?? this.now() + UNKNOWN_RESET_MS, reason: `its ${label} limit`, ...(resetsAtMs ? { resetsAtMs } : {}) };
+		const hold: Hold = {
+			untilMs: resetsAtMs ?? this.now() + UNKNOWN_RESET_MS,
+			reason: `its ${LIMIT_LABELS[label] ?? label.replaceAll("_", " ")} limit`,
+			...(resetsAtMs ? { resetsAtMs } : {}),
+		};
 		const state = this.stateOf(profileId);
 		if (ACCOUNT_WIDE_LIMITS.has(label)) state.whole = hold;
 		else state.models.set(modelId, hold);
-		debug(`accounts: ${profileId} holds ${ACCOUNT_WIDE_LIMITS.has(label) ? "all models" : modelId} until ${new Date(hold.untilMs).toISOString()} (${label} limit)`);
+		debug(`accounts: ${profileId} holds ${ACCOUNT_WIDE_LIMITS.has(label) ? "all models" : modelId} until ${formatResetTimestamp(hold.untilMs)} (${label} limit)`);
 		return hold.untilMs;
 	}
 
@@ -161,16 +165,16 @@ export class AccountPool implements ClaudeAccountRouter {
 		if (identity.email) this.stateOf(profileId).email = identity.email;
 	}
 
-	recordUsage(profileId: string, usage: unknown): void {
-		// Experimental SDK data (usage_EXPERIMENTAL_…): read only the fields used.
-		const limits = (usage as { rate_limits?: unknown } | null | undefined)?.rate_limits;
-		if (!limits || typeof limits !== "object") return;
+	recordUsage(profileId: string, usage: SDKControlGetUsageResponse): void {
+		// A failed usage read reports null: keep what the account last reported.
+		const limits = usage.rate_limits;
+		if (!limits) return;
 		const windows: UsageWindow[] = [];
-		for (const [key, label] of [["five_hour", "5-hour"], ["seven_day", "weekly"]]) {
-			const window = (limits as Record<string, { utilization?: unknown; resets_at?: unknown } | null | undefined>)[key];
+		for (const key of ["five_hour", "seven_day"] as const) {
+			const window = limits[key];
 			if (typeof window?.utilization !== "number") continue;
-			const resetsAtMs = typeof window.resets_at === "string" ? Date.parse(window.resets_at) : Number.NaN;
-			windows.push({ label, utilization: window.utilization, ...(Number.isFinite(resetsAtMs) ? { resetsAtMs } : {}) });
+			const resetsAtMs = resetTimestampMs(window.resets_at);
+			windows.push({ label: LIMIT_LABELS[key], utilization: window.utilization, ...(resetsAtMs !== undefined ? { resetsAtMs } : {}) });
 		}
 		this.stateOf(profileId).usage = windows;
 		debug(`accounts: ${profileId} usage ${windows.map((window) => `${window.label} ${window.utilization}%`).join(", ") || "unknown"}`);
@@ -183,9 +187,9 @@ export class AccountPool implements ClaudeAccountRouter {
 		return ready === undefined ? undefined : this.route(ready);
 	}
 
-	resolveProfile(profileId: string): Pick<ClaudeAccountRoute, "profileId" | "configDir"> | undefined {
+	resolveProfile(profileId: string): ClaudeAccountRoute | undefined {
 		const account = this.accounts.find((candidate) => candidate.name === profileId);
-		return account ? { profileId: account.name, configDir: childConfigDir(account.configDir) } : undefined;
+		return account ? { profileId: account.name, label: account.name, configDir: childConfigDir(account.configDir) } : undefined;
 	}
 
 	/** One line per account for /pi-claude. */
@@ -194,8 +198,8 @@ export class AccountPool implements ClaudeAccountRouter {
 			const state = this.stateOf(account.name);
 			const who = state.email ? ` (${state.email})` : "";
 			const whole = this.live(state.whole);
-			if (whole) return `${account.name}${who}: waiting, hit ${whole.reason}, ready ${formatResetTimestamp(whole.untilMs)}`;
-			const models = [...state.models].flatMap(([modelId, hold]) => this.live(hold) ? [`${modelId} hit ${hold.reason}, ready ${formatResetTimestamp(hold.untilMs)}`] : []);
+			if (whole) return `${account.name}${who}: on hold until ${formatResetTimestamp(whole.untilMs)} (hit ${whole.reason})`;
+			const models = [...state.models].flatMap(([modelId, hold]) => this.live(hold) ? [`${modelId} until ${formatResetTimestamp(hold.untilMs)} (hit ${hold.reason})`] : []);
 			const used = this.currentUsage(account.name).map((window) => `${window.label} ${Math.round(window.utilization)}% used`);
 			return `${account.name}${who}: ready${used.length > 0 ? ` (${used.join(", ")})` : ""}${models.length > 0 ? `, except ${models.join("; ")}` : ""}`;
 		});
@@ -204,21 +208,20 @@ export class AccountPool implements ClaudeAccountRouter {
 	/** The ready account a conversation without a usable one takes. */
 	private pick(ready: (name: string) => boolean): string | undefined {
 		const candidates = this.accounts.filter((account) => ready(account.name));
-		if (this.mode === "primary-first") return candidates[0]?.name;
+		if (this.mode === "primary-first" || candidates.length === 0) return candidates[0]?.name;
 		const fullness = (name: string) => Math.max(0, ...this.currentUsage(name).map((window) => window.utilization));
 		// Strictly less, so ties (and accounts with no usage known yet) keep list order.
-		return candidates.reduce<ConfiguredAccount | undefined>((best, account) => best === undefined || fullness(account.name) < fullness(best.name) ? account : best, undefined)?.name;
+		return candidates.reduce((best, account) => fullness(account.name) < fullness(best.name) ? account : best).name;
 	}
 
-	/** The reported usage windows that have not reset since. */
 	private currentUsage(name: string): UsageWindow[] {
 		return (this.stateOf(name).usage ?? []).filter((window) => window.resetsAtMs === undefined || window.resetsAtMs > this.now());
 	}
 
 	private route(name: string): ClaudeAccountRoute {
-		const account = this.accounts.find((candidate) => candidate.name === name);
-		if (!account) throw new Error(`pi-claude-bridge: unknown account ${name}`);
-		return { profileId: account.name, label: account.name, configDir: childConfigDir(account.configDir) };
+		const route = this.resolveProfile(name);
+		if (!route) throw new Error(`pi-claude-bridge: unknown account ${name}`);
+		return route;
 	}
 
 	private pin(sessionId: string | undefined, name: string): void {
@@ -275,8 +278,8 @@ let testRouter: ClaudeAccountRouter | undefined;
 export function resolveClaudeAccountRouter(): ClaudeAccountRouter | undefined {
 	if (testRouter) return testRouter;
 	const provider = loadConfig(process.cwd()).provider;
-	const accounts = provider?.accounts;
-	if (!accounts) return undefined;
+	if (!provider?.accounts) return undefined;
+	const { accounts } = provider;
 	const host = globalThis as Record<symbol, unknown>;
 	const memories = (host[POOLS_KEY] ??= new Map<string, PoolMemory>()) as Map<string, PoolMemory>;
 	const key = JSON.stringify(accounts);
@@ -285,7 +288,7 @@ export function resolveClaudeAccountRouter(): ClaudeAccountRouter | undefined {
 		memory = emptyMemory();
 		memories.set(key, memory);
 	}
-	return new AccountPool(accounts, { mode: provider?.accountMode, memory });
+	return new AccountPool(accounts, { mode: provider.accountMode, memory });
 }
 
 export function __testSetAccountRouter(router: ClaudeAccountRouter | undefined): void {

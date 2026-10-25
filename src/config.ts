@@ -91,8 +91,9 @@ export interface Config {
 		/**
 		 * Claude subscription accounts to switch between. Each is a Claude Code
 		 * login folder (`CLAUDE_CONFIG_DIR`). A conversation stays on its
-		 * account until that account hits a limit or fails; then it moves to
-		 * another ready one, picked by `accountMode` (src/account-pool.ts).
+		 * account until that account hits a limit or fails, or the conversation
+		 * sits idle past the prompt cache's hour; then `accountMode` picks again
+		 * (src/account-pool.ts).
 		 * Resolved from USER-scope config only: a project could otherwise point
 		 * requests at another login.
 		 */
@@ -446,7 +447,7 @@ function normalizeAccounts(value: unknown): ConfiguredAccount[] | undefined {
 			debug(`config: ignoring provider.accounts entry ${JSON.stringify(entry)}`);
 			continue;
 		}
-		accounts.push({ name, configDir: resolve(dir === "~" || dir.startsWith("~/") ? join(homedir(), dir.slice(1)) : dir) });
+		accounts.push({ name, configDir: resolve(expandHome(dir)) });
 	}
 	return accounts.length > 0 ? accounts : undefined;
 }

@@ -60,7 +60,6 @@ function makeRouter(observed, options = {}) {
 		{ profileId: "b", label: "account-b", configDir: "/profiles/b" },
 	];
 	return {
-		version: 1,
 		acquire(input) {
 			observed.acquires.push(input);
 			if (options.unavailable) {
@@ -1135,7 +1134,7 @@ describe("stream-independent metadata capture (C3)", () => {
 	});
 });
 
-describe("router callback safety (C5/C7)", () => {
+describe("rate limit bookkeeping", () => {
 	it("counts a rejected rate limit once when the iterator then throws", async () => {
 		// The SDK rejects the rate limit as an event and THEN throws out of the
 		// iterator. Re-classifying the thrown error lost rateLimitInfo, so
@@ -1170,22 +1169,5 @@ describe("router callback safety (C5/C7)", () => {
 		assert.equal(observed.rateLimits.length, 1, "recordRateLimit exactly once");
 		assert.deepEqual(observed.failures, [], "recordFailure must not double-count the same rejection");
 		assert.ok(textEvents(events).includes("rotated-after-throw"));
-	});
-
-	it("a throwing recordSuccess cannot fail a delivered turn", async () => {
-		const observed = observedState();
-		const router = makeRouter(observed);
-		router.recordSuccess = () => { throw new Error("telemetry exploded"); };
-		__testSetAccountRouter(router);
-		__testSetSdkQueryFactory(() => fakeSdkQuery([
-			{ type: "system", subtype: "init", session_id: "session-a" },
-			...STREAMED_TEXT("delivered"),
-			{ type: "result", subtype: "success", result: "delivered" },
-		], "a", observedState()));
-
-		const events = await collect(streamClaudeAgentSdk(model, context, { sessionId: "throwing-success" }));
-		assert.deepEqual(textEvents(events), ["delivered"]);
-		assert.equal(events.filter((event) => event.type === "error").length, 0, "no error after a throwing telemetry callback");
-		assert.equal(events.filter((event) => event.type === "done").length, 1);
 	});
 });
