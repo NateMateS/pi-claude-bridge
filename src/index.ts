@@ -382,11 +382,19 @@ function streamRequestInLane(
 	};
 	let account: ClaudeAccountRoute | undefined;
 	if (router) {
+		let lastReplyAtMs: number | undefined;
+		for (let i = context.messages.length - 1; i >= 0; i--) {
+			const message = context.messages[i];
+			if (message.role !== "assistant") continue;
+			lastReplyAtMs = message.timestamp;
+			break;
+		}
 		try {
 			account = router.acquire({
 				modelId: model.id,
 				sessionId: options?.sessionId,
 				lastProfileId: getSharedSession()?.accountProfileId,
+				lastReplyAtMs,
 				excludedProfileIds: [...rotationState.excludedProfileIds],
 				forceRerank: rotationState.attempts > 0,
 				reason: rotationState.attempts > 0 ? "automatic-failover" : undefined,

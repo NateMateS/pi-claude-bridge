@@ -26,6 +26,9 @@ const ACCOUNT_WIDE_LIMITS = new Set(["five_hour", "seven_day", "overage", "seven
 const UNKNOWN_RESET_MS = 60 * 60_000;
 const LOGIN_PROBLEM_MS = 60 * 60_000;
 const TRANSIENT_PROBLEM_MS = 2 * 60_000;
+// Claude Code caches a subscription's prompt for an hour; past that, moving a
+// conversation costs nothing its next request would not pay anyway.
+const CACHE_LIFETIME_MS = 60 * 60_000;
 
 interface Hold {
 	untilMs: number;
@@ -54,8 +57,9 @@ interface UsageWindow {
  *  copy picks it up with its own code. */
 interface PoolMemory {
 	state: Map<string, AccountState>;
-	/** Pi session id → the account its conversation is on. */
-	pins: Map<string, string>;
+	/** Pi session id → the account its conversation is on, and when the pool
+	 *  last sent it there or saw a request there finish. */
+	pins: Map<string, { name: string; atMs: number }>;
 	/** Holds already announced, so each one is told once. */
 	announced: WeakSet<Hold>;
 }
@@ -68,7 +72,7 @@ export class AccountPool implements ClaudeAccountRouter {
 	readonly accounts: readonly ConfiguredAccount[];
 	readonly mode: AccountMode;
 	private readonly state: Map<string, AccountState>;
-	private readonly pins: Map<string, string>;
+	private readonly pins: Map<string, { name: string; atMs: number }>;
 	private readonly announced: WeakSet<Hold>;
 	private readonly now: () => number;
 
@@ -83,17 +87,25 @@ export class AccountPool implements ClaudeAccountRouter {
 		for (const account of accounts) if (!this.state.has(account.name)) this.state.set(account.name, { models: new Map() });
 	}
 
-	acquire(input: { modelId: string; sessionId?: string; lastProfileId?: string; excludedProfileIds?: string[] }): ClaudeAccountRoute {
+	acquire(input: { modelId: string; sessionId?: string; lastProfileId?: string; lastReplyAtMs?: number; excludedProfileIds?: string[] }): ClaudeAccountRoute {
 		const excluded = new Set(input.excludedProfileIds ?? []);
 		const usable = (name: string, modelId: string) => !excluded.has(name) && this.holdOn(name, modelId) === undefined;
 		const remembered = input.lastProfileId !== undefined && this.state.has(input.lastProfileId) ? input.lastProfileId : undefined;
-		const pinned = (input.sessionId === undefined ? undefined : this.pins.get(input.sessionId)) ?? remembered;
+		const pin = input.sessionId === undefined ? undefined : this.pins.get(input.sessionId);
+		const previous = pin?.name ?? remembered;
+		// An idle conversation's cache has expired, so it picks like a new one.
+		// The pool's own time covers what the history's reply start misses: a
+		// long reply, a retry (same history), a return to an older branch.
+		const idle = input.lastReplyAtMs !== undefined
+			&& this.now() - Math.max(input.lastReplyAtMs, pin?.atMs ?? 0) >= CACHE_LIFETIME_MS;
+		const pinned = idle ? undefined : previous;
 		const chosen = pinned !== undefined && usable(pinned, input.modelId)
 			? pinned
 			: this.pick((name) => usable(name, input.modelId));
 		if (chosen !== undefined) {
+			if (idle && previous !== undefined && previous !== chosen) debug(`accounts: ${input.sessionId ?? "a conversation"} idle past the cache lifetime, ${previous} -> ${chosen}`);
 			this.pin(input.sessionId, chosen);
-			this.announceSwitch(pinned ?? this.accounts[0].name, chosen, input.modelId);
+			this.announceSwitch(previous ?? this.accounts[0].name, chosen, input.modelId);
 			return this.route(chosen);
 		}
 		// Every account is holding Fable: its fallback model before giving up.
@@ -165,7 +177,7 @@ export class AccountPool implements ClaudeAccountRouter {
 	}
 
 	current(modelId: string, sessionId?: string): ClaudeAccountRoute | undefined {
-		const pinned = sessionId === undefined ? undefined : this.pins.get(sessionId);
+		const pinned = sessionId === undefined ? undefined : this.pins.get(sessionId)?.name;
 		if (pinned !== undefined && this.holdOn(pinned, modelId) === undefined) return this.route(pinned);
 		const ready = this.pick((name) => this.holdOn(name, modelId) === undefined);
 		return ready === undefined ? undefined : this.route(ready);
@@ -210,7 +222,7 @@ export class AccountPool implements ClaudeAccountRouter {
 	}
 
 	private pin(sessionId: string | undefined, name: string): void {
-		if (sessionId !== undefined) this.pins.set(sessionId, name);
+		if (sessionId !== undefined) this.pins.set(sessionId, { name, atMs: this.now() });
 	}
 
 	private stateOf(name: string): AccountState {
@@ -254,7 +266,8 @@ function childConfigDir(configDir: string): string | undefined {
 
 // Process-wide, keyed by the configured accounts: holds and conversation pins
 // survive a /reload, whose new module copy reads the same memory.
-const POOLS_KEY = Symbol.for("pi-claude-bridge.account-pool-memory.v1");
+// v2: pins carry a time; a /reload must not read v1's plain names.
+const POOLS_KEY = Symbol.for("pi-claude-bridge.account-pool-memory.v2");
 let testRouter: ClaudeAccountRouter | undefined;
 
 /** The account router for this process: the pool of the user's configured

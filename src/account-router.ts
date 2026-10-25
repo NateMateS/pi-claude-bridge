@@ -33,6 +33,9 @@ export interface ClaudeAccountRouter {
 		 *  record: where the conversation stays when the router has not seen it
 		 *  yet in this process (after a Pi restart). */
 		lastProfileId?: string;
+		/** When the conversation's newest reply started. An hour later its
+		 *  prompt cache has expired, so the router may pick its account anew. */
+		lastReplyAtMs?: number;
 		excludedProfileIds?: string[];
 		forceRerank?: boolean;
 		reason?: string;

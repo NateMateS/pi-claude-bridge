@@ -6,6 +6,10 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ### Added
 
+- **A conversation that moved to another Claude account can move back.**
+  - **Before:** once a limit moved a conversation to another account, it stayed there for good, so in `primary-first` mode the backup account kept doing the main work long after the first account's limit had reset.
+  - **Now:** after an hour without a reply, when Claude's prompt cache has expired anyway, the conversation's next message picks an account the way a new conversation does, so moving costs nothing.
+
 - **Several Claude accounts now fill up evenly by default.**
   - **Before:** every new conversation started on the first listed account, so it hit its limits while the others sat unused.
   - **Now:** a new conversation starts on the ready account with the most of its 5-hour and weekly limits left, as Claude Code last reported them, and stays there. `"accountMode": "primary-first"` keeps the old order, for when the later accounts should stay free as a backup. `/pi-claude` shows how much of each limit every account has used. Reading that usage no longer makes Claude Code scan the last seven days of transcripts on every request.

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
 
 import { AccountPool } from "../src/account-pool.ts";
 import { claudeChildEnv } from "../src/account-router.ts";
@@ -153,6 +153,31 @@ describe("switching between Claude accounts", () => {
 		const { pool: accounts } = pool();
 		assert.equal(accounts.acquire({ modelId: OPUS, sessionId: "a", excludedProfileIds: ["max-1"] }).profileId, "max-2");
 	});
+
+	it("moves a conversation that moved away back to the first account once it has been idle an hour", () => {
+		const { clock, pool: accounts } = pool();
+		accounts.recordRateLimit("max-1", limit("five_hour", clock.now + HOUR), OPUS);
+		assert.equal(accounts.acquire({ modelId: OPUS, sessionId: "a" }).profileId, "max-2");
+		clock.now += 2 * HOUR;
+		assert.equal(accounts.acquire({ modelId: OPUS, sessionId: "a", lastReplyAtMs: clock.now - HOUR + 60_000 }).profileId, "max-2", "59 minutes idle: its cache is still warm");
+		clock.now += 2 * HOUR;
+		assert.equal(accounts.acquire({ modelId: OPUS, sessionId: "a", lastReplyAtMs: clock.now - HOUR }).profileId, "max-1");
+		assert.equal(accounts.acquire({ modelId: OPUS, sessionId: "a" }).profileId, "max-1", "and stays there");
+	});
+
+	it("keeps an idle-looking conversation where the pool sent a request less than an hour ago", () => {
+		const { clock, pool: accounts } = pool("balanced");
+		accounts.recordUsage("max-1", usage(20, 0, clock.now + 10 * HOUR));
+		accounts.recordUsage("max-2", usage(30, 0, clock.now + 10 * HOUR));
+		accounts.recordSuccess("max-2", "a");
+		clock.now += 2 * HOUR;
+		// Pi retries a failed request with the same history, so its last reply stays old.
+		const lastReplyAtMs = clock.now - 2 * HOUR;
+		assert.equal(accounts.acquire({ modelId: OPUS, sessionId: "a", lastReplyAtMs }).profileId, "max-1", "idle: picks like a new conversation");
+		accounts.recordUsage("max-1", usage(40, 0, clock.now + 10 * HOUR));
+		clock.now += 5000;
+		assert.equal(accounts.acquire({ modelId: OPUS, sessionId: "a", lastReplyAtMs }).profileId, "max-1", "the retry stays on the cache it just wrote");
+	});
 });
 
 describe("provider.accounts on a real request", () => {
@@ -270,5 +295,41 @@ describe("provider.accounts on a real request", () => {
 		await collect(streamClaudeAgentSdk(model, opening, { sessionId: "pi-balanced-2" }));
 		assert.deepEqual(configDirs, [first, second], "max-1 reported 80% of its 5-hour window used");
 		assert.deepEqual(usageCalls[0], { skipBehaviors: true }, "no seven-day transcript scan per request");
+	});
+
+	it("moves a conversation back to the first account when its last reply is an hour old", async () => {
+		const first = join(agentDir, "idle-1");
+		const second = join(agentDir, "idle-2");
+		writeFileSync(join(agentDir, "claude-bridge.json"), JSON.stringify({ provider: { accountMode: "primary-first", accounts: [
+			{ name: "max-1", configDir: first },
+			{ name: "max-2", configDir: second },
+		] } }));
+		const configDirs = [];
+		__testSetSdkQueryFactory(({ options }) => {
+			configDirs.push(options.env.CLAUDE_CONFIG_DIR);
+			const rejected = configDirs.length === 1;
+			const query = fakeQuery(async function* () {
+				yield { type: "system", subtype: "init", session_id: `idle-on-${configDirs.length}` };
+				// A limit that has already reset by the next turn.
+				if (rejected) yield { type: "rate_limit_event", rate_limit_info: limit("five_hour", Date.now() - 1000) };
+				yield { type: "result", subtype: "success", result: "ok" };
+			});
+			return Object.assign(query, { accountInfo: async () => ({}), usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => ({}) });
+		});
+		const opening = [{ role: "system", content: "test system prompt", timestamp: 0 }, { role: "user", content: "hello", timestamp: 1 }];
+		await collect(streamClaudeAgentSdk(model, { messages: opening }, { sessionId: "pi-idle" }));
+		assert.deepEqual(configDirs, [first, second], "max-1 rejected the first turn");
+		const reply = (timestamp) => ({ role: "assistant", content: [{ type: "text", text: "ok" }], api: "anthropic-messages", provider: "pi-claude", model: model.id, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "stop", timestamp });
+		const turn = (replyAt) => ({ messages: [...opening, reply(replyAt), { role: "user", content: "again", timestamp: Date.now() }] });
+		await collect(streamClaudeAgentSdk(model, turn(Date.now() - 5 * 60_000), { sessionId: "pi-idle" }));
+		assert.equal(configDirs.at(-1), second, "a warm cache keeps it on max-2");
+		const lastReplyAt = Date.now();
+		mock.timers.enable({ apis: ["Date"], now: lastReplyAt + HOUR + 60_000 });
+		try {
+			await collect(streamClaudeAgentSdk(model, turn(lastReplyAt), { sessionId: "pi-idle" }));
+		} finally {
+			mock.timers.reset();
+		}
+		assert.equal(configDirs.at(-1), first, "an hour later its cache has expired");
 	});
 });
