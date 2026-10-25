@@ -1,11 +1,16 @@
-// Claude 5 models send the short notes they write to the user between tool
-// calls as signed thinking blocks of their own. Under the summarized thinking
-// display the bridge requests (query-options.ts), nothing in a block's text
-// tells such a note from reasoning. The block's kind is in its signature: a
+// Claude 5 models can write to the user between tool calls in a way the API
+// does not return verbatim: it sends a signed thinking block holding the
+// server's summary of that prose (Claude Code's schema calls these "server
+// summaries of the prose between tool calls"). Code blocks and exact wording
+// in that prose are lost. No display Claude Code 2.1.284 requests returns the
+// original: --thinking-display summarized gets a summary, and omitted makes
+// Claude Code ask the API for display "updates", which also gets one (empty
+// only with CLAUDE_CODE_THINKING_DISPLAY_UPDATES=0). Nothing in a block's text
+// tells such a summary from reasoning. The block's kind is in its signature: a
 // base64 protobuf message whose field 2 holds a message, whose field 1 holds a
 // message, whose field 8 names the kind ("narration" for a note, "thinking"
-// for reasoning). Claude Code reads the same field for its own display; no SDK
-// field exposes it.
+// for reasoning). Claude Code reads the same field and labels the block
+// "summarized"; no SDK field exposes it.
 //
 // The bridge shows a narration block to Pi as a text block that keeps the
 // signature in `textSignature`, and turns it back into the signed thinking
