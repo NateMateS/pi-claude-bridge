@@ -39,26 +39,20 @@ export { __testSetSdkQueryFactory } from "./sdk-query.ts";
 
 // --- Constants ---
 
-// Two process-global tokens govern provider registration across module reloads.
-// Extensions like pi-subagents spawn a subagent that loads THIS module again as
-// a fresh (non-primary) instance. Two failure modes must be prevented:
-//   (1) a subagent's registerProvider() overwriting the parent's `streamSimple`
-//       in the shared ModelRegistry — the parent would then deliver tool results
-//       through the subagent's empty-state streamSimple and break tool pairing;
-//   (2) a subagent STEALING registration ownership: if the parent loaded
-//       uncredentialed and the user logged in mid-session, a later subagent load
-//       would see credentialed + no-owner and claim ownership + register ITS
-//       streamSimple, split-braining the shared session/ctx.
+// Two process-global tokens govern provider registration. An in-process
+// subagent loads THIS module again as a fresh instance, and must neither
+//   (1) overwrite the parent's `streamSimple` in the shared ModelRegistry (the
+//       parent would deliver tool results to the child's empty state), nor
+//   (2) take over registration (a parent that loaded uncredentialed would lose
+//       ownership to a child loaded after login).
 //
-// PRIMARY_INSTANCE_KEY — claimed UNCONDITIONALLY (regardless of credentials) by
-// the first-loaded module instance. ONLY the primary instance may ever
-// register, unregister, or claim the stream guard. Non-primary instances
-// (subagents) always no-op. This is the authority token; it closes (2).
+// PRIMARY_INSTANCE_KEY: claimed unconditionally by the first-loaded instance.
+// Only the primary may register, unregister or claim the stream guard; other
+// instances no-op. Closes (2).
 //
-// ACTIVE_STREAM_SIMPLE_KEY — holds the registered instance's `streamSimple`.
-// Only the primary claims it, and only while a registration is live. It doubles
-// as the "already registered" flag (guard === our streamSimple) and the routing
-// target for reentrant subagent calls; it closes (1).
+// ACTIVE_STREAM_SIMPLE_KEY: the registered instance's `streamSimple`, claimed
+// by the primary while a registration is live. It is the "already registered"
+// flag and the routing target for reentrant subagent calls. Closes (1).
 //
 // Both are released on session_shutdown (incl. /reload) by releaseProviderTokens
 // so the next module load starts clean. See applyProviderRegistration for the

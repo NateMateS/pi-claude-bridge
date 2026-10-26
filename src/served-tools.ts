@@ -1,63 +1,47 @@
 // The query's MCP tool server, kept in step with Pi's active tools.
 //
 // A Pi extension can change the active tool set from inside a tool call
-// (`subagents_enable`, pi-web-access's `web_enable` call pi.setActiveTools).
-// One Claude Code query spans the whole turn, so tools registered only at query
-// start would stay invisible to the model until the next user prompt. The
-// server therefore registers tools on the live McpServer instance, whose
-// registerTool/remove send notifications/tools/list_changed, and CC re-lists.
+// (`pi.setActiveTools`). One Claude Code query spans the whole turn, so the
+// server registers tools on the live McpServer, whose registerTool/remove send
+// notifications/tools/list_changed, and CC re-lists.
 //
-// CC builds the model's next request as soon as a tool result lands, and it
-// applies a re-list asynchronously, so a result delivered right after the
-// notification goes out with the OLD tool set (measured against CC 2.1.283:
-// 0/5 without a hold, 5/5 with it). `update` therefore resolves only once CC
-// has fetched tools/list, capped at RELIST_TIMEOUT_MS.
+// CC builds the next model request as soon as a tool result lands and applies
+// a re-list asynchronously, so `update` resolves only once CC has fetched
+// tools/list (capped at RELIST_TIMEOUT_MS); otherwise the next request goes out
+// with the old tool set.
 //
-// A tool Pi deactivates is WITHDRAWN, not removed: it disappears from
-// tools/list but stays registered. Claude Code may invoke the MCP handler of a
-// call Pi already executed after Pi's callback (the result then waits in the
-// queue), and the SDK's call handler answers `Tool … not found` for an
-// unregistered name before ours runs, which would replace the real output. A
-// genuinely new call under a withdrawn name has no recorded tool_use to claim
-// (the name no longer maps to Pi), so the handler rejects it.
+// A tool Pi deactivates is WITHDRAWN, not removed: it leaves tools/list but
+// stays registered. CC may invoke the handler of a call Pi already executed
+// after Pi's callback, and the SDK answers `Tool … not found` for an
+// unregistered name before our handler runs, replacing the real output. A new
+// call under a withdrawn name has no tool_use to claim, so the handler rejects
+// it.
 //
-// For the same reason a changed declaration (same name, new schema) is
-// POSTPONED while the tool has a call Claude already issued whose MCP
-// invocation has not arrived: the SDK validates that invocation against the
-// registered schema before our handler runs, and the new schema may reject the
-// old arguments. Claude Code cannot send another model request until that
-// invocation is answered, so applying the redefinition when it arrives
-// (retryDeferred, with the result held for the re-list) still gives the next
-// request the new schema.
+// A changed declaration (same name, new schema) is POSTPONED while the tool has
+// an issued call whose MCP invocation has not arrived, because the SDK checks
+// that invocation against the registered schema. CC cannot send another model
+// request until the invocation is answered, so applying the redefinition then
+// (retryDeferred, result held for the re-list) still reaches the next request.
+// Registered inputs are pass-through (see "Schemas"), so today the SDK rejects
+// no arguments; the postponement remains as the guard for any SDK-level
+// rejection, such as a malformed request. Such a call finishes without reaching
+// our handler, so `callFinished` retires its id once the SDK has answered (CC
+// tags every tools/call with its tool_use id, `_meta` key
+// CLAUDE_CODE_TOOL_USE_ID); untagged, the id retires at the call's tool_result
+// (consume-query.ts).
 //
-// A call can also finish without reaching our handler: the SDK rejects
-// arguments that fail the registered schema before the handler runs. Claude
-// Code tags every tools/call with its tool_use id (`_meta` key
-// CLAUDE_CODE_TOOL_USE_ID), so once the SDK has answered a call, `callFinished`
-// retires that id and the postponed redefinition applies before the answer
-// goes back, still ahead of the next model request. Without the tag, the
-// bridge retires the id when Claude Code reports the call's tool_result
-// (consume-query.ts), which bounds the postponement to that call's lifetime.
-// (Registered inputs are now pass-through, see "Schemas" below, so today the
-// SDK rejects no arguments; the postponement and `callFinished` remain as the
-// guard for any SDK-level rejection, such as a malformed request.)
+// Every tool is registered under its MCP alias (mcpToolAliases); everything
+// else here, including the hooks and `names`/`serves`, speaks Pi's tool names.
+// A tool keeps its alias for the whole query, and a tool added mid-query never
+// takes an alias another registration holds (a late invocation under it must
+// reach the tool Claude called).
 //
-// Every tool is registered under its MCP alias (mcpToolAliases), the name
-// Claude Code can call it by; everything else here, including the hooks and
-// `names`/`serves`, speaks Pi's tool names.
-// A tool keeps its alias for the whole query, withdrawn or redefined, and a tool
-// added mid-query never takes an alias another registration holds (a late
-// invocation under it must reach the tool Claude called), so the newcomer may
-// be served under a different alias than a fresh query would give it.
-//
-// Schemas: Pi validates every tool call against the tool's full JSON Schema
-// (pi-agent-core's validateToolArguments) and returns a failure to the model as
-// the tool result, so Pi is the one validation authority. The SDK's
-// registerTool only takes Zod, and converting JSON Schema to Zod lost $ref,
-// unions, nullable types, integer and most constraints. So each tool is
-// registered with a Zod input that accepts any object and changes nothing
-// (PASS_THROUGH_INPUT), and tools/list advertises the tool's own schema
-// (advertisedInputSchema) instead of the SDK's rendering of that Zod input.
+// Schemas: Pi validates every call against the tool's full JSON Schema and
+// returns a failure to the model, so Pi is the one validation authority. The
+// SDK's registerTool takes only Zod, and JSON Schema to Zod loses $ref, unions,
+// nullable, integer and most constraints. So each tool registers a pass-through
+// Zod input (PASS_THROUGH_INPUT), and tools/list advertises the tool's own
+// schema (advertisedInputSchema).
 
 import { createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
 import type { Tool } from "@earendil-works/pi-ai";

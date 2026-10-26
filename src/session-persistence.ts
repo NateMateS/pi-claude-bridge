@@ -60,18 +60,13 @@ function shortHash(text: string): string {
 /** Identity anchor for a pi conversation, encoded component-wise as
  *  `u:<12hex>` (short sha256 of the FIRST user message's normalized text) or
  *  `u:<12hex>|a:<12hex>` (plus the FIRST assistant message's normalized text
- *  once the conversation has one with any text). The opening messages are the
- *  stable elements of a pi history — later messages get appended, compacted,
- *  or tree-navigated (all of which set needsRebuild), but the first user/
- *  assistant pair survives for the session's lifetime. The two-component form
- *  exists because a first USER message alone is a weak anchor: unrelated
- *  conversations routinely open with identical text ("continue"), and a
- *  same-opener foreign context shaped to align with the cursor would REUSE
- *  across genuinely different histories. Returns undefined when the context
- *  has no user message or its text normalizes to empty (image-only) —
- *  identity unknown, callers must fail open to the pre-fingerprint behavior,
- *  never treat it as a mismatch. Distinct from fingerprintMessages below,
- *  which hashes a cursor slice for restore integrity. */
+ *  once the conversation has one with any text). The opening pair survives
+ *  for the session's lifetime, while later messages get appended, compacted
+ *  or tree-navigated. A first user message alone is a weak anchor, since
+ *  unrelated conversations often open with the same text ("continue").
+ *  Undefined when the context has no user text (image-only): identity
+ *  unknown, and callers fail open, never treating it as a mismatch. Distinct
+ *  from fingerprintMessages below, which hashes a cursor slice. */
 export function conversationFingerprint(messages: Context["messages"]): string | undefined {
 	const firstUser = messages.find((message) => (message as { role?: string }).role === "user");
 	if (!firstUser) return undefined;
@@ -664,49 +659,28 @@ function markTranscriptWrittenElsewhere(account: AccountSessionScope | undefined
 	setSharedSession({ ...record, needsRebuild: true, rebuildReason: "transcript-written", inherited: true });
 }
 
-// Two semantic paths:
-//   REUSE — pi's history is in sync with the existing sharedSession, drifted
-//     only by an optional trailing assistant message (the final-assistant pi
-//     appends after streamSimple returns, which CC's own persisted session
-//     already has) plus an unbounded trailing run of user messages delivered
-//     together by pi (steer-queue drain, followUpMode="all"). The whole user
-//     run becomes this query's prompt. The unbounded run is safe because
-//     promptStart can never land on a user message Claude already persisted:
-//     Claude owns [0, cursor), promptStart starts at the cursor and only ever
-//     advances (past the one optional assistant), so everything from
-//     promptStart on is uncaptured input. Returns the existing sessionId. Keeps CC's
-//     prompt cache warm.
-//     The count check alone cannot see a same-length rewrite of the history
-//     Claude holds, so REUSE also requires the record's history digest to
-//     match Pi's messages before the cursor (a history-rewritten rebuild otherwise; see
-//     history-digest.ts for what the digest covers and ignores).
-//   REBUILD — no session yet, or pi's history has diverged (non-trailing
-//     missed messages, e.g. another provider took a turn). Wipes the existing
-//     session file (if any) and writes a fresh one containing all prior
-//     messages, reusing the same sessionId across rebuilds so UUIDs stay
-//     stable for the lifetime of pi's session.
-//   FORKED REBUILD — a same-account rebuild whose old transcript
-//     still holds a prefix of Pi's history with equal content. The new
-//     session starts as Claude Code's own records for that prefix (forked
-//     with the SDK under a new id, native-fork.ts) and only Pi's messages
-//     after it are imported, so the next request repeats the bytes Claude
-//     Code sent before and reads them from the prompt cache. A full import
-//     cannot: Claude Code's requests carry attachments and result forms that
-//     never reach Pi. Forking awaits the SDK, so this path alone returns a
-//     promise; every other path stays synchronous.
-//
-// Why a full rebuild rather than patching:
-//   Injecting deltas into an existing session creates a branch that CC's
-//   --resume doesn't follow. A complete overwrite at the same path is simpler
-//   and correct.
-//
-// Why reuse the sessionId across full rebuilds:
-//   CC re-reads the JSONL on every --resume call — no in-process UUID
-//   caching, even when CC had appended its own tool_use/tool_result records
-//   between rebuilds. Preserving the UUID means stable log correlation across
-//   provider switches and no orphaned session files.
-//   A forked rebuild takes the fork's new id instead; on the preserved-id
-//   path it deletes the old file once the new one is written and verified.
+// Three paths:
+//   REUSE — Pi's history matches the sharedSession up to the cursor, followed
+//     only by an optional assistant message (the final reply Pi appends, which
+//     CC already persisted) and a run of user messages Pi delivered together
+//     (steer drain, followUpMode="all"). The user run becomes this query's
+//     prompt; Claude owns [0, cursor) and the prompt starts at or after it, so
+//     it is all new input. Keeps CC's prompt cache warm. A count check cannot
+//     see a same-length rewrite, so REUSE also needs the record's history
+//     digest to match (history-digest.ts).
+//   REBUILD — no session yet, or Pi's history diverged (another provider took
+//     a turn). Overwrites the session file with all prior messages under the
+//     same sessionId: injecting deltas would create a branch CC's --resume
+//     does not follow, and CC re-reads the JSONL on every --resume, so a
+//     stable id is safe and keeps logs correlated.
+//   FORKED REBUILD — a same-account rebuild whose old transcript still holds a
+//     prefix of Pi's history with equal content. The new session starts as CC's
+//     own records for that prefix (forked under a new id, native-fork.ts) and
+//     only later messages are imported, so the next request repeats bytes CC
+//     sent before and hits the prompt cache; a full import cannot, since CC's
+//     requests carry attachments and result forms that never reach Pi. Forking
+//     awaits the SDK, so only this path returns a promise. On the preserved-id
+//     path it deletes the old file once the new one is written and verified.
 export function syncSharedSession(
 	messages: Context["messages"],
 	cwd: string,
@@ -736,32 +710,21 @@ export function syncSharedSession(
 	// The reason the record was marked for rebuild, if it was (bridge-state.ts).
 	const mark = sharedSession?.needsRebuild ? sharedSession.rebuildReason ?? "unrecorded" : undefined;
 
-	// FOREIGN-CONVERSATION guard. A subagent-shaped query
-	// arriving while the parent is IDLE finds no running query to join, so it
-	// can land here. Without an identity check its short foreign context takes
-	// the REBUILD path — rewriting the PARENT's session file from foreign
-	// history — and its completion swaps the parent's record for the child's.
-	// A conversation-fingerprint mismatch is that identity signal: run the query
-	// as a clean one-shot (no resume, prompt is the trailing message) and leave
-	// the record completely alone. Two deliberate limits keep misclassification
-	// self-healing instead of sticky:
-	//   - needsRebuild is a carve-out: pi just mutated its history out from
-	//     under us (compact, tree-nav, abort recovery), so the next outermost
-	//     context is authoritative for THIS conversation even if its anchor
-	//     moved — it must reach REBUILD, not be shunted into a one-shot.
-	//   - Length monotonicity (the issue's second signal): a real conversation
-	//     only grows, so a context LONGER than what the record's cursor covers
-	//     can be the recorded conversation while a mismatching shorter one
-	//     cannot. Should a foreign fingerprint ever capture the record (legacy
-	//     no-fingerprint records still rebuild, below), the parent's longer
-	//     context falls through to REBUILD and reclaims it in one turn — a
-	//     mismatch-always-one-shot rule would instead degrade every subsequent
-	//     parent turn to a historyless one-shot with no recovery.
-	// Either fingerprint being unknown (no user message, image-only opener,
-	// pre-3.1.1 record) fails open to the pre-fingerprint behavior.
-	// The provider routes such a request to a fork lane before it gets here
-	// (requestLaneFor); this guard still covers the re-entries that skip
-	// routing (restart, account retry).
+	// FOREIGN-CONVERSATION guard. A foreign context (a subagent's, while the
+	// parent is idle) would otherwise take REBUILD and overwrite the parent's
+	// session file. On a fingerprint mismatch the query runs as a clean
+	// one-shot and the record is left alone, with two limits that keep a
+	// misclassification from sticking:
+	//   - needsRebuild: Pi just changed its history (compact, /tree, abort
+	//     recovery), so the next context belongs to this conversation even if
+	//     its anchor moved, and must reach REBUILD.
+	//   - Length: a real conversation only grows, so a context LONGER than the
+	//     record's cursor may be the recorded conversation and falls through to
+	//     REBUILD, which lets the parent reclaim a record a foreign fingerprint
+	//     captured.
+	// An unknown fingerprint on either side fails open. The provider routes
+	// such requests to a fork lane first (requestLaneFor); this guard covers
+	// the re-entries that skip routing (restart, account retry).
 	if (sharedSession && incomingFingerprint && isForeignConversation(sharedSession, messages)) {
 		debug(
 			`sync foreign-conversation: fingerprint ${incomingFingerprint.slice(0, 8)} != record ${sharedSession.conversationFingerprint?.slice(0, 8)} ` +

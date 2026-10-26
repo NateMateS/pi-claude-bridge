@@ -1,22 +1,14 @@
-// --- Claude credential presence (availability honesty) ---
+// --- Claude credential presence ---
 //
-// The bridge may only advertise claude-bridge models when the machine actually
-// has Claude credentials the Claude Agent SDK can authenticate with. Otherwise
-// pi's ModelRegistry.hasConfiguredAuth() would treat the dummy `apiKey:
-// "not-used"` as "configured" and the provider would look connected while every
-// request fails at spawn time.
+// The bridge advertises its models only when Claude credentials are present;
+// otherwise Pi would treat the dummy `apiKey: "not-used"` as configured and
+// every request would fail at spawn. hasClaudeCredentials() feeds the
+// provider's auth check (native-provider.ts) and the pre-spawn fail-fast.
 //
-// This module answers one pure question: hasClaudeCredentials() — are real
-// credentials present RIGHT NOW? It feeds the provider's auth check/resolve
-// (native-provider.ts), which is how pi hides unconfigured providers' models,
-// and the pre-spawn fail-fast.
-//
-// SECURITY: this module only ever checks for the EXISTENCE of credentials — a
-// file's presence, an env var being non-empty, a settings key being a non-empty
-// string. It NEVER opens or logs `.credentials.json`, and where it must parse
-// `settings.json` (for apiKeyHelper) it reads only whether the key is a
-// non-empty string and never logs its value. Credential CONTENTS are never read
-// or logged.
+// SECURITY: only the EXISTENCE of credentials is checked (a file, a non-empty
+// env var, a non-empty settings key). `.credentials.json` is never opened, and
+// `settings.json` is parsed only to see whether apiKeyHelper is a non-empty
+// string. Credential contents are never read or logged.
 
 import { existsSync, readFileSync } from "fs";
 import { homedir, platform as osPlatform } from "os";
@@ -27,11 +19,9 @@ import { join } from "path";
  * (getClaudeDir) and Claude Code itself resolve it: an explicit
  * CLAUDE_CONFIG_DIR wins, otherwise ~/.claude.
  *
- * Deliberate divergence from cc-session-io's plain `env ?? default`: we treat a
- * SET-BUT-EMPTY/whitespace CLAUDE_CONFIG_DIR as unset and fall back to ~/.claude
- * (an empty string would otherwise resolve credential probes to the process cwd
- * root). The returned value is trimmed so downstream joins never carry stray
- * whitespace.
+ * Unlike cc-session-io's plain `env ?? default`, a set-but-blank
+ * CLAUDE_CONFIG_DIR counts as unset (an empty string would resolve probes
+ * against the cwd). The value is trimmed.
  */
 export function resolveClaudeConfigDir(env: NodeJS.ProcessEnv = process.env): string {
 	const configured = env.CLAUDE_CONFIG_DIR;
@@ -79,14 +69,10 @@ function hasApiKeyHelper(configDir: string): boolean {
  *     is never opened; written mode 0600 by `claude login`);
  *   - `settings.json` apiKeyHelper (presence only — see hasApiKeyHelper).
  *
- * PLATFORM ASYMMETRY: on macOS the `claude` CLI stores OAuth tokens in the login
- * Keychain, NOT in `.credentials.json`, so file-absence is NOT evidence of
- * logged-out and we cannot cheaply/safely probe the Keychain here. On darwin,
- * when no other signal is present, we default to credentialed=true — preserving
- * an "always available" result for Mac subscription users. Honesty
- * enforcement therefore applies on Linux/Windows, where `.credentials.json`
- * existence is an observable, truthful proxy (empirically, `claude auth logout`
- * unlinks it).
+ * On macOS the CLI keeps OAuth tokens in the login Keychain, not in
+ * `.credentials.json`, and the Keychain cannot be probed cheaply, so darwin
+ * with no other signal counts as credentialed. On Linux and Windows the file's
+ * existence is a truthful proxy (`claude auth logout` deletes it).
  */
 export function hasClaudeCredentials(
 	env: NodeJS.ProcessEnv = process.env,

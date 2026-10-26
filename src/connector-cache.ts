@@ -1,37 +1,24 @@
 // Cross-PROCESS cache of the connector inventory.
 //
-//  primes the inventory at provider registration, but the fetch takes ~1.5s
-// while the first query is built at ~0.5-0.8s, so turn 1 of a cold sidecar goes
-// out with no declarations and preserves the failure this cache prevents.
-//
-// An in-process cache cannot help the consumer that needs it most. drovr builds
-// a sidecar lazily on the first bridge round and, since their sidecars are
-// per-SESSION, each chat starts a separate cold process. The
-// cache therefore has to survive process boundaries.
+// The bridge primes the inventory at provider registration, but the fetch is
+// slower than building the first query, so a cold process's turn 1 would go
+// out with no connector declarations. Hosts that start a process per session
+// are always cold, so the cache has to survive process boundaries.
 //
 // Keyed by credential scope, because that is what selects the account: the org
 // UUID in the inventory request is ignored and only the credential decides whose
 // connectors come back. Two accounts on one host must not share a cache entry.
 //
-// Everything here is best-effort. A missing, unreadable, corrupt, stale, or
-// wrong-version cache returns undefined and the caller falls back to today's
-// behaviour — the same fail-open contract as the inventory call itself.
+// Everything here is best-effort: a missing, unreadable, corrupt, stale or
+// wrong-version cache returns undefined and the caller goes without, the same
+// fail-open contract as the inventory call.
 //
-// The ON-DISK FORMAT HAS AN EXTERNAL READER. drovr quarantines this
-// bundle to its sidecar process, so rather than calling `listAccountConnectors`
-// in-process it re-implements the reader half — path
-// `<piUserDir()>/connector-cache/<sha256(CLAUDE_CONFIG_DIR).hex[0..16]>.json`,
-// payload `{version, scope, savedAt, connectors}` where `scope` is the FULL
-// sha256 hex of the scope key (version 2; version 1 stored the raw
-// CLAUDE_CONFIG_DIR path, which is account-identifying and does not belong in
-// a state file), 7-day max age — as the "is this connector installed" half of
-// its write gate.
-//
-// That coupling fails OPEN on drift by design, so a format change degrades them
-// from two gates to one rather than breaking them. It is still worth making the
-// change knowingly: bump CACHE_VERSION so their staleness check rejects rather
-// than misreads, and say so in the changelog. `unit-connector-cache.mjs` pins
-// the path shape and payload keys.
+// The on-disk format has an external reader: a host re-implements the read
+// half (path `<piUserDir()>/connector-cache/<sha256(scope key).hex[0..16]>.json`,
+// payload `{version, scope, savedAt, connectors}` with `scope` the full sha256
+// hex of the scope key, 7-day max age). To change it, bump CACHE_VERSION so
+// their staleness check rejects rather than misreads, and say so in the
+// changelog. `unit-connector-cache.mjs` pins the path shape and payload keys.
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";

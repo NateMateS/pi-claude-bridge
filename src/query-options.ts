@@ -176,18 +176,13 @@ export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): Bu
 		? undefined
 		: fallbackModelForPrimaryModel(queryModel.id);
 
-	// Suppress claude.ai cloud MCP servers (Figma/Canva/etc. auto-discovered via OAuth
-	// when the user is logged into Anthropic). These are a separate code path from
-	// filesystem MCP and are NOT blocked by --strict-mcp-config or settingSources=undefined.
-	// The native CC binary gates them on env var ENABLE_CLAUDEAI_MCP_SERVERS: setting it
-	// to "0"/"false"/"no"/"off" makes the loader return early before any cloud fetch.
+	// ENABLE_CLAUDEAI_MCP_SERVERS: claude.ai cloud MCP servers load on their own
+	// path, which --strict-mcp-config and settingSources do not block; "0" makes
+	// the loader return before any fetch. "1" only when connectors are enabled.
 	// DISABLE_AUTO_COMPACT=1: pi owns context-management and propagates its own
 	// /compact via session_compact (see handler in the extension entry). Letting CC
 	// also autocompact would double-flush the prompt cache and races pi's
 	// threshold with CC's, including CC's anti-thrashing guard.
-	// Manual /compact in CC still works (we never invoke it).
-	// When connectors are enabled, allow claude.ai cloud MCP servers so the
-	// authenticated account's connector tools load. Default stays "0".
 	// CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0: with CLAUDE_AUTO_BACKGROUND_TASKS set,
 	// CC moves an MCP call still running after 120 s (this knob) to a background
 	// task and answers it with a placeholder. The model then ends its turn, the

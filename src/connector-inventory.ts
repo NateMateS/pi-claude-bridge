@@ -1,34 +1,18 @@
 // Deterministic enumeration of a Claude account's installed claude.ai connectors.
 //
-// The capability probe this replaces asked the MODEL to enumerate connectors via
-// ToolSearch. A search returns what the search surfaced, which is a LOWER BOUND —
-// nothing in the result distinguishes "these are the connectors" from "these are
-// the connectors the search happened to return this time". Downstream then stored
-// that lower bound as authoritative, so an account with Slack attached could
-// report an inventory without Slack and no failure signal.
+// It asks the account, not the model: a model's ToolSearch returns only what
+// the search surfaced, a lower bound. The endpoint is POST (GET returns 405),
+// and each result carries `directoryUuid` (catalog identity) and
+// `installedServerId` (this account's instance); a catalog entry without an
+// installed-server id is not installed.
 //
-// This module asks the account instead of the model. Verified live against a
-// personal claude_max org: the endpoint is POST (a GET returns 405) and each
-// result carries BOTH `directoryUuid` (the catalog identity) and
-// `installedServerId` (this account's installed instance). A marketplace catalog
-// entry has no installed-server id, which is what establishes this as the
-// INSTALLED set rather than the registry listing.
+// INSTALLED IS NOT ATTACHED. The account can list Slack while
+// `mcp__claude_ai_Slack__*` is not yet callable in the `claude` child, so an
+// inventory is necessary but not sufficient for availability; keep an
+// attach-time check on the call path.
 //
-// INSTALLED IS NOT ATTACHED. This endpoint reports what the ACCOUNT has
-// installed. It says nothing about whether a given connector's MCP server has
-// finished attaching inside the `claude` child that is about to run a turn —
-// this is a plain HTTPS call and does not consult that process at all. The two
-// are separate: the ToolSearch probe can report only what is attached, so an
-// inventory must not imply availability. They are
-// observable and can legitimately disagree: a correct `complete: true` inventory
-// can name Slack while `mcp__claude_ai_Slack__*` is not yet callable in this
-// process. Treat an inventory as NECESSARY BUT NOT SUFFICIENT for
-// availability and keep an attach-time check on the call path; do not derive
-// "can I call this tool right now" from this result.
-//
-// Because the answer comes from the account rather than a model turn, the result
-// is complete by construction — hence `complete: true` on success, and no
-// "partial" state. A failure is a failure, never an empty-but-successful list.
+// The answer comes from the account, so success is complete by construction
+// (`complete: true`, no partial state), and a failure is never an empty list.
 
 const CONNECTOR_NS_PREFIX = "mcp__claude_ai_";
 const DEFAULT_API_BASE = "https://api.anthropic.com";
@@ -53,29 +37,19 @@ export type ConnectorEntry = {
 	isAuthless?: boolean;
 };
 
-// Discriminated so a caller cannot read `connectors` without having checked `ok`.
-// `complete` is carried explicitly rather than implied: the whole defect this
-// fixes was a result that looked authoritative while being a lower bound.
-// The absent side of each variant is declared as `?: undefined` rather than
-// omitted: this package compiles with `strict: false`, where narrowing a union
-// by a boolean discriminant does not reliably filter members, so a bare
-// `{ok:true}|{ok:false}` pair makes `inventory.reason` a compile error at every
-// call site. Spelling both sides keeps the union discriminated AND readable
-// without depending on strictNullChecks-era narrowing.
+// Discriminated so a caller cannot read `connectors` without checking `ok`.
+// The absent side of each variant is spelled `?: undefined` because under
+// `strict: false` a boolean discriminant does not reliably narrow, and a bare
+// `{ok:true}|{ok:false}` makes `inventory.reason` a compile error.
 export type ConnectorInventory =
 	| { ok: true; complete: true; connectors: ConnectorEntry[]; reason?: undefined }
 	| { ok: false; complete: false; connectors?: undefined; reason: string };
 
-// SCOPING IS BY TOKEN, NOT BY ORG. Verified live: the org UUID in the path is
-// ignored — an all-zero UUID and the literal string "not-a-uuid" both returned
-// the bearer token's own account, identically to the real org. A multi-account
-// host therefore CANNOT select an account by passing its organizationUuid; the
-// only thing that selects an account is which credential the token came from
-// (i.e. which CLAUDE_CONFIG_DIR was read). Getting that wrong yields a
-// confident, well-formed answer for the WRONG account.
-//
-// The real UUID is still sent rather than a placeholder, so the call keeps
-// working if the API starts enforcing it.
+// SCOPING IS BY TOKEN, NOT BY ORG: the API ignores the org UUID in the path and
+// answers for the bearer token's own account. Only the credential (which
+// CLAUDE_CONFIG_DIR was read) selects an account; reading the wrong one gives a
+// well-formed answer for the wrong account. The real UUID is still sent in case
+// the API starts enforcing it.
 export type ClaudeOAuthCredentials = {
 	accessToken: string;
 	organizationUuid: string;
@@ -86,23 +60,12 @@ type Json = Record<string, any>;
 /**
  * The server name Claude Code itself registers a claude.ai connector under.
  *
- * This is the `mcpServers` KEY to use when declaring a connector explicitly, and
- * it is load-bearing rather than cosmetic: the key IS the tool namespace. Keyed
- * as anything else, the same connector appears twice — once from our
- * declaration and once from the CLI's own loader — and consumers that pin
- * fully-qualified tool names (memsira's executor hard-codes them into
- * `--allowedTools` and its system prompt, and never globs a namespace) would
- * be allowed to call neither copy reliably. Verified live: keyed as the CLI's
- * name there is ONE server entry and one namespace (27 servers); keyed otherwise
- * both appear (28 servers).
+ * This is the `mcpServers` KEY for an explicit declaration, and the key IS the
+ * tool namespace: keyed as anything else, the connector appears twice (ours and
+ * the CLI's own loader's), and hosts that pin fully-qualified tool names break.
  *
- * What merges is the NAMESPACE, not the connection. Under the shared name the
- * declaration and the CLI's own loader each still connect: across 40 cold runs
- * the baseline logged 1 Slack connect (7 proxy connects total) and the declared
- * arm logged 2 Slack connects (8 total), in 20 of 20 runs with no exceptions.
- * Declaring N connectors therefore costs ~2N connections, not N. They run in
- * parallel — slowest-connect per run moved from a 1192ms median to 1278ms, worst
- * 1544ms, well inside the 5s cap — but that was measured with ONE declaration.
+ * Only the namespace merges: the declaration and the CLI's loader each still
+ * connect, so declaring N connectors costs about 2N connections, in parallel.
  */
 export function connectorServerName(connectorName: string): string {
 	return `claude.ai ${connectorName.trim()}`;
@@ -111,16 +74,9 @@ export function connectorServerName(connectorName: string): string {
 /**
  * The claude.ai MCP proxy endpoint for one installed connector.
  *
- * The `url` field is REQUIRED by the runtime schema, but the CLI does not
- * connect to it: for `type: "claudeai-proxy"` it derives the endpoint from `id`.
- * Caught live — pointing `url` at a local server that never responds still
- * logged `Using claude.ai proxy at …/mcpsrv_01Wcus…` and connected. So this
- * builds the honest value for a required field; it is `id` that must be right.
- *
- * That also explains why both id forms work: the `mcpsrv_…` id from
- * `GET /v1/mcp_servers` and the `installedServerId` UUID this module returns
- * each connected and served identical tools with the CLI's own connector
- * loading disabled. Both resolve at the proxy; neither depends on `url`.
+ * The runtime schema REQUIRES `url`, but for `type: "claudeai-proxy"` the CLI
+ * derives the endpoint from `id` and never connects to `url`; `id` is what must
+ * be right. Both the `mcpsrv_…` id and the `installedServerId` UUID resolve.
  */
 export function connectorProxyUrl(installedServerId: string, proxyBase: string = DEFAULT_PROXY_BASE): string {
 	return `${trimTrailingSlashes(proxyBase)}/${encodeURIComponent(installedServerId)}`;
@@ -129,23 +85,17 @@ export function connectorProxyUrl(installedServerId: string, proxyBase: string =
 /**
  * Tool-namespace prefix for a connector, e.g. `Google Calendar` →
  * `mcp__claude_ai_Google_Calendar__`. Connector servers are named after the
- * connector with whitespace replaced by underscores; corroborated against the
- * independently-authored CLAUDE_AI_CONNECTOR_TOOL_PATTERNS in connectors.ts,
- * which was built from a live tool enumeration rather than from this rule.
+ * connector with whitespace replaced by underscores.
  */
 export function connectorServerNamespace(connectorName: string): string {
 	return `${CONNECTOR_NS_PREFIX}${connectorName.trim().replace(/\s+/g, "_")}__`;
 }
 
-// Candidate credential files, in precedence order. CLAUDE_CONFIG_DIR is set
-// per-account by hosts that run one sidecar per Claude account, so when it is
-// set that root is probed EXCLUSIVELY: falling through to `~/.claude`/$HOME
-// would silently borrow the DEFAULT account's token for a managed profile
-// whose own `.credentials.json` is missing — a confident, well-formed answer
-// for the wrong account (see the token-scoping note above). Only the
-// no-config-dir default probes the home locations. Both file names are probed
-// under each root because the token and the org UUID do not reliably live in
-// the same file across versions.
+// Candidate credential files, in precedence order. When CLAUDE_CONFIG_DIR is
+// set, only that root is probed: falling through to `~/.claude`/$HOME would
+// borrow the default account's token for a profile whose own credentials are
+// missing (see the token-scoping note above). Both file names are probed under
+// each root because the token and the org UUID do not reliably share a file.
 export function credentialCandidatePaths(env: NodeJS.ProcessEnv = process.env): string[] {
 	const roots: string[] = [];
 	const configDir = env.CLAUDE_CONFIG_DIR?.trim();
@@ -168,9 +118,8 @@ export function credentialCandidatePaths(env: NodeJS.ProcessEnv = process.env): 
 
 /**
  * Pull the OAuth access token and organization UUID out of the Claude config.
- * They are scanned independently across all candidate files because they are not
- * guaranteed to co-locate: on the machine this was verified against, the token
- * lives in `.credentials.json` and the org UUID in `.claude.json`.
+ * They are scanned independently across all candidate files because they need
+ * not co-locate (the token in `.credentials.json`, the org UUID in `.claude.json`).
  *
  * `readFile` returns undefined for a missing/unreadable path. Parse failures are
  * skipped rather than thrown — a corrupt file must not mask a good one later in
@@ -209,11 +158,8 @@ export function connectorsListUrl(organizationUuid: string, apiBase: string = DE
 	return `${trimTrailingSlashes(apiBase)}/api/oauth/organizations/${encodeURIComponent(organizationUuid)}/mcp/connectors/list`;
 }
 
-// Linear-time trailing-slash trim. This was `apiBase.replace(/\/+$/, "")`, which
-// CodeQL correctly flags as a polynomial regex on uncontrolled input: `apiBase`
-// is a caller-supplied parameter, and an anchored `+` backtracks on a long run
-// of slashes. It only became reachable as library input once this module gained
-// a real export surface, which is exactly the exposure the export was for.
+// Linear-time trailing-slash trim: `/\/+$/` backtracks polynomially on a long
+// run of slashes in caller-supplied input.
 function trimTrailingSlashes(value: string): string {
 	let end = value.length;
 	while (end > 0 && value.charCodeAt(end - 1) === 47 /* "/" */) end--;
@@ -231,7 +177,7 @@ export type ListConnectorsDeps = {
  * Enumerate the account's installed connectors. Never throws: transport and
  * protocol failures come back as `{ ok: false }` with a reason, so a caller can
  * distinguish "this account has no connectors" (ok, empty list) from "we could
- * not find out" — the distinction the search-driven probe could not express.
+ * not find out".
  *
  * The reason string is built only from the HTTP status and the API's own error
  * message; the bearer token is never interpolated into it or logged.

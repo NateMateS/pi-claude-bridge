@@ -3,13 +3,11 @@ import { normalizeConnectorWriteMode, type Config, type ConnectorWriteMode } fro
 import { MCP_SERVER_NAME, MCP_TOOL_PREFIX } from "./skills.ts";
 import { connectorProxyUrl, connectorServerName, type ConnectorInventory } from "./connector-inventory.ts";
 
-// Disable Claude Code built-ins in the provider path. Pi owns tool execution;
-// Claude reaches Pi tools through the bridged MCP server instead.
-//
-// `allowedTools` is a permission auto-allow list in the Claude Agent SDK, not a
-// visibility allowlist. Use `tools: []` to remove the built-in tool set, and keep
-// this disallow list for SDK/CLI built-ins that `tools: []` may not remove
-// (e.g. TodoWrite, CronList, SendMessage).
+// Pi owns tool execution, so the provider path disables Claude Code's
+// built-ins and Claude reaches Pi's tools through the bridged MCP server.
+// `allowedTools` is a permission auto-allow list, not a visibility allowlist:
+// `tools: []` removes the built-in set, and this disallow list covers the
+// built-ins `tools: []` may leave (TodoWrite, CronList, SendMessage).
 export const DISALLOWED_BUILTIN_TOOLS = [
 	"Read", "Write", "Edit", "MultiEdit", "Glob", "Grep", "Bash", "Agent", "Task",
 	"NotebookEdit", "EnterWorktree", "ExitWorktree",
@@ -30,44 +28,33 @@ export const CLAUDE_BRIDGE_TOOL_ISOLATION = {
 
 // --- Claude account cloud MCP connectors ---
 //
-// By default the bridge suppresses claude.ai cloud MCP servers
-// (ENABLE_CLAUDEAI_MCP_SERVERS="0" in query-options.ts) so Pi owns tool
-// execution. This opt-in lets the connectors the Claude account has
-// authorized reach the model. See the Connectors section of the README.
+// Off by default (ENABLE_CLAUDEAI_MCP_SERVERS="0" in query-options.ts) so Pi
+// owns tool execution. See the Connectors section of the README.
 export function connectorsEnabledFromEnv(): boolean {
 	const v = (process.env.CLAUDE_BRIDGE_ENABLE_CONNECTORS ?? "").trim().toLowerCase();
 	return v === "1" || v === "true" || v === "yes" || v === "on";
 }
 
-// Connectors are enabled if EITHER the env var is truthy OR the resolved bridge
-// config sets `provider.enableConnectors`. Env is the simplest per-process knob
-// (one sidecar per Claude account sets it in its child env); config lets a host
-// app enable it declaratively via its written settings.json.
+// Either the env var or `provider.enableConnectors` turns connectors on.
 export function connectorsEnabledFor(config?: Config): boolean {
 	return connectorsEnabledFromEnv() || config?.provider?.enableConnectors === true;
 }
 
 // Which filesystem setting sources the `claude` child may load.
 //
-// claude.ai cloud MCP connectors only load when Claude Code resolves its
-// filesystem setting sources at all: the SDK treats settingSources=undefined as
-// isolation (no sources), which drops the connectors even with
-// ENABLE_CLAUDEAI_MCP_SERVERS=1. So connectors mode must pass SOME source list.
-//
-// It must be `["user"]` and nothing more. Connector state lives in
-// USER scope — the account's config dir (CLAUDE_CONFIG_DIR for managed router
-// profiles) — so user scope is sufficient for connectors to surface. Claude
-// Code settings files can also carry an `env` map and `apiKeyHelper`; including
+// Connectors load only when Claude Code reads some setting source: the SDK
+// treats settingSources=undefined as no sources, which drops connectors even
+// with ENABLE_CLAUDEAI_MCP_SERVERS=1. Connector state lives in user scope (the
+// account's config dir), so connectors mode passes `["user"]` and nothing
+// more. Claude Code settings files can carry `env` and `apiKeyHelper`, so
 // "project"/"local" would let a repo's checked-in `.claude/settings.json`
-// reintroduce exactly the provider-override env the bridge scrubs from the
-// child (e.g. ANTHROPIC_BASE_URL → traffic redirection) on any bridge query
-// whose cwd is a hostile checkout. User scope is the account owner's own
-// machine config: whoever writes it already owns the child's env.
+// bring back the provider-override env the bridge scrubs from the child (an
+// ANTHROPIC_BASE_URL redirect, say). Whoever writes user scope already owns
+// the child's env.
 //
-// An explicit `provider.settingSources` in bridge config still wins verbatim —
-// that config channel is user-scope/trust-gated (see loadConfig) — but adding
-// "project"/"local" there reopens the repo-controlled settings surface; the
-// README says so.
+// An explicit `provider.settingSources` still wins verbatim; that config is
+// user-scope or trust-gated (see loadConfig), and the README warns that adding
+// "project"/"local" reopens the repo-controlled surface.
 export function settingSourcesForQuery(
 	connectorsEnabled: boolean,
 	configured?: SettingSource[],
@@ -76,11 +63,10 @@ export function settingSourcesForQuery(
 	return connectorsEnabled ? ["user"] : [];
 }
 
-// Cloud MCP connector tool namespaces auto-allowed when connectors are enabled.
-// Names match Claude Code's claude.ai connector servers.
-// Whole-server globs (the only glob shape the CLI matcher honors). Deny rules
-// take precedence, so listing a server here never exposes its writes — the
-// write ids above and the PreToolUse hook still remove them.
+// Connector namespaces auto-allowed when connectors are on, as whole-server
+// globs (the only glob shape the CLI matcher honors). Deny rules take
+// precedence, so the write ids below and the PreToolUse hook still remove
+// writes.
 export const CLAUDE_AI_CONNECTOR_TOOL_PATTERNS = [
 	"mcp__claude_ai_Gmail__*",
 	"mcp__claude_ai_Google_Calendar__*",
@@ -89,31 +75,15 @@ export const CLAUDE_AI_CONNECTOR_TOOL_PATTERNS = [
 	"mcp__claude_ai_Atlassian__*",
 ];
 
-// --- The SDK's two-name trap for built-in tools ---
+// --- Built-ins with two spellings ---
 //
-// The CLI gives some built-ins TWO spellings, and which one you see depends on
-// which SURFACE the name crosses:
-//
-//   REQUEST side — anything passed INTO the SDK query options (`tools`,
-//   `allowedTools`, `disallowedTools`, permission rules). These strings go
-//   through the SDK's rule parser, which normalizes a request-side spelling
-//   (`ListMcpResources`) through its alias map before matching. Constants that
-//   feed only this surface keep the request-side spelling.
-//
-//   DELIVERED side — any name the CLI hands BACK to us at runtime: a PreToolUse
-//   hook's `input.tool_name`, the stream's `content_block_start.name`,
-//   assistant-message tool_use blocks. These carry the CANONICAL (aliased)
-//   name (`ListMcpResourcesTool`), and nothing normalizes them for us — a raw
-//   membership test against a request-side spelling silently never matches.
-//
-// This map declares each alias pair ONCE; every delivered-side membership set
-// derives its spellings from it instead of hand-copying names. Both prior
-// instances of the trap were exactly that hand-copy: CHILD_INTERNAL_TOOLS held
-// request-side spellings that no stream name ever matched, and
-// the connectors allowlist hook DENIED the two discovery tools it exists to
-// permit. Delivered-side sets accept BOTH spellings, so a CLI
-// version that drops the aliasing cannot reintroduce the bug in either
-// direction.
+// The CLI aliases some built-ins. Names passed into the query options (`tools`,
+// `allowedTools`, `disallowedTools`, permission rules) go through the SDK's
+// rule parser, which normalizes `ListMcpResources` itself. Names the CLI hands
+// back (a PreToolUse hook's `tool_name`, the stream's `content_block_start`
+// name, assistant tool_use blocks) carry the canonical `ListMcpResourcesTool`,
+// and nothing normalizes them. Every set tested against a delivered name
+// therefore derives both spellings from this one map.
 const SDK_TOOL_ALIASES: Record<string, string> = {
 	ListMcpResources: "ListMcpResourcesTool",
 	ReadMcpResource: "ReadMcpResourceTool",
@@ -125,21 +95,15 @@ function deliveredSpellings(name: string): string[] {
 	return canonical ? [name, canonical] : [name];
 }
 
-// Claude Code registers a Claude account's cloud connectors as DEFERRED tools
-// that the model must load via ToolSearch (and enumerate via the MCP-resource
-// tools). The default bridge isolation disallows all three so Pi owns tool
-// discovery — but that hides the connectors from the model entirely. When
-// connectors are enabled we must let these through so the connectors are
-// discoverable. Verified: disallowing ToolSearch reliably yields NO_CONNECTORS.
-//
-// REQUEST-side spellings: this list feeds the SDK option surface (the
-// disallowedTools filter in toolIsolationForQuery) and is the exported public
-// name. Delivered-side checks use CONNECTOR_DISCOVERY_TOOL_NAMES below.
+// Claude Code registers connectors as DEFERRED tools the model loads with
+// ToolSearch (and lists with the MCP-resource tools). The default isolation
+// disallows all three, which hides connectors entirely, so connectors mode lets
+// them through; with ToolSearch disallowed the model finds no connectors.
+// Request-side spellings: this list feeds the SDK options.
 const MCP_RESOURCE_TOOLS = ["ListMcpResources", "ReadMcpResource"];
 export const CONNECTOR_DISCOVERY_TOOLS = ["ToolSearch", ...MCP_RESOURCE_TOOLS];
 
-// Delivered-side membership sets carry both spellings, derived from the one
-// alias declaration above. The resource-only set keeps those audit calls
+// Delivered-side sets. The resource-only set keeps those audit calls
 // dispatchable without making ToolSearch a Pi call.
 const CONNECTOR_DISCOVERY_TOOL_NAMES = new Set(CONNECTOR_DISCOVERY_TOOLS.flatMap(deliveredSpellings));
 const MCP_RESOURCE_TOOL_NAMES = new Set(MCP_RESOURCE_TOOLS.flatMap(deliveredSpellings));
@@ -148,18 +112,14 @@ export function isMcpResourceTool(name: string): boolean {
 	return MCP_RESOURCE_TOOL_NAMES.has(name);
 }
 
-// --- Connector WRITE tool control (read-inline / write-by-approval) ---
+// --- Connector writes ---
 //
-// Connector tools execute INSIDE claude via the bridge, so Memsira's Pi-level
-// ConsentGate never sees them. To keep every connector WRITE explicit + gated,
-// connector chat sessions run read-only (writes denied); the model performs a
-// write only through a gated Pi custom-tool whose app-side dispatcher runs a
-// ONE-SHOT write-enabled bridge query. This block is the bridge lever for that:
-// deny connector write tools by default, allow them only for that executor.
+// Connector tools run inside `claude`, where a Pi-level approval gate never
+// sees them. So connector sessions run read-only, and a host performs a write
+// through its own gated tool that runs a one-shot write-enabled bridge query.
 //
-// Cloud connector server namespaces (the `mcp__<server>__` prefix). Every
-// claude.ai connector server lives under CONNECTOR_NS_PREFIX, so that prefix —
-// not the named trio — is what marks a tool as connector-owned.
+// Every claude.ai connector server lives under CONNECTOR_NS_PREFIX; that
+// prefix, not the named servers, marks a tool as connector-owned.
 const CONNECTOR_NS_PREFIX = "mcp__claude_ai_";
 const CONNECTOR_NS_GMAIL = `${CONNECTOR_NS_PREFIX}Gmail__`;
 const CONNECTOR_NS_CALENDAR = `${CONNECTOR_NS_PREFIX}Google_Calendar__`;
@@ -167,43 +127,32 @@ const CONNECTOR_NS_DRIVE = `${CONNECTOR_NS_PREFIX}Google_Drive__`;
 const CONNECTOR_NS_SLACK = `${CONNECTOR_NS_PREFIX}Slack__`;
 const CONNECTOR_NS_ATLASSIAN = `${CONNECTOR_NS_PREFIX}Atlassian__`;
 
-// Read verbs: a connector tool whose tool segment BEGINS with one of these
-// words is a non-mutating READ and stays available. Everything else on a
-// connector namespace is treated as a WRITE. Matching is on WORDS, not on a
-// literal `verb_` prefix, because connector servers do not share a naming
-// convention — verified live against a Claude account with Slack + Atlassian
-// attached:
+// A connector tool whose name BEGINS with one of these words is a read;
+// everything else on a connector namespace is a write. Matching is by word,
+// because connector servers name tools differently:
 //
 //   Gmail      search_threads, get_message          (snake_case)
 //   Slack      slack_read_channel, slack_search_public
 //                                                   (snake_case, server-prefixed)
 //   Atlassian  getJiraIssue, searchJiraIssuesUsingJql, getConfluencePage
 //                                                   (camelCase)
-//
-// A literal-prefix test only matched the Gmail shape, so EVERY Slack and
-// Atlassian tool — reads included — classified as a write and was denied at
-// runtime, making those connectors unusable in a read-only session.
 const CONNECTOR_READ_VERBS = new Set([
 	"list", "search", "get", "read", "fetch", "find",
 	"download", "describe", "query", "count", "view", "lookup", "whoami",
 ]);
 
-// Mutating words. Two jobs, both on the deny side:
+// Mutating words, both on the deny side:
 //
 //  1. A name that begins with a read verb but also names a mutation
-//     (`fetchAndLock`, `get_incident_and_acknowledge`) is a WRITE — deny wins
-//     over the read exemption, so a compound name cannot earn read treatment.
-//  2. A leading word that repeats the server name is NOT skipped when it is a
-//     mutation word, so a connector whose SERVER is verb-shaped
-//     (`Delete__delete_get_thing`) keeps its real verb.
+//     (`fetchAndLock`, `get_incident_and_acknowledge`) is a write.
+//  2. A leading word that repeats the server name is not skipped when it is a
+//     mutation word, so a verb-shaped server (`Delete__delete_get_thing`) keeps
+//     its real verb.
 //
-// This list is deliberately broad and errs toward over-denial: a read wrongly
-// called a write only blocks a read, whereas the reverse runs an ungated
-// mutation. It is a backstop, not the primary protection — that is the leading
-// verb, which real connector tools put first (`createJiraIssue`,
-// `slack_send_message`, `delete_file`). Nouns that collide with real read names
-// are deliberately excluded (`comment`/`tag`/`flag`/`run`, since
-// `getComment`, `searchByTag`, `getFeatureFlag`, `getWorkflowRun` are reads).
+// Deliberately broad: calling a read a write only blocks a read, while the
+// reverse runs an ungated mutation. Nouns that real reads use are left out
+// (`comment`/`tag`/`flag`/`run`: `getComment`, `searchByTag`, `getFeatureFlag`,
+// `getWorkflowRun`).
 const CONNECTOR_MUTATION_WORDS = new Set([
 	"create", "update", "delete", "remove", "add", "edit", "send", "post",
 	"write", "upload", "publish", "schedule", "transition", "archive", "move",
@@ -233,24 +182,15 @@ function connectorNameWords(segment: string): string[] {
 		.map((word) => word.toLowerCase());
 }
 
-// Explicit known write tool names (current claude.ai connectors). Passed to the
-// SDK disallowedTools so today's writes are removed from the model's context by
-// exact tool id (the CLI matcher only supports exact ids or a whole-server glob).
+// Known write tool ids, passed to disallowedTools so they are removed from the
+// model's context (the CLI matcher takes only exact ids or a whole-server
+// glob). A write missing here is still denied at call time by the hook.
 //
-// PUBLIC CONTRACT — this list and `isConnectorWriteTool` have downstream
-// dependents that gate real user-facing approvals on them:
-//
-//   memsira  routes connector writes through its own gated approval flow
-//   drovr    keeps its chat sidecar permanently write-`deny` and runs an
-//            approved write as a separate one-shot `claude -p` scoped by
-//            `--allowedTools` to exactly one connector tool
-//
-// Both pin the actions they expose against this classification, because "the
-// sidecar structurally cannot do this itself" is THIS module's claim, not
-// theirs. RECLASSIFYING AN ENTRY HERE AS A READ WOULD MAKE A CONSUMER'S
-// CONFIRMATION CARD BYPASSABLE. Additions are safe and expected; removals and
-// read-verb reclassifications are breaking. `unit-connectors.mjs` pins the set
-// so a change has to be deliberate.
+// PUBLIC CONTRACT: hosts gate user-facing approvals on this list and on
+// `isConnectorWriteTool`. Reclassifying an entry as a read would make a host's
+// confirmation bypassable. Additions are safe; removals and read
+// reclassifications are breaking. `unit-connectors.mjs` pins the set so a
+// change has to be deliberate.
 export const CONNECTOR_WRITE_TOOLS = [
 	`${CONNECTOR_NS_GMAIL}create_draft`,
 	`${CONNECTOR_NS_GMAIL}create_label`,
@@ -266,11 +206,6 @@ export const CONNECTOR_WRITE_TOOLS = [
 	`${CONNECTOR_NS_CALENDAR}respond_to_event`,
 	`${CONNECTOR_NS_DRIVE}create_file`,
 	`${CONNECTOR_NS_DRIVE}copy_file`,
-	// Slack + Atlassian writes, taken from a live enumeration of an account with
-	// both connectors attached. The PreToolUse hook already denies these by verb;
-	// listing them by id also removes them from the model's context in a
-	// read-only session (the CLI matcher needs exact ids). Additive only — an id
-	// missing here is still denied at call time.
 	`${CONNECTOR_NS_SLACK}slack_send_message`,
 	`${CONNECTOR_NS_SLACK}slack_send_message_draft`,
 	`${CONNECTOR_NS_SLACK}slack_schedule_message`,
@@ -292,140 +227,87 @@ export const CONNECTOR_WRITE_TOOLS = [
 ];
 
 /**
- * True for a claude.ai connector tool — the CHILD's own cloud MCP servers,
- * attached to the authenticated account and reachable only from inside that
- * process (`mcp__claude_ai_<Server>__<tool>`).
+ * True for a claude.ai connector tool (`mcp__claude_ai_<Server>__<tool>`): the
+ * child's own cloud MCP servers, reachable only from inside that process.
  *
- * The test is the NAMESPACE, deliberately, not "does this name resolve to a Pi
- * tool". Every claude.ai connector server lives under `mcp__claude_ai_`, and
- * that is the only tool class the bridge knowingly delegates. A broader
- * "unresolvable ⇒ delegated" rule would also swallow a genuine tool-name
- * mismatch between Pi and the child, which SHOULD still surface as a loud
- * dispatcher error.
- *
- * This is the CONNECTOR test: it gates connector-only concerns (the
- * connector-call audit, write classification). For the broader "the child runs
- * this itself, never mirror it" question, use `isChildExecutedTool`.
+ * The test is the namespace, not "does this name resolve to a Pi tool": an
+ * "unresolvable means delegated" rule would also swallow a real tool-name
+ * mismatch between Pi and the child, which should surface as a dispatcher
+ * error. For "the child runs this itself", use `isChildExecutedTool`.
  */
 export function isConnectorTool(name: string | undefined): boolean {
 	return typeof name === "string" && name.startsWith(CONNECTOR_NS_PREFIX);
 }
 
-// Claude Code built-in meta-tools the child resolves ENTIRELY in-process:
-// deferred-tool discovery and scheduled wakeups. They surface in a bridge
-// stream when connectors are enabled (CONNECTOR_DISCOVERY_TOOLS un-blocks
-// discovery so deferred connector tools are reachable), but they are not
-// connector calls and Pi cannot run them. Matched EXACTLY, never by prefix or
-// substring: a Pi tool that merely resembles one of these names is a Pi tool,
-// and a mismatch on it must still surface as a dispatcher error.
+// Claude Code built-ins the child resolves in-process: deferred-tool discovery
+// and scheduled wakeups. They appear in a bridge stream when connectors are on,
+// but Pi cannot run them. Matched exactly, so a Pi tool with a similar name is
+// still a Pi tool. Membership is tested against stream (delivered) names.
 //
-// Membership is tested against the STREAM-side spelling — the `name` on
-// `content_block_start` / assistant-message blocks, the exact fields
-// processStreamEvent/processAssistantMessage read. Stream names are a
-// DELIVERED surface (see SDK_TOOL_ALIASES): the two MCP-resource built-ins'
-// request-side spellings do not belong in this set because they match nothing.
-// Derive every aliased name via deliveredSpellings rather than hand-copying it.
-//
-// The MCP-resource tools are EXCLUDED under BOTH spellings:
-// a resource read is a real account-surface access, and both consumer hosts
-// audit it through the Pi mirror (an out-of-process sidecar has no view of the
-// bridge's own connector-call entries or the child transcript), so it stays
-// mirrored into Pi. Do not add either spelling to this set. The allowlist hook
-// is what lets those calls run; see isAllowlistedConnectorSessionTool.
+// The MCP-resource tools stay OUT of this set under both spellings: a resource
+// read is account access, and hosts audit it through the Pi mirror, so it stays
+// mirrored into Pi. The allowlist hook is what lets those calls run.
 const CHILD_INTERNAL_TOOLS = new Set(["ToolSearch", "ScheduleWakeup"]);
 
 /**
- * True for a Claude Code built-in meta-tool the child resolves in-process.
- *
- * Mirroring one into the Pi stream would make Pi's agent loop dispatch a
- * tool it does not have and deliver an error result for an id no MCP handler
- * ever claimed. The result queued in `calls.queued` until the reaper dropped
- * it — one "dropped 1 tool result(s) whose handler never matched (ToolSearch)"
- * warning and one phantom failed tool call per discovery, plus a spurious
- * pi-turn boundary. These calls also never enter the connector-call audit:
- * that trail records account-data access, and tool discovery is not that.
+ * True for a Claude Code built-in the child resolves in-process. Mirrored into
+ * Pi, it would make Pi dispatch a tool it does not have and deliver an error
+ * result for an id no MCP handler claims. These calls also stay out of the
+ * connector-call audit, which records account data access.
  */
 export function isChildInternalTool(name: string | undefined): boolean {
 	return typeof name === "string" && CHILD_INTERNAL_TOOLS.has(name);
 }
 
 /**
- * True for a tool that the `claude` CHILD executes itself, so Pi must never be
+ * True for a tool the `claude` child executes itself, so Pi must never be
  * asked to dispatch it.
  *
- * WHY THIS EXISTS. Every other tool the model calls in a bridge turn is a PI
- * tool: Pi hands its tool set to the bridge, the bridge re-offers it to the
- * child through the in-process MCP server, and a `tool_use` coming back is the
- * child asking PI to run something. The bridge is built around that direction —
- * it mirrors the call into the Pi stream, ends the Pi turn with `toolUse`, and
- * the MCP handler blocks until Pi delivers the result.
+ * Every other tool call in a bridge turn is the child asking Pi to run a Pi
+ * tool: the bridge mirrors it into the Pi stream, ends the Pi turn with
+ * `toolUse`, and the MCP handler waits for Pi's result. Two classes run the
+ * other way and must stay un-mirrored:
  *
- * Two tool classes run the other way, and both must stay un-mirrored:
+ * 1. claude.ai connectors (`isConnectorTool`). Pi does not know them, so a
+ *    mirrored call gets a synthetic `Tool <name> not found` result in the Pi
+ *    transcript while the child runs the real call. The transcript then records
+ *    a failure for a call that succeeded, and a rebuild (`syncSharedSession`)
+ *    copies that false result into the child's session.
+ * 2. Claude Code's in-process built-ins (`isChildInternalTool`).
  *
- * 1. claude.ai connectors (`isConnectorTool`). Pi has never heard of them.
- *    Mirroring one made Pi's agent loop look the name up in `context.tools`,
- *    miss, and write a synthetic `Tool <name> not found` error result into the
- *    transcript — while the child went on and executed the real call. The Pi
- *    transcript then RECORDED A FAILURE FOR A CALL THAT SUCCEEDED, next to an
- *    answer built from the real payload, so the model's correct answer appears
- *    fabricated. The false result is also projected
- *    back into the child's session on a rebuild (`syncSharedSession`), which is
- *    how a lie in a mirror becomes a lie in the conversation of record.
- *
- * 2. Claude Code's own in-process meta-tools (`isChildInternalTool`), which the
- *    child resolves without any dispatcher at all.
- *
- * Takes the RAW SDK tool name, before `mapToolName` — child-executed names have
- * no Pi-side counterpart, so mapping them is meaningless. Accepts a missing
- * name rather than asserting one: this decides whether Pi is allowed to
- * dispatch a block, and a nameless block is neither a connector nor a child
- * built-in, so it answers `false`.
+ * Takes the raw SDK tool name, before `mapToolName`. A nameless block is
+ * neither class, so it answers `false`.
  */
 export function isChildExecutedTool(name: string | undefined): boolean {
 	return isConnectorTool(name) || isChildInternalTool(name);
 }
 
-// Classify a connector tool name as a WRITE (mutating) tool. FAIL CLOSED, twice:
+// Whether a connector tool is a WRITE. Fails closed twice:
 //
-//  1. Namespace: the whole `mcp__claude_ai_<Server>__` space counts, not just the
-//     known Gmail/Calendar/Drive trio. Connectors attach account-wide, so ANY
-//     other connector on the account (Slack, Atlassian, Figma, org-custom) shows
-//     up in a bridge session — and the connector path deliberately omits
-//     `tools: []` (see toolIsolationForQuery), so those tools are discoverable
-//     and callable. Keying on the trio meant e.g. a Slack send_message ran
-//     ungated inside claude, invisible to Pi's ConsentGate.
-//  2. Verb: a tool on that space is a write UNLESS its tool segment BEGINS with a
-//     known read verb, so not-yet-known write tools (e.g. Gmail send_message,
-//     Drive delete_file, Calendar add_attendee) are blocked in a read-only
-//     session. A name under the connector prefix with no parseable `__<tool>`
-//     segment is also a write: it is a connector by construction, so deny wins.
-//     The verb is matched as a WORD across snake_case and camelCase, and a
-//     leading word that merely repeats the server name is skipped first
-//     (`Slack__slack_read_channel` reads as `read channel`), because connector
-//     servers name their tools differently from one another.
+//  1. Namespace: anything under `mcp__claude_ai_<Server>__` counts, because
+//     connectors attach account-wide and the connector path omits `tools: []`,
+//     so any connector on the account is callable.
+//  2. Verb: a connector tool is a write unless its tool segment begins with a
+//     read verb, so unknown writes are blocked too. A name with no parseable
+//     `__<tool>` segment is a write. A leading word that only repeats the
+//     server name is skipped first (`Slack__slack_read_channel` reads as
+//     `read channel`).
 //
-// Non-connector tools (Pi custom-tools, ToolSearch, MCP-resource tools, other MCP
-// servers) are never connector writes → false. Used by connectorWriteDenyHook and
-// by callers (e.g. the one-shot write executor) that enumerate live connector tools.
+// Non-connector tools are never connector writes.
 export function isConnectorWriteTool(name: string): boolean {
 	if (!isConnectorTool(name)) return false;
 	// First `__` after the prefix ends the server segment. First (not last) so a
 	// server name containing `__` leaves the extra segment in `tool`, which then
 	// fails the read-prefix test — ambiguity resolves to write.
 	const sep = name.indexOf("__", CONNECTOR_NS_PREFIX.length);
-	// No separator (sep < 0) OR an EMPTY server segment (sep at the prefix, e.g.
-	// `mcp__claude_ai___search_messages`) means the name doesn't parse as
-	// <server>__<tool> — it never earns the read-prefix exemption.
+	// No separator, or an empty server segment (`mcp__claude_ai___search`), does
+	// not parse as <server>__<tool> and never earns the read exemption.
 	if (sep <= CONNECTOR_NS_PREFIX.length) return true;
 	const server = name.slice(CONNECTOR_NS_PREFIX.length, sep);
 	const words = connectorNameWords(name.slice(sep + "__".length));
-	// Skip a leading run of words that just repeats the server name, so a
-	// server-prefixed tool (`Slack__slack_read_channel`) is judged on its real
-	// verb. Only an exact leading match is skipped — an unrelated first word
-	// (`Weird__Server__list_things`) stays and fails the read test. A mutation
-	// word is never skipped, so a verb-shaped server name
-	// (`Delete__delete_get_thing`, `Sync__sync_get_status`) cannot launder its
-	// own tool's verb away.
+	// Skip only an exact leading repeat of the server name, and never a mutation
+	// word, so a verb-shaped server (`Sync__sync_get_status`) cannot launder its
+	// tool's verb away.
 	const serverWords = connectorNameWords(server);
 	let skipped = 0;
 	while (
@@ -451,41 +333,24 @@ export function connectorWriteModeFromEnv(): ConnectorWriteMode | undefined {
 	return undefined;
 }
 
-// Resolve the connector write mode: env wins over config, default `deny`
-// (mirrors connectorsEnabledFor's env-first precedence). Only meaningful when
-// connectors are enabled; connector chat sessions keep the default deny and the
-// one-shot approved-write executor sets allow (env or config).
-//
-// FAIL CLOSED: writes are enabled ONLY by an explicit, validated `allow`. The
-// config value is re-normalized here (defense in depth over normalizeProviderConfig)
-// so a raw legacy-config value like "Deny"/"read-only"/true can never be treated
-// as a truthy non-deny and silently open writes — anything but exact allow → deny.
+// Env wins over config; default `deny`. Only an exact `allow` enables writes:
+// the config value is normalized again here so a raw legacy value ("Deny",
+// "read-only", true) can never open writes.
 export function connectorWriteModeFor(config?: Config): ConnectorWriteMode {
 	const resolved = connectorWriteModeFromEnv() ?? normalizeConnectorWriteMode(config?.provider?.connectorWriteMode);
 	return resolved === "allow" ? "allow" : "deny";
 }
 
-// PreToolUse hook that hard-blocks connector WRITE tools at call time. Hooks run
-// regardless of permissionMode (we use bypassPermissions), so this — not the
-// static deny lists — is the real prefix-based runtime enforcement of
-// isConnectorWriteTool. disallowedTools removes today's KNOWN writes from model
-// context, but it lists exact ids on the known trio only, so a future write tool
-// (e.g. mcp__claude_ai_Gmail__send_message, ..._Drive__delete_file) or any tool
-// on another connector the account has attached (mcp__claude_ai_Slack__send_message)
-// would otherwise be callable in a read-only session; this hook denies it by prefix.
+// PreToolUse hook that blocks connector writes at call time. Hooks run under
+// bypassPermissions too, so this is the real enforcement of
+// isConnectorWriteTool; disallowedTools only removes the known write ids.
 export function connectorWriteDenyHook(): HookCallback {
 	return async (input) => {
-		// The CLI treats a hook error/timeout as an EMPTY hook output and lets
-		// the tool call proceed (fail OPEN) — so any exception in this body
-		// must convert to a deny, never an allow. Today's body is pure string
-		// checks on schema-validated input; the catch pins that invariant for
-		// subsequent changes to this body.
+		// The CLI treats a hook error or timeout as empty output and lets the
+		// call proceed (fail open), so every exception here becomes a deny.
 		try {
 			if (input.hook_event_name !== "PreToolUse") return { continue: true };
-			// A non-string tool name cannot be classified, and this hook fails
-			// CLOSED: deny it rather than let an unclassifiable call proceed.
-			// (Before isConnectorTool tolerated non-strings, `startsWith` threw
-			// here and the catch denied — this keeps that contract explicit.)
+			// An unclassifiable (non-string) name is denied.
 			if (typeof input.tool_name !== "string") return connectorWriteDenyOutput("<unknown>");
 			if (!isConnectorWriteTool(input.tool_name)) return { continue: true };
 			return connectorWriteDenyOutput(input.tool_name);
@@ -495,12 +360,8 @@ export function connectorWriteDenyHook(): HookCallback {
 	};
 }
 
-// The deny reason is handed verbatim to the `claude` child's model, so it must
-// stay PRODUCT-NEUTRAL: this is shared source and every consuming app shows it.
-// Naming one host told a different app's model to use a product it has never
-// heard of, which is confusing at exactly the moment someone is debugging a
-// refused write. Each host describes its own approval flow in its
-// own prompt; this string only has to say that one exists.
+// The child's model sees this reason verbatim in every host app, so it names
+// no host; each host describes its own approval flow in its own prompt.
 function connectorWriteDenyOutput(toolName: string) {
 	return {
 		hookSpecificOutput: {
@@ -513,35 +374,24 @@ function connectorWriteDenyOutput(toolName: string) {
 	};
 }
 
-// The names a connectors-mode child session may call at all — the fail-closed
-// complement of DISALLOWED_BUILTIN_TOOLS. That denylist blocks the built-ins we
-// know about TODAY, but a connectors session ingests untrusted third-party
-// content (mail bodies, tickets, documents), and a future CLI built-in absent
-// from the list would be callable by whatever that content talks the model
-// into. Exactly three name classes have any business executing in a connector
-// session: Pi's bridged custom tools, the claude.ai connector namespace (whose
-// writes the write-deny hook still catches), and the discovery built-ins that
-// make deferred connector tools reachable.
+// The names a connectors-mode child may call at all: the fail-closed
+// complement of DISALLOWED_BUILTIN_TOOLS. A connectors session reads untrusted
+// third-party content (mail, tickets, documents), and a future CLI built-in
+// missing from the denylist would be callable by whatever that content talks
+// the model into. Allowed: Pi's bridged tools, the connector namespace (whose
+// writes the write-deny hook still catches), and the discovery built-ins.
 //
-// This is a DELIVERED-side check — `name` is a hook's `input.tool_name`, which
-// carries the canonical spelling — so membership is tested against
-// CONNECTOR_DISCOVERY_TOOL_NAMES (both spellings), not the request-side list.
-// The allowlist hook also carries the mirroring rule: the
-// MCP-resource tools are deliberately NOT child-internal so every resource
-// read mirrors into Pi as the consumers' audit surface — a mirror that can
-// only exist if this allowlist lets the call execute. Denying the canonical
-// spellings didn't just remove discovery; it silently emptied that audit
-// trail too.
+// `name` is a hook's delivered `tool_name`, so it is tested against both
+// spellings. Denying the canonical MCP-resource spellings would also empty the
+// hosts' audit trail, since those calls are mirrored into Pi only if they run.
 function isAllowlistedConnectorSessionTool(name: string): boolean {
 	return name.startsWith(MCP_TOOL_PREFIX)
 		|| name.startsWith(CONNECTOR_NS_PREFIX)
 		|| CONNECTOR_DISCOVERY_TOOL_NAMES.has(name);
 }
 
-// PreToolUse ALLOWLIST hook for connectors mode. Same fail-closed shape as
-// connectorWriteDenyHook: the CLI treats a hook error/timeout as an empty hook
-// output and lets the call proceed, so every exception in this body must
-// convert to a deny, never an allow.
+// PreToolUse allowlist hook for connectors mode; fails closed like
+// connectorWriteDenyHook.
 export function connectorBuiltinAllowlistHook(): HookCallback {
 	return async (input) => {
 		try {
@@ -567,8 +417,7 @@ function safeToolNameFrom(input: unknown): string {
 	}
 }
 
-// Product-neutral for the same reason as connectorWriteDenyOutput: this string
-// is shown verbatim to the child's model in every consuming app.
+// Names no host, like connectorWriteDenyOutput.
 function allowlistDenyOutput(toolName: string) {
 	return {
 		hookSpecificOutput: {
@@ -581,51 +430,36 @@ function allowlistDenyOutput(toolName: string) {
 	};
 }
 
-// Connector query-option fragment: tool isolation (allow/deny lists) plus the
-// runtime PreToolUse hooks — the fail-closed builtin allowlist always, and the
-// write-deny hook additionally while writes are denied. Spread into the SDK
-// query options; continuation queries inherit it via `{ ...queryOptions }`.
-// Exported so the wiring is unit-testable end to end.
+// Connector query options: tool isolation plus the PreToolUse hooks (the
+// allowlist always, the write-deny hook while writes are denied).
+// Continuation queries inherit it via `{ ...queryOptions }`.
 export function connectorQueryOptions(connectorsEnabled: boolean, writeMode: ConnectorWriteMode = "deny"): Partial<Pick<NonNullable<Parameters<typeof query>[0]["options"]>, "tools" | "allowedTools" | "disallowedTools" | "hooks">> {
 	const isolation = toolIsolationForQuery(connectorsEnabled, writeMode);
 	if (!connectorsEnabled) return isolation;
-	// The allowlist applies in BOTH write modes — the one-shot write executor is
-	// still a connectors session ingesting third-party content. Deny rules from
-	// either hook win over any allow.
+	// The allowlist applies in both write modes: the one-shot write executor
+	// still reads third-party content. Deny rules from either hook win.
 	const hooks = writeMode === "allow"
 		? [connectorBuiltinAllowlistHook()]
 		: [connectorBuiltinAllowlistHook(), connectorWriteDenyHook()];
 	return { ...isolation, hooks: { PreToolUse: [{ hooks }] } };
 }
 
-// Tool isolation for a query. When connectors are enabled we still remove
-// Claude Code's filesystem/shell built-ins (via disallowedTools; Pi owns those)
-// and auto-allow the cloud connector tool namespaces so the model can call
-// them.
+// Tool isolation for a query. With connectors on, the bridge still removes
+// Claude Code's file, shell and web built-ins and auto-allows the connector
+// namespaces.
 //
-// Critically, we must OMIT `tools: []` in the connector path: an empty --tools
-// allowlist strips the claude.ai cloud MCP connector tools from the model's
-// view (verified — Pi's SDK-injected custom-tools survive it, but connectors do
-// not). Dropping `tools` leaves the connectors visible; disallowedTools still
-// hard-denies the built-ins so Pi keeps ownership of file/shell/web tools.
+// The connector path must OMIT `tools: []`: an empty --tools allowlist strips
+// the claude.ai connector tools from the model's view (Pi's bridged tools
+// survive it). disallowedTools still denies the built-ins.
 export function toolIsolationForQuery(connectorsEnabled: boolean, writeMode: ConnectorWriteMode = "deny"): Partial<Pick<NonNullable<Parameters<typeof query>[0]["options"]>, "tools" | "allowedTools" | "disallowedTools">> {
 	if (!connectorsEnabled) return CLAUDE_BRIDGE_TOOL_ISOLATION;
-	// Keep ToolSearch + MCP-resource tools available so the model can discover the
-	// deferred cloud connector tools; still block file/shell/web built-ins.
-	//
-	// REQUEST-side surface: the surviving list goes into the SDK options, where
-	// the rule parser alias-normalizes it, so DISALLOWED_BUILTIN_TOOLS correctly
-	// holds request-side spellings and this filter's OUTPUT stays request-side.
-	// Filtering through the both-spellings set only makes the un-block
-	// spelling-proof should a canonical name ever land in the denylist.
+	// Keep the discovery tools available. The output stays request-side
+	// spellings; filtering through the both-spellings set keeps the un-block
+	// correct if a canonical name ever lands in the denylist.
 	const disallowedTools = DISALLOWED_BUILTIN_TOOLS.filter((t) => !CONNECTOR_DISCOVERY_TOOL_NAMES.has(t));
-	// Deny connector WRITE tools unless writes are explicitly allowed (fail
-	// closed: any mode but exact "allow" is treated as read-only). This removes
-	// today's KNOWN writes from the model's context by exact id; deny rules take
-	// precedence over the CLAUDE_AI_CONNECTOR_TOOL_PATTERNS allow rules below, so
-	// reads stay available. Runtime enforcement covering future write tools and
-	// connector namespaces we don't enumerate here (Slack, Atlassian, org-custom)
-	// is done by connectorWriteDenyHook — see connectorQueryOptions.
+	// Unless writes are explicitly allowed, remove the known write ids from the
+	// model's context. Deny rules beat the connector allow patterns, so reads
+	// stay; connectorWriteDenyHook covers writes not listed here.
 	if (writeMode !== "allow") disallowedTools.push(...CONNECTOR_WRITE_TOOLS);
 	return {
 		disallowedTools,
@@ -634,55 +468,31 @@ export function toolIsolationForQuery(connectorsEnabled: boolean, writeMode: Con
 }
 
 /**
- * Explicit `mcpServers` declarations for the account's CONNECTED connectors.
+ * Explicit `mcpServers` declarations for the account's connected connectors.
  *
- * Why this exists: claude.ai connectors load async and non-blocking,
- * and the turn-1 tool manifest is built at +410-665ms — roughly 300ms BEFORE the
- * CLI has even fetched the connector list. The model therefore composes its first
- * answer against a manifest containing no connectors and says it has no access,
- * while the connector attaches later and is never asked. The declaration must
- * be available before the first query. Confirmed at seven
- * declarations over a further 30 runs: 5/10 → 10/10 calls, 5/10 → 0/10 denials.
+ * claude.ai connectors load asynchronously, and Claude Code builds the turn-1
+ * tool manifest before it has fetched the connector list, so the model's first
+ * answer sees no connectors and says it has no access. A declared server with
+ * `alwaysLoad` makes startup wait until it connects, so its tools are in the
+ * turn-1 manifest. That wait costs less than it saves: declaring removes the
+ * model's speculative ToolSearch calls, and first token arrives sooner.
+ * `alwaysLoad` is a field on a server config, so only a server we declare gets
+ * it.
  *
- * It is also FASTER, which is the opposite of what the startup barrier suggests.
- * The barrier is real but small and sub-linear — manifest build 490ms none /
- * 1996ms one / 2574ms seven, so seven costs +578ms over one, not 7x. Meanwhile
- * first token drops from a 9840ms median (worst 35.7s) to 6887ms (worst 7.8s),
- * because declaring removes the model's speculative ToolSearch and dead ends.
- * The barrier buys back more than it spends.
+ * 1. The key must be the CLI's own server name (`connectorServerName`): the key
+ *    is the tool namespace, and any other key lists the connector twice.
+ * 2. Only `installState === "connected"` connectors are declared; the CLI
+ *    never attempts the rest either, and `alwaysLoad` would block on them.
  *
- * `alwaysLoad` is the mechanism: it blocks startup until the server is connected
- * (5s cap) precisely "since the tools must be present when the turn-1 prompt is
- * built". It is a field on the server config, so the connector has to be a server
- * WE declare — the CLI's own loader never applies it.
- *
- * Two things here are load-bearing and were established by measurement, not
- * inference:
- *
- * 1. The key MUST be the CLI's own server name (`connectorServerName`). The key
- *    is the tool namespace, so any other key yields the connector twice under two
- *    namespaces. Consumers that pin fully-qualified tool names rather than
- *    globbing a namespace then break.
- * 2. Only `installState === "connected"` connectors are declared. The rest are
- *    never attempted by the CLI either, and declaring them would mean asking
- *    `alwaysLoad` to block startup on servers that cannot connect.
- *
- * Deliberately NOT typed against the SDK's `McpServerConfig`: that exported union
- * omits the `claudeai-proxy` variant entirely, and its `McpClaudeAIProxyServerConfig`
- * has no `alwaysLoad` field — while the runtime zod schema in the shipped CLI does.
- * Typings and runtime disagree; the runtime honours `alwaysLoad` (verified live),
- * so this builds the object the runtime accepts and casts once, here, with the
- * reason recorded rather than spread across call sites.
+ * Not typed against the SDK's `McpServerConfig`: that union omits the
+ * `claudeai-proxy` variant, and its proxy config has no `alwaysLoad`, while
+ * the CLI's runtime schema accepts and honors both.
  */
 export function connectorMcpServers(inventory: ConnectorInventory): Record<string, unknown> {
 	if (!inventory.ok) return {};
-	// Escape hatch. `alwaysLoad` holds startup until each declared server
-	// connects, and the bound on that wait is NOT established: the SDK doc
-	// comment says a 5s cap while the CLI logs `timeout of 30000ms`, and four
-	// attempts to force a genuine mid-handshake hang each failed fast for a
-	// different reason, so the worst case was never observed. An account with
-	// slow or numerous connectors therefore has an unquantified turn-1 delay,
-	// and this switch turns declarations off without giving up connectors.
+	// Escape hatch: how long `alwaysLoad` can hold startup is not established
+	// (the SDK docs say 5 s, the CLI logs a 30 s timeout), so an account with
+	// slow connectors can turn declarations off and keep connectors.
 	if (connectorDeclarationsDisabled()) return {};
 	const servers: Record<string, unknown> = {};
 	for (const entry of inventory.connectors) {
@@ -697,7 +507,6 @@ export function connectorMcpServers(inventory: ConnectorInventory): Record<strin
 	}
 	return servers;
 }
-
 
 /**
  * `CLAUDE_BRIDGE_CONNECTOR_DECLARE=off` (or `0`/`false`/`no`) disables explicit

@@ -1,17 +1,12 @@
 // Audit trail for connector calls the `claude` child executes itself.
 //
-// A claude.ai connector tool runs INSIDE the child, on the child's own MCP
-// servers, and is deliberately never mirrored into the Pi stream (see
-// isChildExecutedTool). Mirroring would write `Tool <name> not found` into the
-// transcript for a successful call. Not mirroring leaves the Pi session with no
-// record that the call happened, so the audit entry records it without dispatch.
-//
-// A pi `CustomEntry` closes that gap without reintroducing the bug: it is
-// persisted in the session file, is NOT a content block, and is documented as
-// "ignored by buildSessionContext", so Pi's agent loop can never dispatch it and
-// `convertPiMessages` (which reads messages, not entries) can never project it
-// back into the child's session. `CustomMessageEntry` is the sibling type that
-// DOES enter context — using it here would recreate the whole problem.
+// A claude.ai connector tool runs inside the child and is never mirrored into
+// the Pi stream (see isChildExecutedTool), so the Pi session would have no
+// record of the call. A Pi `CustomEntry` records it: it is persisted in the
+// session file, is not a content block, and is "ignored by
+// buildSessionContext", so Pi never dispatches it and `convertPiMessages`
+// never copies it into the child's session. `CustomMessageEntry` DOES enter
+// context, so it must not be used here.
 //
 // The payload is never recorded. A connector result is live account data (mail,
 // messages, documents); the audit answers whether a call happened and what came
@@ -27,11 +22,9 @@ export const CONNECTOR_CALL_CUSTOM_TYPE = "claude-bridge-connector-call";
 /**
  * What the bridge observed of a connector call.
  *
- * `unobserved` is the load-bearing one: the call was issued and the query ended
- * before its result came back. Recording nothing for it would leave an answer in
- * the transcript with no trace of the call behind it — indistinguishable from a
- * turn where no call was ever made. Same reasoning as `interruptedToolCallResult`
- * for Pi-side tools: a call that did not complete says so.
+ * `unobserved`: the call was issued and the query ended before its result came
+ * back. A call that did not complete says so, as `interruptedToolCallResult`
+ * does for Pi-side tools.
  */
 export type ConnectorCallOutcome = "ok" | "error" | "unobserved";
 
@@ -89,25 +82,12 @@ let auditSink: ConnectorCallAuditSink | undefined;
 /**
  * Install (or clear, with `undefined`) a host sink for connector-call records.
  *
- * **The sink ADDS a destination, it never replaces `appendEntry`.** A host that
- * drives real `AgentSession`s gets transcript-local entries automatically. A
- * replacing sink would remove those entries and make the session record
- * incomplete. A host with both a session and a sink has
- * asked for both and gets both.
+ * The sink ADDS a destination; session entries through `appendEntry` still
+ * happen. It serves hosts that load the bridge without an `AgentSession`,
+ * where `extensionApi` is undefined and entries would go nowhere.
  *
- * It exists because the OTHER embedding shape gets nothing at all: drovr loads
- * the bundle through a throwaway resource loader over
- * `createAgentSessionServices` with no session, so `extensionApi` is undefined
- * and every record it appended went nowhere (measured live). The
- * sink is the seam such a host can reach without one.
- *
- * A callback rather than another `Symbol.for` global on purpose: the bundle
- * already has one (`claude-bridge:activeStreamSimple`) and hosts document that
- * coupling as a re-vendor hazard, so a second would be the wrong direction.
- *
- * Process-global, matching `setExtensionApi`: one bundle instance serves one
- * host. A host that runs several conversations in ONE process must therefore
- * route by `childSessionId` itself, or embed per conversation as drovr does.
+ * Process-global, like `setExtensionApi`: a host running several conversations
+ * in one process routes by `childSessionId` itself.
  */
 export function setConnectorCallAuditSink(sink: ConnectorCallAuditSink | undefined): void {
 	auditSink = sink;

@@ -1,17 +1,10 @@
-// Connector prime/snapshot host: the per-credential-scope inventory cache the
-// query path reads synchronously. Extracted from index.ts —
-// this is process-lifetime runtime state, not provider streaming logic.
+// Connector declarations for the query path, cached per credential scope for
+// the process lifetime: the inventory is an HTTPS round trip, and an account's
+// connectors do not change mid-session. Keyed by CLAUDE_CONFIG_DIR, because
+// the credential, not the org UUID, selects the account.
 //
-// Connector declarations for the query path, cached per credential scope. The
-// inventory is one HTTPS round trip; doing it per TURN would add that latency
-// to every message, and an account's connector set does not change
-// mid-session. Keyed by CLAUDE_CONFIG_DIR because that is what selects the
-// account — the org UUID in the request path is ignored, so two accounts on
-// one host differ only by which credential directory was read.
-//
-// FAILS OPEN. If credentials or the inventory call fail we return no
-// declarations and the turn proceeds exactly as it does today: connectors may
-// race, which is the bug, but a network blip must not break the turn outright.
+// FAILS OPEN: if credentials or the inventory call fail, the turn declares
+// nothing and connectors may race the first manifest, but the turn runs.
 
 import { readFileSync as nodeReadFileSync } from "node:fs";
 import { readCachedConnectors, scopeKeyFor, writeCachedConnectors } from "./connector-cache.ts";
@@ -67,25 +60,16 @@ export function connectorCredentialEnv(claudeConfigDir: string | undefined = pro
 	return env;
 }
 
-// Kick off the inventory fetch for the current credential scope. Fire and
-// forget: the query path can only read a SYNCHRONOUS snapshot, because
-// streamClaudeAgentSdk returns a stream and claims the SDK query handle in the
-// same tick — there is no await boundary to hang a fetch on without
-// restructuring abort handling.
+// Start the inventory fetch for the current credential scope, fire and forget:
+// the query path can only read a SYNCHRONOUS snapshot, because
+// streamClaudeAgentSdk returns its stream and claims the SDK query handle in
+// the same tick. Primed at provider registration so the result is usually in
+// hand before the first turn; a turn that comes first declares nothing.
 //
-// Primed at provider registration so the result is in hand well before the
-// first turn (the call measured ~400ms against app startup). If a turn arrives
-// first it declares nothing and behaves exactly as it does today — the race is
-// back for that one turn, which is the bug, but never worse than the status quo.
-//
-// FAILS OPEN throughout: no credentials, a failed inventory, or a thrown call
-// all resolve to "declare nothing" rather than breaking the turn. Failures are
-// NOT cached. Caching a transient registration failure would pin `{}` for the
-// process lifetime, keeping every later turn undeclared and the disk-cache
-// fallback unreachable. Leaving the key unset makes the next snapshot retry;
-// the pending set dedupes concurrent fetches, and a failed inventory attempt
-// stamps a per-scope cooldown so a persistently failing account backs off
-// instead of re-priming on every turn.
+// Failures resolve to "declare nothing" and are NOT cached (a cached `{}` would
+// keep every later turn undeclared and the disk cache unreachable). The
+// pending set dedupes concurrent fetches, and a failed attempt stamps a
+// per-scope cooldown so a failing account does not re-prime every turn.
 export function primeConnectorServers(claudeConfigDir?: string, overrides: PrimeConnectorOverrides = {}): void {
 	const key = connectorScopeKey(claudeConfigDir);
 	if (connectorServerCache.has(key) || connectorServerPending.has(key)) return;

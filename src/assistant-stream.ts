@@ -584,39 +584,28 @@ function isNonStreamingReplacement(message: SDKMessage, assistantMsg: any, c: Qu
 
 // --- Tool-use turn end: deferred to the stream's terminal events ---
 //
-// The Claude Code CLI dispatches MCP tool calls (and the SDK yields the
-// completed assistant message) BEFORE the stream's message_delta arrives — and
-// message_delta is what carries the message's REAL output-token count (the
-// handler fires tens of milliseconds ahead of it on every tool-use turn).
-// Ending the pi stream at either of those early signals freezes usage at the
-// message_start placeholder values: a handful of output tokens per tool-use
-// turn while the final text turn records hundreds.
+// Claude Code dispatches MCP tool calls (and the SDK yields the completed
+// assistant message) BEFORE message_delta, which carries the message's real
+// output-token count. Ending the Pi stream at those early signals would freeze
+// usage at the message_start placeholders.
 //
-// So the turn ends at message_stop, exactly like the streamed-text case, and
-// the early signals only ARM a grace timer. The timer is the deadlock backstop
-// for a stream whose terminal events never arrive (pi's steer draining
-// produces one): pi cannot execute tools before the stream ends, and the MCP
-// handler cannot resolve before pi executes, so a stream that has gone silent
-// must be ended by force — TOOL_USE_END_GRACE_MS later instead of immediately.
+// So the turn ends at message_stop, and the early signals only ARM a grace
+// timer: the deadlock backstop for a stream whose terminal events never arrive
+// (Pi's steer draining produces one). Pi cannot execute tools before the
+// stream ends, and the MCP handler cannot resolve before Pi executes.
 //
-// "Gone silent" is measured from the stream's LAST event, not from the arming:
-// the SDK yields a completed assistant copy per content block, just before that
-// block's content_block_stop, so the first finished call of a parallel batch
-// arms the timer while the model may still be writing a sibling's arguments.
-// A timer counted from the arming cut such a sibling off mid-stream, pruned it
-// as truncated, and split one Claude message into two Pi turns (P3). Every
-// stream event therefore restarts the grace (noteToolUseStreamActivity).
+// The grace counts from the stream's LAST event, not from the arming: the SDK
+// yields a completed copy per content block, so the first finished call of a
+// parallel batch arms the timer while the model may still be writing a
+// sibling's arguments. Every stream event restarts it
+// (noteToolUseStreamActivity).
 //
-// That alone is not enough: Claude Code 2.1.283 sends NO stream events while
-// the model writes a tool call's arguments, and flushes them in one burst when
-// the block completes. A real Haiku call with ~1,200 tokens of arguments was
-// silent for about 5.5 s. So a still-partial call gets up to
-// PARTIAL_CALL_MAX_SILENCE_MS of CONSECUTIVE silence (FINALIZE_MAX_REARMS
-// re-arms, counted from the last stream event; activity resets the count). That is
-// the same silence the bridge's stream idle watchdog treats as a stalled child
-// (and a watchdog that is paused while a handler waits cannot cover this).
-// Only after that is the call pruned as truncated. A stream that goes silent
-// with every call complete still ends after one grace period.
+// Claude Code sends no stream events while the model writes a call's
+// arguments, then flushes them in one burst, so a still-partial call gets up
+// to PARTIAL_CALL_MAX_SILENCE_MS of consecutive silence (FINALIZE_MAX_REARMS
+// re-arms; activity resets the count), the silence the idle watchdog treats as
+// a stalled child, before it is pruned as truncated. A stream that goes silent
+// with every call complete ends after one grace period.
 
 const TOOL_USE_END_GRACE_MS = 1500;
 const PARTIAL_CALL_MAX_SILENCE_MS = DEFAULT_STREAM_IDLE_TIMEOUT_MS;
@@ -1197,12 +1186,8 @@ function appendMissingToolUsesFromAssistant(
  * Record that a child-executed tool call came back, from the SDK's `user` message
  * carrying the child's own `tool_result` blocks.
  *
- * This is the only place the bridge ever OBSERVES one of these results, and it is
- * deliberately observation-only: the result already reached the model inside the
- * child, which is the conversation of record for a bridge turn, so re-delivering
- * it would double it. What the bridge could not do before this existed was say
- * anything true about these calls at all — the Pi transcript claimed they failed
- * and nothing anywhere claimed otherwise.
+ * Observation only: the result already reached the model inside the child, the
+ * conversation of record for a bridge turn, so re-delivering it would double it.
  *
  * The payload is NEVER logged or recorded, only its shape: a connector result is
  * live account data (mail, messages, documents) and the bridge's debug log sits
@@ -1270,12 +1255,10 @@ export function dropCallsClaudeCodeAnswered(message: SDKMessage, c: QueryContext
  *  is new. */
 function renderCompletedBlocks(c: QueryContext, content: Array<any>, customToolNameToPi: Map<string, string>, label: string): void {
 	// Deduped against everything the current SDK query rendered, not just
-	// same-id re-yields: a rejected turn's synthesized error message ("You've
-	// hit your weekly limit") arrives as multiple assistant yields whose ids
-	// DIFFER or are absent (one pi message, two byte-identical text blocks), so
-	// an id-keyed guard alone still renders it twice. A model legitimately
-	// producing two byte-identical full blocks in one query is vanishingly
-	// rare; rendering such a duplicate once is the better failure mode.
+	// same-id re-yields: a rejected turn's synthesized error ("You've hit your
+	// weekly limit") arrives as several yields whose ids differ or are absent.
+	// Two byte-identical full blocks in one query therefore render once, on
+	// purpose: that is rare, and the better failure mode.
 	// Replies of earlier queries in this Pi message (deferred replay) are not
 	// compared: a continuation repeating one is legitimate.
 	const alreadyRendered = (type: string, value: string): boolean =>
