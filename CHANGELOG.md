@@ -4,6 +4,13 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ## 2026-10-25
 
+### Removed
+
+- **Code nothing called, and comments that told stories instead of rules.** About 900 lines are gone, and the bridge behaves exactly as before.
+  - `src/prompt-context.ts`, which was meant to forward `APPEND_SYSTEM.md` and prompt-hook text to Claude Code, was never wired in; the skills-block extraction in `src/skills.ts` had no caller; and the deny-every-tool hook lost its only user when the account probe went away. Their tests went with them. (`f5ea715`)
+  - Eighteen test files had their own copy of the fake Claude Code's MCP connection, and five their own polling helpers; they now share `connectMcpClient`, `tick` and `waitFor` from `tests/lib/stream-harness.mjs`. (`928c4b5`)
+  - Source comments in 11 files keep each fact about how Claude Code, the SDK, Pi or the Anthropic API behaves, and each invariant, and drop the measurement notes, bug history, notes about other apps, and links to files that don't exist. Only comments changed. (`bdbebbe`)
+
 ### Fixed
 
 - **Claude puts code a tool needs into the tool call, where it arrives intact.**
