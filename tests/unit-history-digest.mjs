@@ -12,8 +12,6 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Type } from "@earendil-works/pi-ai";
 import { ExtensionRunner, convertToLlm, createExtensionRuntime } from "@earendil-works/pi-coding-agent";
 
@@ -25,7 +23,7 @@ import { runInRequestLane } from "../src/request-lane.ts";
 import { restoreSharedSessionFromPi, schedulePersistSharedSession } from "../src/session-persistence.ts";
 import { deliveredAssistantDigest, deliveredSuffix, historyDigest } from "../src/history-digest.ts";
 import { createSession } from "cc-session-io";
-import { collect } from "./lib/stream-harness.mjs";
+import { collect, connectMcpClient } from "./lib/stream-harness.mjs";
 import { model } from "./lib/model.mjs";
 
 const READ = { name: "read_file", description: "Read a file", parameters: Type.Object({ path: Type.String() }) };
@@ -53,10 +51,7 @@ function installFakeClaudeCode(scripts, observed) {
 			async *[Symbol.asyncIterator]() {
 				let client;
 				if (script.some((step) => step.read)) {
-					const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-					await options.mcpServers["custom-tools"].instance.connect(serverTransport);
-					client = new Client({ name: "fake-claude-code", version: "1.0.0" });
-					await client.connect(clientTransport);
+					client = await connectMcpClient(options.mcpServers["custom-tools"].instance);
 				}
 				yield { type: "system", subtype: "init", session_id: "digest-session" };
 				for (const [turn, step] of script.entries()) {

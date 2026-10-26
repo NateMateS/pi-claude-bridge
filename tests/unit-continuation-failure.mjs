@@ -22,8 +22,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { openSession } from "cc-session-io";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { connectMcpClient } from "./lib/stream-harness.mjs";
 
 import { AssistantMessageFrameEncoder, Type } from "@earendil-works/pi-ai";
 import { SessionManager, convertToLlm } from "@earendil-works/pi-coding-agent";
@@ -175,10 +174,7 @@ function mcpClient(options) {
 	let client;
 	return async () => {
 		if (!client) {
-			const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-			await options.mcpServers["custom-tools"].instance.connect(serverTransport);
-			client = new Client({ name: "fake-claude-code", version: "1.0.0" });
-			await client.connect(clientTransport);
+			client = await connectMcpClient(options.mcpServers["custom-tools"].instance);
 		}
 		return client;
 	};

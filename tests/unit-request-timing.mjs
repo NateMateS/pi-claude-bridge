@@ -11,8 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, it } from "node:test";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { connectMcpClient } from "./lib/stream-harness.mjs";
 import { Type, createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 
 import { streamClaudeAgentSdk } from "../src/index.ts";
@@ -84,10 +83,7 @@ function orderedPhases(line) {
 it("a fresh query and its tool-result round each write one timing line with the lane and ordered phases", async () => {
 	__testSetSdkQueryFactory(({ options }) => ({
 		async *[Symbol.asyncIterator]() {
-			const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-			await options.mcpServers["custom-tools"].instance.connect(serverTransport);
-			const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
-			await client.connect(clientTransport);
+			const client = await connectMcpClient(options.mcpServers["custom-tools"].instance);
 			yield { type: "system", subtype: "init", session_id: "timing-session" };
 			yield { type: "stream_event", event: { type: "message_start", message: { id: "tool-turn", model: model.id, usage: { input_tokens: 1 } } } };
 			yield { type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "t1", name: `mcp__custom-tools__${LOOKUP.name}`, input: {} } } };

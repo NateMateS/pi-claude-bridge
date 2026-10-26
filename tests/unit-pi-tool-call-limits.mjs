@@ -19,8 +19,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Type } from "@earendil-works/pi-ai";
 
 import { streamClaudeAgentSdk } from "../src/index.ts";
@@ -29,7 +27,7 @@ import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { notePromptSource, takeAgentNotice } from "../src/agent-notice.ts";
 import { resetStack } from "../src/query-state.ts";
 import { withAgentNotices } from "./lib/agent-notices.mjs";
-import { collect, fakeQuery } from "./lib/stream-harness.mjs";
+import { collect, connectMcpClient, fakeQuery } from "./lib/stream-harness.mjs";
 
 const model = {
 	id: "claude-haiku-4-5",
@@ -80,10 +78,7 @@ function installFakeClaudeCode(observed) {
 		return fakeQuery(async function* () {
 			const serverConfig = options.mcpServers["custom-tools"];
 			const env = options.env ?? {};
-			const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-			await serverConfig.instance.connect(serverTransport);
-			const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
-			await client.connect(clientTransport);
+			const client = await connectMcpClient(serverConfig.instance);
 			yield { type: "system", subtype: "init", session_id: "slow-tool-session" };
 			for (const message of [
 				{ type: "stream_event", event: { type: "message_start", message: { id: "m1", model: model.id, usage: { input_tokens: 1 } } } },
@@ -209,10 +204,7 @@ function installGiveUpAnywayClaudeCode(observed) {
 	__testSetSdkQueryFactory(({ options }) => {
 		let closed = false;
 		return fakeQuery(async function* () {
-			const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-			await options.mcpServers["custom-tools"].instance.connect(serverTransport);
-			const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
-			await client.connect(clientTransport);
+			const client = await connectMcpClient(options.mcpServers["custom-tools"].instance);
 			const toolUse = (messageId, id, name) => [
 				{ type: "stream_event", event: { type: "message_start", message: { id: messageId, model: model.id, usage: { input_tokens: 1 } } } },
 				{ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "tool_use", id, name: `mcp__custom-tools__${name}`, input: {} } } },

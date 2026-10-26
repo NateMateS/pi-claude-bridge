@@ -19,8 +19,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Type } from "@earendil-works/pi-ai";
 
 import { streamClaudeAgentSdk } from "../src/index.ts";
@@ -28,7 +26,7 @@ import { __testSetBridgeIntegrityState, setExtensionApi } from "../src/bridge-st
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { resetStack } from "../src/query-state.ts";
 import { consumeLikePi, encodeLikePi } from "./lib/pi-frame-consumer.mjs";
-import { fakeQuery } from "./lib/stream-harness.mjs";
+import { connectMcpClient, fakeQuery } from "./lib/stream-harness.mjs";
 
 const model = {
 	id: "claude-haiku-4-5",
@@ -96,10 +94,7 @@ function installFakeClaudeCode(observed, first, { callsTool, finalResult }) {
 	__testSetSdkQueryFactory(({ options }) => {
 		let closed = false;
 		return fakeQuery(async function* () {
-			const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-			await options.mcpServers["custom-tools"].instance.connect(serverTransport);
-			const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
-			await client.connect(clientTransport);
+			const client = await connectMcpClient(options.mcpServers["custom-tools"].instance);
 			yield { type: "system", subtype: "init", session_id: "fallback-session" };
 			for (const message of first) {
 				if (closed) return;

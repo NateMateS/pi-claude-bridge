@@ -7,8 +7,6 @@ import "./lib/debug-env.mjs";
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { Type } from "@earendil-works/pi-ai";
 
@@ -17,7 +15,7 @@ import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { isPiDispatchable, mcpToolAliases } from "../src/tool-mapping.ts";
 import { ctx } from "../src/query-state.ts";
 import { runInRequestLane } from "../src/request-lane.ts";
-import { collect, fakeQuery, useStreamTestEnv } from "./lib/stream-harness.mjs";
+import { collect, connectMcpClient, fakeQuery, useStreamTestEnv } from "./lib/stream-harness.mjs";
 import { model } from "./lib/model.mjs";
 
 const ENABLE = { name: "enable_extra", description: "Enables extra tools", parameters: Type.Object({}) };
@@ -32,11 +30,9 @@ function installFakeClaudeCode(observed) {
 	__testSetSdkQueryFactory(({ options }) => {
 		let closed = false;
 		return fakeQuery(async function* () {
-			const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-			await options.mcpServers["custom-tools"].instance.connect(serverTransport);
-			const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
-			client.setNotificationHandler(ToolListChangedNotificationSchema, () => { observed.listChanged += 1; });
-			await client.connect(clientTransport);
+			const client = await connectMcpClient(options.mcpServers["custom-tools"].instance, (client) => {
+				client.setNotificationHandler(ToolListChangedNotificationSchema, () => { observed.listChanged += 1; });
+			});
 			observed.client = client;
 			observed.initialTools = (await client.listTools()).tools.map((tool) => tool.name);
 			for (const message of [
@@ -129,13 +125,11 @@ function installTwoCallClaudeCode(observed, { tagCalls }) {
 	__testSetSdkQueryFactory(({ options }) => {
 		let closed = false;
 		return fakeQuery(async function* () {
-			const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-			await options.mcpServers["custom-tools"].instance.connect(serverTransport);
-			const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
-			client.setNotificationHandler(ToolListChangedNotificationSchema, async () => {
-				observed.latestTools = (await client.listTools()).tools;
+			const client = await connectMcpClient(options.mcpServers["custom-tools"].instance, (client) => {
+				client.setNotificationHandler(ToolListChangedNotificationSchema, async () => {
+					observed.latestTools = (await client.listTools()).tools;
+				});
 			});
-			await client.connect(clientTransport);
 			observed.client = client;
 			observed.latestTools = (await client.listTools()).tools;
 			yield { type: "system", subtype: "init", session_id: "served-tools-session" };

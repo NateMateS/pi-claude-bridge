@@ -10,8 +10,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, it } from "node:test";
 import { getSessionPath, parseJsonlFile } from "cc-session-io";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 // Not in the package's exports map: Pi's session prompt builder and section diff.
 import { buildSystemPromptSections, diffSystemPromptSections } from "../node_modules/@earendil-works/pi-coding-agent/dist/core/system-prompt.js";
@@ -20,7 +18,7 @@ import { streamClaudeAgentSdk } from "../src/index.ts";
 import { __testSetBridgeIntegrityState, getSharedSession, setExtensionApi } from "../src/bridge-state.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { resetStack } from "../src/query-state.ts";
-import { fakeQuery } from "./lib/stream-harness.mjs";
+import { connectMcpClient, fakeQuery } from "./lib/stream-harness.mjs";
 
 const model = { id: "claude-haiku-4-5", api: "claude-bridge", provider: "pi-claude", cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
 const REPLACEMENT = "You are Claude Code, Anthropic's official CLI for Claude.";
@@ -126,10 +124,7 @@ it("sends a system prompt change that arrives with tool results as a note after 
 		return fakeQuery(async function* () {
 			yield { type: "system", subtype: "init", session_id: options.resume ?? "22222222-2222-4222-8222-222222222222" };
 			if (first) {
-				const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-				await options.mcpServers["custom-tools"].instance.connect(serverTransport);
-				const client = new Client({ name: "offline-claude", version: "1.0.0" });
-				await client.connect(clientTransport);
+				const client = await connectMcpClient(options.mcpServers["custom-tools"].instance);
 				yield { type: "assistant", message: { id: "tool-message", content: [{ type: "tool_use", id: "t1", name: "mcp__custom-tools__echo", input: {} }] } };
 				const result = await client.callTool({ name: "echo", arguments: {}, _meta: { "claudecode/toolUseId": "t1" } });
 				delivered.push(result.content);

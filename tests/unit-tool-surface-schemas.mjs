@@ -10,15 +10,13 @@ import "./lib/debug-env.mjs";
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Type } from "@earendil-works/pi-ai";
 
 import { streamClaudeAgentSdk } from "../src/index.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { isDraft2020Schema } from "../src/json-schema-2020.ts";
 import { advertisedInputSchema, ServedToolServer } from "../src/served-tools.ts";
-import { collect, fakeQuery, useStreamTestEnv } from "./lib/stream-harness.mjs";
+import { collect, connectMcpClient, fakeQuery, useStreamTestEnv } from "./lib/stream-harness.mjs";
 import { model } from "./lib/model.mjs";
 
 /** An MCP-style schema (pi-mcp-adapter hands these to Pi verbatim). */
@@ -87,14 +85,6 @@ const INVALID_ARGS = {
 
 const richTool = { name: "draw", description: "Draws a shape", parameters: RICH_SCHEMA };
 
-async function connect(instance) {
-	const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-	await instance.connect(serverTransport);
-	const client = new Client({ name: "test-client", version: "1.0.0" });
-	await client.connect(clientTransport);
-	return client;
-}
-
 describe("the schema Claude sees", () => {
 	it("advertises the tool's own schema in tools/list, as Pi's native Anthropic provider declares it", async () => {
 		const received = [];
@@ -102,7 +92,7 @@ describe("the schema Claude sees", () => {
 			received.push(args);
 			return { content: [{ type: "text", text: "ok" }] };
 		});
-		const client = await connect(served.config.instance);
+		const client = await connectMcpClient(served.config.instance);
 		const listed = (await client.listTools()).tools;
 		assert.deepEqual(listed.find((tool) => tool.name === "draw").inputSchema, RICH_ADVERTISED);
 		const typebox = JSON.parse(JSON.stringify(TYPEBOX_PARAMETERS));
@@ -111,7 +101,7 @@ describe("the schema Claude sees", () => {
 
 	it("keeps the advertised schema when a tool is added mid-query", async () => {
 		const served = new ServedToolServer("custom-tools", [{ name: "read", description: "Read", parameters: TYPEBOX_PARAMETERS }], () => async () => ({ content: [] }));
-		const client = await connect(served.config.instance);
+		const client = await connectMcpClient(served.config.instance);
 		const update = served.update([{ name: "read", description: "Read", parameters: TYPEBOX_PARAMETERS }, richTool]);
 		assert.deepEqual((await client.listTools()).tools.find((tool) => tool.name === "draw").inputSchema, RICH_ADVERTISED);
 		assert.equal(await update, "relisted");
@@ -120,7 +110,7 @@ describe("the schema Claude sees", () => {
 	it("drops root combinators, which make Claude Code skip the tool", async () => {
 		const parameters = { ...RICH_SCHEMA, anyOf: [{ required: ["label"] }, { required: ["tags"] }], allOf: [{ required: ["at"] }] };
 		const served = new ServedToolServer("custom-tools", [{ ...richTool, parameters }], () => async () => ({ content: [] }));
-		const client = await connect(served.config.instance);
+		const client = await connectMcpClient(served.config.instance);
 		assert.deepEqual((await client.listTools()).tools[0].inputSchema, RICH_ADVERTISED);
 	});
 
@@ -145,7 +135,7 @@ describe("the schema Claude sees", () => {
 			received.push(args);
 			return { content: [{ type: "text", text: "ok" }] };
 		});
-		const client = await connect(served.config.instance);
+		const client = await connectMcpClient(served.config.instance);
 		const [listed] = (await client.listTools()).tools;
 		assert.equal(listed.description, "Legacy MCP tool");
 		assert.deepEqual(listed.inputSchema, {
@@ -223,7 +213,7 @@ describe("the arguments Pi receives", () => {
 				received.push(input);
 				return { content: [{ type: "text", text: "ok" }] };
 			});
-			const client = await connect(served.config.instance);
+			const client = await connectMcpClient(served.config.instance);
 			const result = await client.callTool({ name: "draw", arguments: args });
 			assert.notEqual(result.isError, true, "the MCP layer must not reject arguments; Pi decides");
 			assert.deepEqual(received, [args]);
@@ -239,10 +229,7 @@ function installFakeClaudeCode(observed, args) {
 	__testSetSdkQueryFactory(({ options }) => {
 		let closed = false;
 		return fakeQuery(async function* () {
-			const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-			await options.mcpServers["custom-tools"].instance.connect(serverTransport);
-			const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
-			await client.connect(clientTransport);
+			const client = await connectMcpClient(options.mcpServers["custom-tools"].instance);
 			observed.listed = (await client.listTools()).tools;
 			for (const message of [
 				{ type: "system", subtype: "init", session_id: "tool-schemas-session" },

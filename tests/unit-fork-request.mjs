@@ -20,13 +20,12 @@ import { notePiSessionEnded, notePiSessionStarted } from "../src/pi-sessions.ts"
 import { __testForkLaneCount } from "../src/query-state.ts";
 import { runInRequestLane } from "../src/request-lane.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
-import { collect, fakeQuery, useStreamTestEnv } from "./lib/stream-harness.mjs";
+import { collect, fakeQuery, tick, useStreamTestEnv } from "./lib/stream-harness.mjs";
 import { model } from "./lib/model.mjs";
 
 const SESSION = "live-pi-session";
 // The header extensions send; a public contract, so the test names it literally.
 const FORK_REQUEST_HEADER = "x-claude-bridge-fork";
-const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 const env = useStreamTestEnv("bridge-fork-request-");
 let claudeDir;
 

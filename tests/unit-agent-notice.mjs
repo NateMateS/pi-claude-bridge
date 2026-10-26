@@ -15,8 +15,6 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Type } from "@earendil-works/pi-ai";
 import { convertToLlm as bundledConvertToLlm } from "@earendil-works/pi-coding-agent";
 import { tsImport } from "tsx/esm/api";
@@ -28,7 +26,7 @@ import { loadConfig, recordProjectTrust } from "../src/config.ts";
 import { noteAnomaly } from "../src/agent-notice.ts";
 import { ctx, isForkLane, resetStack } from "../src/query-state.ts";
 import { currentRequestLaneId, runInRequestLane } from "../src/request-lane.ts";
-import { collect, fakeQuery } from "./lib/stream-harness.mjs";
+import { collect, connectMcpClient, fakeQuery } from "./lib/stream-harness.mjs";
 
 // Pi's own convertToLlm when installed: the function that turns the notice
 // into what the provider receives.
@@ -117,10 +115,7 @@ async function threeTurns(bridge, sessionId, { cwd } = {}) {
 	const system = { role: "system", content: "test system prompt", toolsAdded: [ECHO], timestamp: 0 };
 	const observed = [];
 	bridge.__testSetSdkQueryFactory(({ prompt, options }) => fakeQuery(async function* () {
-		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-		await options.mcpServers["custom-tools"].instance.connect(serverTransport);
-		const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
-		await client.connect(clientTransport);
+		const client = await connectMcpClient(options.mcpServers["custom-tools"].instance);
 		const tools = (await client.listTools()).tools.map((tool) => tool.name).sort();
 		// A text-only prompt reaches the SDK as a string.
 		const promptText = typeof prompt === "string" ? prompt : "[prompt stream]";
@@ -286,10 +281,7 @@ describe("agent notices", () => {
 			forkId = currentRequestLaneId();
 			return {
 				async *[Symbol.asyncIterator]() {
-					const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-					await options.mcpServers["custom-tools"].instance.connect(serverTransport);
-					const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
-					await client.connect(clientTransport);
+					const client = await connectMcpClient(options.mcpServers["custom-tools"].instance);
 					yield { type: "system", subtype: "init", session_id: "22222222-2222-4222-8222-222222222222" };
 					yield { type: "stream_event", event: { type: "message_start", message: { id: "m-fork", model: model.id, usage: { input_tokens: 1 } } } };
 					yield { type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "t-fork", name: "mcp__custom-tools__echo", input: {} } } };

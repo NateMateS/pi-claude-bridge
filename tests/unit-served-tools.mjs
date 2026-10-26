@@ -6,8 +6,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { connectMcpClient } from "./lib/stream-harness.mjs";
 import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { Type } from "@earendil-works/pi-ai";
 
@@ -18,12 +17,10 @@ const piTool = (name, description = `${name} tool`, parameters = Type.Object({})
 const echoHandler = (tool) => async () => ({ content: [{ type: "text", text: `ran ${tool.name}` }] });
 
 async function connect(instance) {
-	const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-	await instance.connect(serverTransport);
-	const client = new Client({ name: "test-client", version: "1.0.0" });
 	const notifications = [];
-	client.setNotificationHandler(ToolListChangedNotificationSchema, (notification) => { notifications.push(notification.method); });
-	await client.connect(clientTransport);
+	const client = await connectMcpClient(instance, (client) => {
+		client.setNotificationHandler(ToolListChangedNotificationSchema, (notification) => { notifications.push(notification.method); });
+	});
 	const listNames = async () => (await client.listTools()).tools.map((tool) => tool.name);
 	return { client, notifications, listNames };
 }

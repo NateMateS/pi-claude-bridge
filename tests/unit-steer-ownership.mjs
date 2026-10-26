@@ -13,8 +13,6 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Type } from "@earendil-works/pi-ai";
 import { ExtensionRunner, convertToLlm, createExtensionRuntime } from "@earendil-works/pi-coding-agent";
 
@@ -23,7 +21,7 @@ import { __testGetBridgeIntegrityState } from "../src/bridge-state.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { ctx } from "../src/query-state.ts";
 import { runInRequestLane } from "../src/request-lane.ts";
-import { collect, useStreamTestEnv } from "./lib/stream-harness.mjs";
+import { collect, connectMcpClient, useStreamTestEnv } from "./lib/stream-harness.mjs";
 import { model } from "./lib/model.mjs";
 
 const SLOW = { name: "slow_tool", description: "A slow tool", parameters: Type.Object({}) };
@@ -69,10 +67,7 @@ function installFakeClaudeCode(observed, turns) {
 					}
 					return;
 				}
-				const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-				await options.mcpServers["custom-tools"].instance.connect(serverTransport);
-				const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
-				await client.connect(clientTransport);
+				const client = await connectMcpClient(options.mcpServers["custom-tools"].instance);
 				yield { type: "system", subtype: "init", session_id: "steer-session" };
 				for (const [turn, callIds] of turns.entries()) {
 					yield { type: "stream_event", event: { type: "message_start", message: { id: `m${turn + 1}`, model: model.id, usage: { input_tokens: 1 } } } };

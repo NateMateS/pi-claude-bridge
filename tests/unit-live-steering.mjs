@@ -9,8 +9,6 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, it } from "node:test";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Type } from "@earendil-works/pi-ai";
 import { openSession } from "cc-session-io";
 
@@ -22,7 +20,7 @@ import { conversationFingerprint } from "../src/session-persistence.ts";
 import { historyDigest } from "../src/history-digest.ts";
 import { ctx, resetStack } from "../src/query-state.ts";
 import { runInRequestLane } from "../src/request-lane.ts";
-import { collect } from "./lib/stream-harness.mjs";
+import { collect, connectMcpClient, tick, waitFor } from "./lib/stream-harness.mjs";
 
 const model = { id: "claude-haiku-4-5", name: "Claude Haiku", api: "claude-bridge", provider: "pi-claude", baseUrl: "claude-bridge", reasoning: true, input: ["text", "image"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 200000, maxTokens: 8192 };
 const SLOW = { name: "slow_tool", description: "A slow tool", parameters: Type.Object({}) };
@@ -33,12 +31,6 @@ let clock = Date.now();
 const user = (content) => ({ role: "user", content, timestamp: clock++ });
 const toolResult = (id) => ({ role: "toolResult", toolCallId: id, toolName: SLOW.name, content: [{ type: "text", text: `result ${id}` }], isError: false, timestamp: clock++ });
 const system = { role: "system", content: "test system prompt", toolsAdded: [SLOW], timestamp: 0 };
-const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
-async function waitFor(check, what) {
-	const deadline = Date.now() + 1000;
-	while (!check() && Date.now() < deadline) await tick(5);
-	assert.ok(check(), `timed out waiting for ${what}`);
-}
 async function promptText(prompt) {
 	if (typeof prompt === "string") return prompt;
 	const parts = [];
@@ -78,10 +70,7 @@ function installFakeClaudeCode(turns, { abandon = false, writeFails = false } = 
 					yield { type: "result", subtype: "success" };
 					return;
 				}
-				const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-				await options.mcpServers["custom-tools"].instance.connect(serverTransport);
-				const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
-				await client.connect(clientTransport);
+				const client = await connectMcpClient(options.mcpServers["custom-tools"].instance);
 				yield { type: "system", subtype: "init", session_id: SESSION };
 				for (const [turn, ids] of turns.entries()) {
 					yield { type: "stream_event", event: { type: "message_start", message: { id: `tool-turn-${turn}`, model: model.id, usage: { input_tokens: 1 } } } };
@@ -392,10 +381,7 @@ function installEndingQuery() {
 					yield { type: "result", subtype: "success", session_id: options.resume ?? SESSION };
 					return;
 				}
-				const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-				await options.mcpServers["custom-tools"].instance.connect(serverTransport);
-				const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
-				await client.connect(clientTransport);
+				const client = await connectMcpClient(options.mcpServers["custom-tools"].instance);
 				yield { type: "system", subtype: "init", session_id: SESSION };
 				yield { type: "stream_event", event: { type: "message_start", message: { id: "ending-tool-turn", model: model.id, usage: { input_tokens: 1 } } } };
 				yield { type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "t1", name: `mcp__custom-tools__${SLOW.name}`, input: {} } } };

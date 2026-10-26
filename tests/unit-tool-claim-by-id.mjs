@@ -7,14 +7,12 @@ import "./lib/debug-env.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Type } from "@earendil-works/pi-ai";
 
 import { streamClaudeAgentSdk } from "../src/index.ts";
 import { __testSetBridgeIntegrityState } from "../src/bridge-state.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
-import { collect, fakeQuery, useStreamTestEnv } from "./lib/stream-harness.mjs";
+import { collect, connectMcpClient, fakeQuery, useStreamTestEnv } from "./lib/stream-harness.mjs";
 import { model } from "./lib/model.mjs";
 
 const ECHO = { name: "echo", description: "Echoes text", parameters: Type.Object({ text: Type.String() }) };
@@ -59,10 +57,7 @@ function installFakeClaudeCode(observed, script) {
 	__testSetSdkQueryFactory(({ options }) => {
 		let closed = false;
 		return fakeQuery(async function* () {
-			const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-			await options.mcpServers["custom-tools"].instance.connect(serverTransport);
-			const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
-			await client.connect(clientTransport);
+			const client = await connectMcpClient(options.mcpServers["custom-tools"].instance);
 			yield { type: "system", subtype: "init", session_id: "claim-by-id-session" };
 			for await (const message of script(client, observed)) {
 				if (closed) return;

@@ -15,8 +15,6 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Type } from "@earendil-works/pi-ai";
 import { Agent } from "../node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-agent-core/dist/index.js";
 
@@ -34,7 +32,7 @@ import * as sessionPersistence from "../src/session-persistence.ts";
 const forkLaneCount = () => queryState.__testForkLaneCount?.() ?? 0;
 import { runInRequestLane } from "../src/request-lane.ts";
 import { __testSetAccountRouter } from "../src/account-pool.ts";
-import { useClaudeDirTestEnv } from "./lib/stream-harness.mjs";
+import { connectMcpClient, tick, useClaudeDirTestEnv, waitFor } from "./lib/stream-harness.mjs";
 import { model } from "./lib/model.mjs";
 
 const SLOW = { name: "slow_tool", description: "A slow tool", parameters: Type.Object({ id: Type.String() }) };
@@ -46,8 +44,6 @@ const REVIEWER_PROMPT = "REVIEWER: return SAFE or UNSAFE";
 const REVIEWER_ANSWER = "VERDICT-SAFE";
 
 // --- A fake Claude Code serving every conversation ---
-
-const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function promptText(prompt) {
 	if (typeof prompt === "string") return prompt;
@@ -111,10 +107,7 @@ function installFakeClaudeCode(pick, { construct } = {}) {
 					record,
 					async *tools(calls) {
 						if (!client) {
-							const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-							await options.mcpServers["custom-tools"].instance.connect(serverTransport);
-							client = new Client({ name: "fake-claude-code", version: "1.0.0" });
-							await client.connect(clientTransport);
+							client = await connectMcpClient(options.mcpServers["custom-tools"].instance);
 						}
 						yield* toolMessage(`m${++messageNo}`, calls);
 						const results = await Promise.all(calls.map((call) => client.callTool({ name: call.tool, arguments: call.args, _meta: { "claudecode/toolUseId": call.id } })));
@@ -694,12 +687,6 @@ describe("genuine callbacks join their own query, even with a foreign call betwe
 });
 
 // --- A failure held for a tool-result callback (E3) keeps the lane mid-turn ---
-
-async function waitFor(check, what, ms = 1000) {
-	const deadline = Date.now() + ms;
-	while (!check() && Date.now() < deadline) await tick(5);
-	assert.ok(check(), `timed out waiting for ${what}`);
-}
 
 /** A parent in lane `sessionId` whose query fails after its tool turn reached
  *  Pi; resolves once the query is torn down and holds the failure. */

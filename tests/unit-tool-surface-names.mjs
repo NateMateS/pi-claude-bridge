@@ -9,8 +9,6 @@ import "./lib/debug-env.mjs";
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Type } from "@earendil-works/pi-ai";
 
 import { streamClaudeAgentSdk } from "../src/index.ts";
@@ -20,7 +18,7 @@ import { mapPiToolNameToSdk } from "../src/convert.ts";
 import { ServedToolServer } from "../src/served-tools.ts";
 import { MCP_TOOL_PREFIX } from "../src/skills.ts";
 import { mapToolName, mcpToolAliases } from "../src/tool-mapping.ts";
-import { collect, fakeQuery, useStreamTestEnv } from "./lib/stream-harness.mjs";
+import { collect, connectMcpClient, fakeQuery, useStreamTestEnv } from "./lib/stream-harness.mjs";
 import { model } from "./lib/model.mjs";
 
 const CLAUDE_SAFE = /^[a-zA-Z0-9_-]+$/;
@@ -100,10 +98,7 @@ describe("Pi tool names Claude Code cannot use verbatim", () => {
 	it("registers the aliases on the MCP server and keeps the same alias across a mid-turn update", async () => {
 		const tools = NAMES.map((name) => piTool(name));
 		const served = new ServedToolServer("custom-tools", tools, (tool) => async () => ({ content: [{ type: "text", text: `ran ${tool.name}` }] }));
-		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-		await served.config.instance.connect(serverTransport);
-		const client = new Client({ name: "test-client", version: "1.0.0" });
-		await client.connect(clientTransport);
+		const client = await connectMcpClient(served.config.instance);
 		const expected = resolveMcpTools(contextWith(NAMES)).customToolNameToSdk;
 		const listed = (await client.listTools()).tools.map((tool) => tool.name);
 		for (const name of listed) assertServable(`${MCP_TOOL_PREFIX}${name}`);
@@ -131,13 +126,6 @@ describe("an alias a running query has registered", () => {
 	const listNames = async (client) => (await client.listTools()).tools.map((tool) => tool.name);
 	// Valid under both declarations the tests serve.
 	const call = async (client, name) => (await client.callTool({ name, arguments: { text: "x", other: "y" } })).content[0].text;
-	async function connect(served) {
-		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-		await served.config.instance.connect(serverTransport);
-		const client = new Client({ name: "test-client", version: "1.0.0" });
-		await client.connect(clientTransport);
-		return client;
-	}
 
 	it("stays with its tool and is never handed to another name", () => {
 		const owned = new Map([[SLASH_SPACE, derived]]);
@@ -158,7 +146,7 @@ describe("an alias a running query has registered", () => {
 		const newcomer = piTool(derived);
 		let blocked = true;
 		const served = new ServedToolServer("custom-tools", [original], echo, { redefinitionBlocked: () => blocked });
-		const client = await connect(served);
+		const client = await connectMcpClient(served.config.instance);
 		assert.deepEqual(await listNames(client), [derived]);
 
 		const update = served.update([original, newcomer]);
@@ -196,7 +184,7 @@ describe("an alias a running query has registered", () => {
 		const original = piTool(SLASH_SPACE);
 		const newcomer = piTool(derived);
 		const served = new ServedToolServer("custom-tools", [original], echo);
-		const client = await connect(served);
+		const client = await connectMcpClient(served.config.instance);
 		const update = served.update([newcomer]);
 		assert.ok(update);
 		const listed = await listNames(client);
@@ -224,10 +212,7 @@ function installFakeClaudeCode(observed, targetPrefix, args) {
 	__testSetSdkQueryFactory(({ options }) => {
 		let closed = false;
 		return fakeQuery(async function* () {
-			const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-			await options.mcpServers["custom-tools"].instance.connect(serverTransport);
-			const client = new Client({ name: "fake-claude-code", version: "1.0.0" });
-			await client.connect(clientTransport);
+			const client = await connectMcpClient(options.mcpServers["custom-tools"].instance);
 			const listed = (await client.listTools()).tools.map((tool) => tool.name);
 			observed.qualified = listed.map((name) => `mcp__custom-tools__${claudeCodeNormalize(name)}`);
 			const target = listed.find((name) => claudeCodeNormalize(name).startsWith(targetPrefix));
