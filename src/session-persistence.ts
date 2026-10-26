@@ -702,9 +702,8 @@ function markTranscriptWrittenElsewhere(account: AccountSessionScope | undefined
 //
 // Why reuse the sessionId across full rebuilds:
 //   CC re-reads the JSONL on every --resume call — no in-process UUID
-//   caching. Validated in tests/exp-session-clear.mjs, including the case
-//   where CC had appended its own tool_use/tool_result records between
-//   rebuilds. Preserving the UUID means stable log correlation across
+//   caching, even when CC had appended its own tool_use/tool_result records
+//   between rebuilds. Preserving the UUID means stable log correlation across
 //   provider switches and no orphaned session files.
 //   A forked rebuild takes the fork's new id instead; on the preserved-id
 //   path it deletes the old file once the new one is written and verified.

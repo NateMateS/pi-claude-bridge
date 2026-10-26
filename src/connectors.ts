@@ -249,9 +249,8 @@ function connectorNameWords(segment: string): string[] {
 // sidecar structurally cannot do this itself" is THIS module's claim, not
 // theirs. RECLASSIFYING AN ENTRY HERE AS A READ WOULD MAKE A CONSUMER'S
 // CONFIRMATION CARD BYPASSABLE. Additions are safe and expected; removals and
-// read-verb reclassifications are breaking — coordinate first, see
-// docs/cross-repo.md. `unit-connectors.mjs` pins the set so a change has to be
-// deliberate.
+// read-verb reclassifications are breaking. `unit-connectors.mjs` pins the set
+// so a change has to be deliberate.
 export const CONNECTOR_WRITE_TOOLS = [
 	`${CONNECTOR_NS_GMAIL}create_draft`,
 	`${CONNECTOR_NS_GMAIL}create_label`,
@@ -578,31 +577,6 @@ function allowlistDenyOutput(toolName: string) {
 			permissionDecisionReason:
 				`Tool "${toolName}" is not available in this connector session. ` +
 				`Only bridged custom tools, claude.ai connector tools, and tool discovery are permitted here.`,
-		},
-	};
-}
-
-// PreToolUse hook that denies EVERY tool call. For children that must never
-// execute anything — the account probe runs `/usage` with bypassPermissions,
-// and a slash command needs no tools at all. Same fail-closed try/catch-deny
-// shape as the hooks above.
-export function denyAllToolsHook(): HookCallback {
-	return async (input) => {
-		try {
-			if (input.hook_event_name !== "PreToolUse") return { continue: true };
-			return denyAllOutput(typeof input.tool_name === "string" ? input.tool_name : "<unknown>");
-		} catch {
-			return denyAllOutput("<unknown>");
-		}
-	};
-}
-
-function denyAllOutput(toolName: string) {
-	return {
-		hookSpecificOutput: {
-			hookEventName: "PreToolUse" as const,
-			permissionDecision: "deny" as const,
-			permissionDecisionReason: `Tool "${toolName}" is not available: this session executes no tools.`,
 		},
 	};
 }

@@ -32,9 +32,8 @@ test("COMPATIBILITY CONTRACT: the server key is `claude.ai <Connector>` — chan
 	// Keyed as anything else, the connector also appears TWICE (28 servers vs
 	// 27), once from our declaration and once from the CLI's own loader.
 	//
-	// If this test fails, you are making a breaking change for a downstream
-	// repo. Coordinate with memsira first; see docs/cross-repo.md
-	// "The Connector Server Key Is The Tool Namespace — Must-Agree Across Repos".
+	// If this test fails, you are making a breaking change for hosts that pin
+	// fully-qualified connector tool names.
 	assert.equal(connectorServerName("Slack"), "claude.ai Slack");
 	assert.equal(connectorServerName("Google Calendar"), "claude.ai Google Calendar");
 	assert.equal(connectorServerName("  Figma  "), "claude.ai Figma", "trimmed, not otherwise rewritten");

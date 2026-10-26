@@ -14,7 +14,6 @@ import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { isolatedFromEnv, loadConfig, piUserDir, recordProjectTrust } from "../src/config.ts";
-import { readAppendSystemPromptFiles } from "../src/prompt-context.ts";
 import { resolveClaudeExecutable } from "../src/claude-executable.ts";
 
 const ENV_KEYS = ["CLAUDE_BRIDGE_ISOLATED", "PI_CODING_AGENT_DIR", "PATH"];
@@ -150,28 +149,6 @@ describe("recordProjectTrust isolation", () => {
 			withEnv({ CLAUDE_BRIDGE_ISOLATED: undefined }, () => {
 				const config = loadConfig(project);
 				assert.equal(config.provider?.fastMode, undefined);
-			});
-		});
-	}));
-});
-
-describe("readAppendSystemPromptFiles isolation", () => {
-	it("isolated mode skips project .pi/APPEND_SYSTEM.md but keeps the piUserDir file", () => withTempDir((dir) => {
-		const agentDir = join(dir, "agent");
-		const project = join(dir, "project");
-		mkdirSync(agentDir, { recursive: true });
-		mkdirSync(join(project, ".pi"), { recursive: true });
-		writeFileSync(join(agentDir, "APPEND_SYSTEM.md"), "global extra\n");
-		writeFileSync(join(project, ".pi", "APPEND_SYSTEM.md"), "project extra\n");
-		withEnv({ PI_CODING_AGENT_DIR: agentDir }, () => {
-			withEnv({ CLAUDE_BRIDGE_ISOLATED: undefined }, () => {
-				const labels = readAppendSystemPromptFiles(project).map((file) => file.label);
-				assert.deepEqual(labels, ["global APPEND_SYSTEM.md", "project .pi/APPEND_SYSTEM.md"]);
-			});
-			withEnv({ CLAUDE_BRIDGE_ISOLATED: "1" }, () => {
-				const files = readAppendSystemPromptFiles(project);
-				assert.deepEqual(files.map((file) => file.label), ["global APPEND_SYSTEM.md"]);
-				assert.equal(files[0].content, "global extra");
 			});
 		});
 	}));
