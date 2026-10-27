@@ -7,8 +7,8 @@ import { afterEach, describe, it } from "node:test";
 import { buildClaudeQueryOptions } from "../src/query-options.ts";
 
 const ROUTING_KEYS = ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
-const PARENT_SESSION_KEYS = ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_EFFORT"];
-const SENTINEL_KEYS = [...ROUTING_KEYS, ...PARENT_SESSION_KEYS, "ANTHROPIC_MODEL", "DISABLE_AUTO_COMPACT", "CLAUDE_CODE_RESUME_INTERRUPTED_TURN_MAX_AGE_MS", "CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING", "CLAUDE_CODE_ELEGANT_MEADOW", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"];
+const PARENT_SESSION_KEYS = ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_EFFORT"];
+const SENTINEL_KEYS = [...ROUTING_KEYS, ...PARENT_SESSION_KEYS, "CLAUDE_CODE_ENTRYPOINT", "ANTHROPIC_MODEL", "DISABLE_AUTO_COMPACT", "CLAUDE_CODE_RESUME_INTERRUPTED_TURN_MAX_AGE_MS", "CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING", "CLAUDE_CODE_ELEGANT_MEADOW", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"];
 const saved = new Map(SENTINEL_KEYS.map((key) => [key, process.env[key]]));
 
 afterEach(() => {
@@ -31,7 +31,7 @@ const model = {
 	maxTokens: 8192,
 };
 
-function childEnv(bridgeConfig) {
+function queryOptions(bridgeConfig) {
 	for (const key of ROUTING_KEYS) process.env[key] = `sentinel-${key}`;
 	process.env.ANTHROPIC_MODEL = "sentinel-model";
 	process.env.DISABLE_AUTO_COMPACT = "0";
@@ -42,7 +42,11 @@ function childEnv(bridgeConfig) {
 		bridgeConfig,
 		systemPrompt: "Pi prompt",
 		resumeSessionId: null,
-	}).queryOptions.env;
+	}).queryOptions;
+}
+
+function childEnv(bridgeConfig) {
+	return queryOptions(bridgeConfig).env;
 }
 
 describe("Claude Code child environment", () => {
@@ -76,10 +80,18 @@ describe("Claude Code child environment", () => {
 
 	it("does not run as nested in the Claude Code session Pi was started from", () => {
 		for (const key of PARENT_SESSION_KEYS) process.env[key] = `parent-${key}`;
+		process.env.CLAUDE_CODE_ENTRYPOINT = "sdk-ts";
 		process.env.CLAUDE_CODE_OAUTH_TOKEN = "own-token";
 		const env = childEnv({});
 		for (const key of PARENT_SESSION_KEYS) assert.equal(env[key], undefined, key);
+		// The SDK labels an unlabeled child "sdk-ts", which drains a plan's
+		// 5-hour window faster; the bridge's own label replaces the parent's.
+		assert.equal(env.CLAUDE_CODE_ENTRYPOINT, "pi-claude-bridge");
 		assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN, "own-token", "the login still passes through");
 		assert.equal(env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, "1");
+	});
+
+	it("turns off Claude Code's background memory consolidation, which its label no longer blocks", () => {
+		assert.equal(queryOptions({}).settings.autoDreamEnabled, false);
 	});
 });

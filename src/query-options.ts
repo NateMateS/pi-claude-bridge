@@ -202,6 +202,13 @@ export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): Bu
 	// CLAUDE_CODE_ELEGANT_MEADOW=0: Claude Code 2.1.308+ otherwise writes every
 	// API request it sends into the session file as api-request* records, about
 	// a third of a bridge transcript's bytes. The bridge never reads them.
+	// CLAUDE_CODE_ENTRYPOINT: left unset, the SDK labels the child "sdk-ts", and
+	// requests under that label use a plan's 5-hour window faster than the same
+	// tokens from the terminal app. The bridge names itself instead of borrowing
+	// another client's label.
+	// autoDreamEnabled: false: Claude Code skips background memory consolidation
+	// for SDK labels only. Under the bridge's own label a server flag decides,
+	// and an explicit setting overrides that flag.
 	const childEnv = {
 		...claudeChildEnv(account, providerSettings.inheritAnthropicEnv),
 		ENABLE_CLAUDEAI_MCP_SERVERS: enableCloudMcp ? "1" : "0",
@@ -210,6 +217,7 @@ export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): Bu
 		CLAUDE_CODE_RESUME_INTERRUPTED_TURN_MAX_AGE_MS: "1",
 		CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING: "1",
 		CLAUDE_CODE_ELEGANT_MEADOW: "0",
+		CLAUDE_CODE_ENTRYPOINT: "pi-claude-bridge",
 	};
 	const queryOptions: NonNullable<Parameters<typeof query>[0]["options"]> = {
 		cwd,
@@ -219,7 +227,7 @@ export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): Bu
 		permissionMode: "bypassPermissions",
 		includePartialMessages: true,
 		...(fallbackModel ? { fallbackModel } : {}),
-		settings: { claudeMdExcludes, ...(providerSettings.fastMode ? { fastMode: true } : {}) },
+		settings: { claudeMdExcludes, autoDreamEnabled: false, ...(providerSettings.fastMode ? { fastMode: true } : {}) },
 		systemPrompt: { type: "custom", prompt: outbound.prompt, snapshot: false },
 		extraArgs,
 		strictMcpConfig: true,
