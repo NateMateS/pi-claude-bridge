@@ -7,10 +7,10 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 ### Fixed
 
 - **Bridge requests use a plan's 5-hour limit at the normal rate.**
-  - **Before:** the Agent SDK labeled every Claude Code process the bridge started as an SDK app (`sdk-ts`). Several independent A/B tests show requests under that label using a plan's 5-hour window about 1.6 to 2.9 times as fast as the same tokens from Claude Code's terminal app. The weekly limit is not affected.
+  - **Before:** the Agent SDK labeled every Claude Code process the bridge started as an SDK app (`sdk-ts`). Several independent A/B tests show requests under that label using a plan's 5-hour window about 1.6 to 2.9 times as fast as the same tokens from Claude Code's terminal app. The weekly limit was reported unaffected.
   - **Now:** the bridge labels its Claude Code processes `pi-claude-bridge` (`CLAUDE_CODE_ENTRYPOINT`), its own name rather than another client's. The same tests measured labels outside Claude Code's SDK list at the terminal app's rate. A label inherited from a parent Claude Code session is still replaced.
   - Claude Code hides only SDK-labeled sessions from its terminal `/resume` list, so bridge sessions now appear there when you run `claude --resume` in the same folder.
-  - Claude Code also skipped its background memory consolidation ("auto-dream") for SDK labels only, so the bridge now turns it off in the settings it passes. Otherwise a server-side switch could start a consolidation agent that spends plan usage after a run of bridge sessions.
+  - Claude Code also skipped its background memory consolidation ("auto-dream") for SDK labels only, so the bridge now turns it off in the settings it passes. Otherwise a server-side switch could start a consolidation agent that spends plan usage after a run of bridge sessions. (`95d0705`)
 
 ## 2026-10-25
 
