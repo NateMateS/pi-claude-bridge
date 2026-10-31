@@ -83,6 +83,48 @@ function parsePartialJson(input: string, fallback: Record<string, unknown>): Rec
 	try { return JSON.parse(input); } catch { return fallback; }
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+	value !== null && typeof value === "object" && !Array.isArray(value);
+
+/**
+ * What the model sent for each tool call, by tool_use id, as Claude Code
+ * recorded it from the API response: the SDK message's `wire_tool_inputs`
+ * (undocumented; present on Claude Code 2.1.284 and 2.1.314). The input in
+ * `message.content` is Claude Code's display copy, in which a string's
+ * backslash-u-and-four-hex-digits text is decoded into the character
+ * (anthropics/claude-code#72957, open on 2026-10-31): a call meant to write
+ * that text would write the character, and an edit naming it would never
+ * match. Undefined on a Claude Code that drops the field.
+ */
+export function wireToolInputsOf(message: unknown): Record<string, unknown> | undefined {
+	const wire = isRecord(message) ? message.wire_tool_inputs : undefined;
+	return isRecord(wire) ? wire : undefined;
+}
+
+/**
+ * A tool call's input as the model sent it, for Pi to run: Claude Code's
+ * record of the API response (wireToolInputsOf), else the call's own streamed
+ * JSON once it parses whole, else what the block already holds from the
+ * stream, else the display copy as before. Claude Code's tools/call carries
+ * the display copy, so the call ledger keeps that one to match it by.
+ */
+export function sentToolInput(
+	block: { id: string; input?: unknown },
+	wire: Record<string, unknown> | undefined,
+	streamed?: { partialJson?: unknown; arguments?: unknown },
+): Record<string, unknown> {
+	const recorded = wire?.[block.id];
+	if (isRecord(recorded)) return recorded;
+	if (streamed && typeof streamed.partialJson === "string" && streamed.partialJson) {
+		try {
+			const parsed: unknown = JSON.parse(streamed.partialJson);
+			if (isRecord(parsed)) return parsed;
+		} catch { /* not whole yet */ }
+	}
+	if (streamed && !("partialJson" in streamed) && isRecord(streamed.arguments)) return streamed.arguments;
+	return isRecord(block.input) ? block.input : {};
+}
+
 // Both take the query context explicitly (defaulting to the live one) so the
 // completion/teardown handlers in query-run.ts can finalize the stream of the query
 // they were created for — after a quarantine the live ctx() is a new query's.
@@ -754,13 +796,14 @@ export function finalizeToolUseTurnFromMcpInvocation(
 		const block = queryCtx.turnBlocks[idx] as any;
 		if ("partialJson" in block) {
 			// Stream ended before content_block_stop. The SDK invoked this handler
-			// with the COMPLETE schema-validated input, so the handler's copy is
-			// authoritative — the streamed partial JSON is by definition behind it.
-			// Settling from the partial forwards `{}`-argument calls that Pi then
-			// executes and errors on, a divergence the synthesize branch below
-			// cannot have.
-			block.arguments = mappedArgs;
-			queryCtx.calls.updateArgs(block.id, block.arguments);
+			// with the COMPLETE schema-validated input, in Claude Code's decoded
+			// display copy (wireToolInputsOf). The streamed JSON is what the model
+			// sent, so it wins when it parses whole; a partial that doesn't is
+			// behind the handler's copy, and settling from it forwards
+			// `{}`-argument calls that Pi then executes and errors on, a divergence
+			// the synthesize branch below cannot have.
+			block.arguments = mapToolArgs(block.name, sentToolInput({ id: block.id, input: mappedArgs }, undefined, block));
+			queryCtx.calls.updateArgs(block.id, mappedArgs);
 			delete block.partialJson;
 			delete block.index;
 			queryCtx.currentPiStream.push({ type: "toolcall_end", contentIndex: idx, toolCall: block, partial: queryCtx.turnOutput });
@@ -832,14 +875,15 @@ function settlePartialCallsOrEndTurn(
 		queryCtx.currentPiStream.push({ type: "toolcall_end", contentIndex: idx, toolCall: block, partial: queryCtx.turnOutput });
 	}
 	// Settle every OTHER still-partial block whose handler has fired: each
-	// waiting handler carries the authoritative args for its own call.
+	// waiting handler carries complete args for its own call, Claude Code's
+	// display copy, used unless the call's own streamed JSON parses whole.
 	for (let i = 0; i < queryCtx.turnBlocks.length; i++) {
 		const sibling = queryCtx.turnBlocks[i] as any;
 		if (sibling.type !== "toolCall" || !("partialJson" in sibling) || !isLiveBlock(sibling)) continue;
 		const waiting = queryCtx.calls.waiting.get(sibling.id);
 		if (!waiting) continue;
-		sibling.arguments = waiting.args;
-		queryCtx.calls.updateArgs(sibling.id, sibling.arguments);
+		sibling.arguments = mapToolArgs(sibling.name, sentToolInput({ id: sibling.id, input: waiting.args }, undefined, sibling));
+		queryCtx.calls.updateArgs(sibling.id, waiting.args);
 		delete sibling.partialJson;
 		delete sibling.index;
 		queryCtx.currentPiStream.push({ type: "toolcall_end", contentIndex: i, toolCall: sibling, partial: queryCtx.turnOutput });
@@ -1112,6 +1156,7 @@ function appendMissingToolUsesFromAssistant(
 	model: Model<any>,
 	customToolNameToPi: Map<string, string>,
 	c: QueryContext,
+	wire: Record<string, unknown> | undefined = undefined,
 ): boolean {
 	if (!assistantMsg?.content) return false;
 	// With a dead stream, ids are still RECORDED (claims and result matching
@@ -1148,14 +1193,15 @@ function appendMissingToolUsesFromAssistant(
 		}
 		sawToolUse = true;
 		const name = mapToolName(block.name, customToolNameToPi);
-		const mappedArgs = mapToolArgs(name, block.input);
-		c.calls.record(block.id, name, mappedArgs);
+		// The ledger matches Claude Code's tools/call, which carries the display copy; Pi runs what the model sent.
+		const shownArgs = mapToolArgs(name, block.input);
+		c.calls.record(block.id, name, shownArgs);
 		if (!streamLive) continue;
 		if (existingIdx >= 0) {
 			const existing = c.turnBlocks[existingIdx] as any;
 			existing.name = name;
-			existing.arguments = mappedArgs;
-			c.calls.updateArgs(block.id, mappedArgs);
+			existing.arguments = mapToolArgs(name, sentToolInput(block, wire, existing));
+			c.calls.updateArgs(block.id, shownArgs);
 			if ("partialJson" in existing) {
 				delete existing.partialJson;
 				delete existing.index;
@@ -1168,7 +1214,7 @@ function appendMissingToolUsesFromAssistant(
 		const idx = addTurnBlock(c, {
 			type: "toolCall", id: block.id,
 			name,
-			arguments: mappedArgs,
+			arguments: mapToolArgs(name, sentToolInput(block, wire)),
 		});
 		const toolBlock = c.turnBlocks[idx];
 		c.currentPiStream?.push({ type: "toolcall_start", contentIndex: idx, partial: c.turnOutput });
@@ -1253,7 +1299,7 @@ export function dropCallsClaudeCodeAnswered(message: SDKMessage, c: QueryContext
  *  Text and thinking are deduped against what the current SDK query rendered
  *  and tool calls by id, so a re-yield of the same message renders only what
  *  is new. */
-function renderCompletedBlocks(c: QueryContext, content: Array<any>, customToolNameToPi: Map<string, string>, label: string): void {
+function renderCompletedBlocks(c: QueryContext, content: Array<any>, customToolNameToPi: Map<string, string>, label: string, wire?: Record<string, unknown>): void {
 	// Deduped against everything the current SDK query rendered, not just
 	// same-id re-yields: a rejected turn's synthesized error ("You've hit your
 	// weekly limit") arrives as several yields whose ids differ or are absent.
@@ -1316,8 +1362,9 @@ function renderCompletedBlocks(c: QueryContext, content: Array<any>, customToolN
 			ensureTurnStarted(c);
 			c.turnSawToolCall = true;
 			const mappedName = mapToolName(block.name, customToolNameToPi);
-			const mappedArgs = mapToolArgs(mappedName, block.input);
-			c.calls.record(block.id, mappedName, mappedArgs);
+			// The ledger matches Claude Code's tools/call, which carries the display copy; Pi runs what the model sent.
+			const shownArgs = mapToolArgs(mappedName, block.input);
+			c.calls.record(block.id, mappedName, shownArgs);
 			// A same-message re-yield of an already-mirrored call refreshes its
 			// arguments in place — a second toolCall block would make pi dispatch
 			// the tool twice.
@@ -1325,14 +1372,14 @@ function renderCompletedBlocks(c: QueryContext, content: Array<any>, customToolN
 			if (existingIdx >= 0) {
 				const existing = c.turnBlocks[existingIdx] as any;
 				existing.name = mappedName;
-				existing.arguments = mappedArgs;
-				c.calls.updateArgs(block.id, mappedArgs);
+				existing.arguments = mapToolArgs(mappedName, sentToolInput(block, wire, existing));
+				c.calls.updateArgs(block.id, shownArgs);
 				continue;
 			}
 			const idx = addTurnBlock(c, {
 				type: "toolCall", id: block.id,
 				name: mappedName,
-				arguments: mappedArgs,
+				arguments: mapToolArgs(mappedName, sentToolInput(block, wire)),
 			});
 			const toolBlock = c.turnBlocks[idx];
 			c.currentPiStream?.push({ type: "toolcall_start", contentIndex: idx, partial: c.turnOutput });
@@ -1350,7 +1397,7 @@ function renderCompletedBlocks(c: QueryContext, content: Array<any>, customToolN
  *  so none of message_delta/message_stop will follow: a tool-use turn ends by
  *  the grace timer, which every yield of the replacement restarts, so calls
  *  a later re-yield adds still ship in the same turn. */
-function renderNonStreamingReplacement(assistantMsg: any, model: Model<any>, customToolNameToPi: Map<string, string>, c: QueryContext): void {
+function renderNonStreamingReplacement(assistantMsg: any, model: Model<any>, customToolNameToPi: Map<string, string>, c: QueryContext, wire?: Record<string, unknown>): void {
 	const id: string = assistantMsg.id;
 	const reyield = id === c.fallbackMessageId;
 	if (!reyield) {
@@ -1360,7 +1407,7 @@ function renderNonStreamingReplacement(assistantMsg: any, model: Model<any>, cus
 		c.streamAttempt = null;
 	}
 	debug(`processAssistantMessage: non-streaming replacement ${id}: ${assistantMsg.content.length} blocks, types=${assistantMsg.content.map((b: any) => b.type).join(",")}${reyield ? " (re-yield)" : ""}`);
-	renderCompletedBlocks(c, assistantMsg.content, customToolNameToPi, "non-streaming replacement");
+	renderCompletedBlocks(c, assistantMsg.content, customToolNameToPi, "non-streaming replacement", wire);
 	if (assistantMsg.usage && c.turnOutput) updateUsage(c.turnOutput, assistantMsg.usage, model, c);
 	if (c.turnSawToolCall) {
 		scheduleToolUseTurnEnd(c, () => finalizeToolUseTurnAtAssistantBoundary(c), "non-streaming-replacement");
@@ -1371,17 +1418,19 @@ function renderNonStreamingReplacement(assistantMsg: any, model: Model<any>, cus
 export function processAssistantMessage(message: SDKMessage, model: Model<any>, customToolNameToPi: Map<string, string>, c: QueryContext = ctx()): void {
 	const assistantMsg = (message as any).message;
 	if (!assistantMsg?.content) return;
+	// What the model sent for each tool call: Pi runs that, never Claude Code's decoded display copy.
+	const wire = wireToolInputsOf(message);
 	// A completed SDK message can lag behind the tool-use turn that Pi already
 	// consumed. In particular, repeated no-stream assistant yields can expand as
 	// later siblings in a parallel batch become available. Keep their ids for
 	// handler matching, but never append to the delivered turnOutput object.
 	if (!c.currentPiStream || !c.turnOutput) {
-		appendMissingToolUsesFromAssistant(assistantMsg, model, customToolNameToPi, c);
+		appendMissingToolUsesFromAssistant(assistantMsg, model, customToolNameToPi, c, wire);
 		return;
 	}
 	updateTurnResponseModel(assistantMsg.model, c);
 	if (isNonStreamingReplacement(message, assistantMsg, c)) {
-		renderNonStreamingReplacement(assistantMsg, model, customToolNameToPi, c);
+		renderNonStreamingReplacement(assistantMsg, model, customToolNameToPi, c, wire);
 		return;
 	}
 	if (c.turnSawStreamEvent) {
@@ -1395,7 +1444,7 @@ export function processAssistantMessage(message: SDKMessage, model: Model<any>, 
 		// placeholders. The grace timer force-ends the turn if the stream goes
 		// silent, so pi still gets to execute the tools and unblock the MCP
 		// handlers.
-		if (appendMissingToolUsesFromAssistant(assistantMsg, model, customToolNameToPi, c)) {
+		if (appendMissingToolUsesFromAssistant(assistantMsg, model, customToolNameToPi, c, wire)) {
 			c.turnSawToolCall = true;
 			scheduleToolUseTurnEnd(c, () => finalizeToolUseTurnAtAssistantBoundary(c), "assistant-boundary");
 		}
@@ -1420,7 +1469,7 @@ export function processAssistantMessage(message: SDKMessage, model: Model<any>, 
 	// produced no content blocks, since `turnSawStreamEvent` only tracks those.
 	c.beginChildMessage(assistantMsg.id);
 	debug(`processAssistantMessage fallback: ${assistantMsg.content.length} blocks, types=${assistantMsg.content.map((b: any) => b.type).join(",")}${sameMessage ? " (same message re-yield)" : ""}`);
-	renderCompletedBlocks(c, assistantMsg.content, customToolNameToPi, "processAssistantMessage fallback");
+	renderCompletedBlocks(c, assistantMsg.content, customToolNameToPi, "processAssistantMessage fallback", wire);
 	if (assistantMsg.usage && c.turnOutput) updateUsage(c.turnOutput, assistantMsg.usage, model, c);
 
 	// End the stream on tool_use. Immediate (no grace deferral) ON PURPOSE: this

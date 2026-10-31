@@ -2,6 +2,14 @@
 
 Notable changes to this fork, newest first. The fork has no version numbers yet, so changes are grouped by the date they landed on main (Pacific time). A change that took several days to finish sits under the day it was finished. Each entry says what was wrong or missing, and what the bridge does now. Most entries list the commits behind them.
 
+## 2026-10-31
+
+### Fixed
+
+- **Pi runs a tool call's input as Claude wrote it, escapes included.**
+  - **Before:** Claude Code decodes a string's backslash-u-and-four-hex-digits text into the character before any tool runs ([anthropics/claude-code#72957](https://github.com/anthropics/claude-code/issues/72957)), and the bridge handed Pi that decoded copy. A call meant to write such an escape wrote the raw character, often an invisible one, and an edit naming a line that spells one never matched.
+  - **Now:** the bridge gives Pi the input as the model sent it: Claude Code's record of the API response on each assistant message (`wire_tool_inputs`, not in the SDK's types), else the call's own streamed JSON once it parses whole, else the decoded copy as before. Claude Code's `tools/call` still carries the decoded copy, so the bridge still matches each call by that one.
+
 ## 2026-10-27
 
 ### Fixed

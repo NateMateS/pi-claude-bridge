@@ -29,7 +29,7 @@ function installFakeStream() {
 describe("grace finalize argument settlement", () => {
 	beforeEach(() => resetStack());
 
-	it("settles a still-partial block from the handler's authoritative args, never the partial JSON", () => {
+	it("settles a still-partial block from the handler's complete args, never a partial JSON that isn't whole", () => {
 		const c = ctx();
 		c.resetTurnState(model);
 		const events = installFakeStream();
