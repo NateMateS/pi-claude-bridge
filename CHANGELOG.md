@@ -2,6 +2,14 @@
 
 Notable changes to this fork, newest first. The fork has no version numbers yet, so changes are grouped by the date they landed on main (Pacific time). A change that took several days to finish sits under the day it was finished. Each entry says what was wrong or missing, and what the bridge does now. Most entries list the commits behind them.
 
+## 2026-11-03
+
+### Fixed
+
+- **An `apiKeyHelper` login counts only when Claude Code will run it.**
+  - **Before:** the bridge counted an `apiKeyHelper` in Claude Code's user `settings.json` as a login and showed its models. Its Claude Code loads no settings files unless connectors are on or `provider.settingSources` lists `"user"`, so Claude Code never ran the helper, and every request failed with "Not logged in". macOS was not affected, because the bridge counts a macOS machine as logged in through the keychain.
+  - **Now:** the helper counts only when the bridge's Claude Code loads user settings. The README says to set `provider.settingSources: ["user"]` for such a login.
+
 ## 2026-10-31
 
 ### Fixed

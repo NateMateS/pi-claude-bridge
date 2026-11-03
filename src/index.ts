@@ -16,7 +16,7 @@ import { debug, moduleInstanceId } from "./debug.ts";
 import { logVersions } from "./versions.ts";
 import { noteAnomaly, notePromptSource, takeAgentNotice } from "./agent-notice.ts";
 import { preflightClaudeExecutable, resolveClaudeExecutable } from "./claude-executable.ts";
-import { connectorsEnabledFor } from "./connectors.ts";
+import { connectorsEnabledFor, settingSourcesForQuery } from "./connectors.ts";
 import { deleteSharedSessionLane, getExtensionApi, getSharedSession, noteReloadWithLiveWriter, recordStartedLane, safeNotify, setExtensionApi, setPiUI, setSharedSession, takeReloadWithLiveWriter, takeStartedLane, type SessionState } from "./bridge-state.ts";
 import { primeConnectorServers } from "./connector-runtime.ts";
 import { cancelScheduledSessionPersistence, isForeignConversation, persistedClaudeSessionId, restoreSharedSessionFromPi, schedulePersistSharedSession, syncSharedSession } from "./session-persistence.ts";
@@ -130,6 +130,14 @@ function releaseProviderTokens(event: string): void {
 // its own streamSimple — the exact split-brain the tokens exist to prevent.
 let nativeProviderInstance: unknown;
 
+/** A login the default-scope child can use, judged with the setting sources
+ *  its queries load (query-options.ts), since an apiKeyHelper runs only from
+ *  user settings. */
+function hasDirectClaudeLogin(cwd: string): boolean {
+	const config = loadConfig(cwd);
+	return hasClaudeCredentials(unmanagedClaudeEnv(), undefined, settingSourcesForQuery(connectorsEnabledFor(config), config.provider?.settingSources));
+}
+
 function applyProviderRegistration(trigger: string): void {
 	const pi = getExtensionApi();
 	if (!pi) { debug(`${trigger}: applyProviderRegistration skipped — no extensionApi`); return; }
@@ -139,14 +147,14 @@ function applyProviderRegistration(trigger: string): void {
 		debug(`${trigger}: registration noop — non-primary instance (module=${moduleInstanceId})`);
 		return;
 	}
-	const credentialed = hasClaudeCredentials(unmanagedClaudeEnv()) || Boolean(resolveClaudeAccountRouter());
+	const credentialed = hasDirectClaudeLogin(process.cwd()) || Boolean(resolveClaudeAccountRouter());
 	debug(`${trigger}: native registration upsert, credentialed=${credentialed} (module=${moduleInstanceId})`);
 	// Start the connector inventory now, not on the first turn: the query path
 	// can only read a synchronous snapshot, so priming here is what gets the
 	// declarations in place before turn 1. Fire and forget —
 	// registration must not wait on the network. Primes the DEFAULT credential
 	// scope only; managed profiles are primed per request in their own scope.
-	if (hasClaudeCredentials(unmanagedClaudeEnv()) && connectorsEnabledFor(loadConfig(process.cwd()))) primeConnectorServers();
+	if (hasDirectClaudeLogin(process.cwd()) && connectorsEnabledFor(loadConfig(process.cwd()))) primeConnectorServers();
 	// Claim ordering: stream guard BEFORE registerProvider so a concurrent
 	// subagent can never observe a registered provider without an owner.
 	g[ACTIVE_STREAM_SIMPLE_KEY] = streamClaudeAgentSdk;
@@ -157,7 +165,7 @@ function applyProviderRegistration(trigger: string): void {
 			process.env,
 			// Availability includes configured accounts (provider.accounts): their
 			// logins are in folders the direct existence probes do not check.
-			() => hasClaudeCredentials(unmanagedClaudeEnv()) || Boolean(resolveClaudeAccountRouter()),
+			() => hasDirectClaudeLogin(process.cwd()) || Boolean(resolveClaudeAccountRouter()),
 		);
 		(pi.registerProvider as (provider: unknown) => void)(nativeProviderInstance);
 	} catch (err) {
@@ -334,8 +342,9 @@ function streamRequestInLane(
 	// (a) re-upsert the provider (primary-only) so pi's availability recompute
 	// hides the models, and (b) fail this request with a clear, actionable
 	// message instead of letting the SDK spawn die with a generic error. The
-	// check is cheap (existsSync + env reads only, no credential contents).
-	if (!hasClaudeCredentials(unmanagedClaudeEnv()) && !resolveClaudeAccountRouter()) {
+	// check is cheap (existsSync, env and bridge-config reads only, no
+	// credential contents).
+	if (!hasDirectClaudeLogin(cwd) && !resolveClaudeAccountRouter()) {
 		try { applyProviderRegistration("pre-spawn"); } catch { /* best effort */ }
 		const message = "Claude account not connected — connect an account (or run `claude login`) and retry.";
 		debug(`provider: pre-spawn credential check failed; failing fast: ${message}`);

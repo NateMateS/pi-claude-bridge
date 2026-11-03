@@ -67,7 +67,10 @@ function hasApiKeyHelper(configDir: string): boolean {
  *     _ANTHROPIC_AWS / _MANTLE (such routing needs no local key file);
  *   - `.credentials.json` in the resolved config dir (existence only — the file
  *     is never opened; written mode 0600 by `claude login`);
- *   - `settings.json` apiKeyHelper (presence only — see hasApiKeyHelper).
+ *   - `settings.json` apiKeyHelper (presence only — see hasApiKeyHelper), only
+ *     when `settingSources` includes "user": Claude Code runs the helper from
+ *     its user settings, and a child given no setting sources never runs it
+ *     and reports "Not logged in".
  *
  * On macOS the CLI keeps OAuth tokens in the login Keychain, not in
  * `.credentials.json`, and the Keychain cannot be probed cheaply, so darwin
@@ -77,6 +80,7 @@ function hasApiKeyHelper(configDir: string): boolean {
 export function hasClaudeCredentials(
 	env: NodeJS.ProcessEnv = process.env,
 	platform: NodeJS.Platform = osPlatform(),
+	settingSources: readonly string[] = [],
 ): boolean {
 	if (nonEmptyEnv(env.CLAUDE_CODE_OAUTH_TOKEN)) return true;
 	if (nonEmptyEnv(env.ANTHROPIC_API_KEY)) return true;
@@ -89,7 +93,7 @@ export function hasClaudeCredentials(
 
 	const configDir = resolveClaudeConfigDir(env);
 	if (existsSync(join(configDir, ".credentials.json"))) return true;
-	if (hasApiKeyHelper(configDir)) return true;
+	if (settingSources.includes("user") && hasApiKeyHelper(configDir)) return true;
 
 	if (platform === "darwin") return true;
 
