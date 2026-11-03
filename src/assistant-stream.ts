@@ -234,7 +234,7 @@ function completedReplyMessage(c: QueryContext): AssistantMessage | undefined {
  *  Otherwise the message ends as an error. Pi persists every
  *  terminal message, errors included, so the error message is built like the
  *  done message (terminalMessage): no truncated tool call, no block of an
- *  abandoned stream attempt. It is always a copy: Pi may still be encoding
+ *  abandoned stream attempt. It is always a copy: Pi may still be consuming
  *  queued events against the live partial, which must keep every block at
  *  its index. `fields` ride the error message only (rate-limit metadata).
  *
@@ -332,13 +332,11 @@ export const ABORTED_MESSAGE = "Operation aborted";
 // started. So the discard withdraws a waiting call without waiting for that
 // cancel.
 //
-// Pi's stream contract is APPEND-ONLY. Its frame encoder (pi-ai
-// AssistantMessageFrameEncoder, run by coding-agent on every event) rejects a
-// second start for an index, its reducer requires every start at the current
-// content length, and both it and coding-agent's toJsonEvent read the block at
-// an event's index from the live partial WHEN THE EVENT IS CONSUMED, which
-// lags the provider. So once Pi has seen a block, the live content array keeps
-// it at its index with its type, forever. An abandoned attempt's blocks
+// The stream is APPEND-ONLY. Pi consumes each event after the provider
+// produced it, and coding-agent's toJsonEvent (RPC/JSON mode) then reads the
+// block at a toolcall_start's index from the live partial and fails when it
+// is not a tool call. So once Pi has seen a block, the live content array
+// keeps it at its index with its type, forever. An abandoned attempt's blocks
 // therefore stay in the live partial, receive no further events, and are
 // marked discarded; the retry's blocks are appended after them; and the
 // terminal message Pi persists (the done message, a separate object when

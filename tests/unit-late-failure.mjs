@@ -12,13 +12,13 @@ import { readFileSync } from "node:fs";
 import { openSession } from "cc-session-io";
 import { describe, it } from "node:test";
 
-import { AssistantMessageFrameEncoder, Type } from "@earendil-works/pi-ai";
-import { runAgentLoop } from "../node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-agent-core/dist/index.js";
+import { Type } from "typebox";
+import { runAgentLoop } from "@earendil-works/pi-agent-core";
 import { streamClaudeAgentSdk } from "../src/index.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { ctx } from "../src/query-state.ts";
 import { runInRequestLane } from "../src/request-lane.ts";
-import { consumeLikePi, encodeLikePi } from "./lib/pi-frame-consumer.mjs";
+import { consumeLikePi, encodeLikePi, piConsumer } from "./lib/pi-frame-consumer.mjs";
 import { collect, fakeQuery, useClaudeDirTestEnv } from "./lib/stream-harness.mjs";
 import { model } from "./lib/model.mjs";
 
@@ -59,7 +59,7 @@ function installFailingQuery(tail, gate = Promise.resolve()) {
 	return closed;
 }
 
-/** Pi's real loop; every provider stream is encoded like Pi does. */
+/** Pi's real loop; every provider stream is consumed like Pi does. */
 async function runPiTurn(sessionId, closed, releaseFailure, onToolRun = () => {}) {
 	const streams = [];
 	let executions = 0;
@@ -83,14 +83,14 @@ async function runPiTurn(sessionId, closed, releaseFailure, onToolRun = () => {}
 		(m, context, options) => {
 			const inner = streamClaudeAgentSdk(m, context, options);
 			const events = [];
-			const encoder = new AssistantMessageFrameEncoder();
+			const consumer = piConsumer();
 			streams.push(events);
 			return {
 				async *[Symbol.asyncIterator]() {
 					for await (const event of inner) {
 						events.push(event);
 						await Promise.resolve();
-						encoder.encode(event);
+						consumer.consume(event);
 						yield event;
 					}
 				},
@@ -159,9 +159,8 @@ async function failAfterToolTurn(sessionId) {
 }
 
 async function callback(sessionId, messages, options = {}) {
-	// An orphaned callback's stream is a lone terminal event. Pi feeds only
-	// start/update events to its frame encoder, so a done without start is
-	// valid there (the helper's encoder would reject it); collect it plainly.
+	// An orphaned callback's stream is a lone terminal event, which Pi takes
+	// as it is; collect it plainly.
 	const events = [];
 	for await (const event of streamClaudeAgentSdk(model, { messages }, { sessionId, ...options })) events.push(event);
 	return events.at(-1);

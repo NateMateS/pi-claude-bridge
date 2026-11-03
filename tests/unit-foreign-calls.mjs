@@ -15,8 +15,8 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { Type } from "@earendil-works/pi-ai";
-import { Agent } from "../node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-agent-core/dist/index.js";
+import { Type } from "typebox";
+import { Agent } from "@earendil-works/pi-agent-core";
 
 import { streamClaudeAgentSdk } from "../src/index.ts";
 import { onPiHistoryReplaced } from "../src/tool-result-callback.ts";

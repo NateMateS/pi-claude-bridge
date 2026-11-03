@@ -4,7 +4,7 @@
 // result text) exist for re-yields WITHIN one SDK query. They must compare
 // only against what the current query rendered: a continuation that repeats
 // an earlier reply's text or thinking is a real reply, not a duplicate.
-// Every provider stream is encoded by Pi's real frame consumer.
+// Every provider stream is checked against Pi's stream contract (lib/pi-frame-consumer.mjs).
 import "./lib/debug-env.mjs";
 
 import assert from "node:assert/strict";

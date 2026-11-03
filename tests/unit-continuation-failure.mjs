@@ -7,7 +7,7 @@
 // never come back.
 //
 // Driven through Pi's real agent loop (runAgentLoop, real steering) with every
-// provider stream encoded by Pi's real frame consumer, persisted through Pi's
+// provider stream checked against Pi's stream contract, persisted through Pi's
 // real SessionManager and read back from disk, then imported into Claude by a
 // forced bridge rebuild whose JSONL is inspected.
 // This file is the only coverage of the contract: a steer sent during a
@@ -24,15 +24,15 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { openSession } from "cc-session-io";
 import { connectMcpClient } from "./lib/stream-harness.mjs";
 
-import { AssistantMessageFrameEncoder, Type } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import { SessionManager, convertToLlm } from "@earendil-works/pi-coding-agent";
-import { runAgentLoop, runAgentLoopContinue } from "../node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-agent-core/dist/index.js";
+import { runAgentLoop, runAgentLoopContinue } from "@earendil-works/pi-agent-core";
 import { streamClaudeAgentSdk } from "../src/index.ts";
 import { __testGetBridgeIntegrityState, __testSetBridgeIntegrityState, setExtensionApi } from "../src/bridge-state.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { ctx, resetStack } from "../src/query-state.ts";
 import { runInRequestLane } from "../src/request-lane.ts";
-import { encodeLikePi } from "./lib/pi-frame-consumer.mjs";
+import { encodeLikePi, piConsumer } from "./lib/pi-frame-consumer.mjs";
 import { model } from "./lib/model.mjs";
 
 const CHILD_SESSION = "22222222-2222-4222-8222-222222222222";
@@ -248,16 +248,16 @@ async function runSteeredTurn(sessionId, { steers, continuations, original = "OR
 		(m, context, options) => {
 			const inner = streamClaudeAgentSdk(m, context, options);
 			callbackSeen[Math.min(streams.length, steers.length)].resolve();
-			// Pi's frame encoder runs on every event as Pi consumes it.
+			// Every event is checked against Pi's contract as Pi consumes it.
 			const events = [];
-			const encoder = new AssistantMessageFrameEncoder();
+			const consumer = piConsumer();
 			streams.push(events);
 			return {
 				async *[Symbol.asyncIterator]() {
 					for await (const event of inner) {
 						events.push(event);
 						await Promise.resolve();
-						encoder.encode(event);
+						consumer.consume(event);
 						yield event;
 					}
 				},
@@ -267,7 +267,7 @@ async function runSteeredTurn(sessionId, { steers, continuations, original = "OR
 	);
 	// Let the bridge's completion chain (persist, teardown) settle.
 	await new Promise((resolve) => setTimeout(resolve, 30));
-	// ...and at maximum lag, every event encoded after the stream ended.
+	// ...and at maximum lag, every event consumed after the stream ended.
 	for (const events of streams) encodeLikePi(events);
 	return { persisted, streams };
 }
@@ -454,19 +454,19 @@ describe("a cancelled continuation ends as aborted, never as a kept reply", () =
 // whose first provider call delivers that result under a NEW signal. Esc in
 // run 2 aborts only run 2's signal.
 
-/** Wrap the bridge like Pi does: every stream is encoded as consumed. */
+/** Wrap the bridge like Pi does: every stream is consumed after an await. */
 function piStreamFn(streams) {
 	return (m, context, options) => {
 		const inner = streamClaudeAgentSdk(m, context, options);
 		const events = [];
-		const encoder = new AssistantMessageFrameEncoder();
+		const consumer = piConsumer();
 		streams.push(events);
 		return {
 			async *[Symbol.asyncIterator]() {
 				for await (const event of inner) {
 					events.push(event);
 					await Promise.resolve();
-					encoder.encode(event);
+					consumer.consume(event);
 					yield event;
 				}
 			},

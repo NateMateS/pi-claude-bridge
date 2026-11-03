@@ -6,12 +6,21 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ### Fixed
 
+- **`systemPrompt.replacement` replaces Pi 1.5's default prompt again.**
+  - **Before:** Pi 1.5 rewrote its default prompt: the opening sentence, the end of its tool list and the last line of its documentation section. The bridge recognizes Pi's default base by that text, so it took Pi 1.5's prompt for a session's own base and put the replacement in front of Pi's whole prompt, Pi's opening sentence, tool list and documentation section included.
+  - **Now:** the bridge matches Pi 1.5's text, so the replacement takes the place of Pi's opening sentence, tool list and documentation section again, and side chat's or an in-process subagent's copy of Pi's prompt gets the same treatment. A Pi older than 1.5 is no longer recognized. The README and the third-party-app hint now say that Pi 1.5's own prompt no longer carries the two clauses Anthropic refuses together, and that a context file or an extension can still add them.
 - **A rebuild keeps Claude Code's records past a tool call whose input Claude Code normalized.**
   - **Before:** after an abort, a rewind or a fork, the bridge keeps Claude Code's own transcript for the part that matches Pi's history and imports only the rest. Claude Code stores a normalized copy of some tool inputs (a backslash-u escape decoded into the character, for one), and since 2026-10-31 Pi holds the input as the model sent it, so the match ended at the first such call. Everything after it was imported again, and the next request re-cached the conversation from there.
   - **Now:** when Claude Code records the model's input for the session (`wireToolInputs` in its transcript), the match compares Pi's call with that. It still accepts the normalized copy, which older sessions hold.
 - **An `apiKeyHelper` login counts only when Claude Code will run it.**
   - **Before:** the bridge counted an `apiKeyHelper` in Claude Code's user `settings.json` as a login and showed its models. Its Claude Code loads no settings files unless connectors are on or `provider.settingSources` lists `"user"`, so Claude Code never ran the helper, and every request failed with "Not logged in". macOS was not affected, because the bridge counts a macOS machine as logged in through the keychain.
   - **Now:** the helper counts only when the bridge's Claude Code loads user settings. The README says to set `provider.settingSources: ["user"]` for such a login.
+
+### Changed
+
+- **The bridge is built and tested against Pi 1.5.0.**
+  - **Before:** the tests still ran on Pi 0.86, so they could not see changes Pi 1.5 made.
+  - **Now:** the bridge requires Pi 1.5.0 or later, and its tests use Pi 1.5's packages. Pi 1.5 no longer exports TypeBox's `Type` from pi-ai outside extensions, and no longer checks a provider's event stream with its own frame encoder, so the tests import `Type` from `typebox` and check the stream's append-only shape themselves. The bridge behaves as before.
 
 ## 2026-10-31
 

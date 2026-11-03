@@ -1,11 +1,11 @@
-// A failed query ends the Pi message with an error event. Pi's frame encoder
-// reads every queued event's block from the LIVE partial when it consumes the
-// event, which lags the provider (lib/pi-frame-consumer.mjs). So the error
+// A failed query ends the Pi message with an error event. Pi reads a queued
+// event's block from the LIVE partial when it consumes the event, which lags
+// the provider (lib/pi-frame-consumer.mjs). So the error
 // path must never shrink the live partial: the error message is a copy that
 // leaves out truncated tool calls and the blocks of an abandoned stream
 // attempt, exactly as the done message does. Covers the four error paths:
 // Claude Code's usage-limit result, a held failure surfaced at completion,
-// a thrown process error, and the stream idle timeout. Each is encoded as
+// a thrown process error, and the stream idle timeout. Each is consumed as
 // consumed and at maximum lag.
 //
 // The truncated tool call left out of the error message never reached Pi, so

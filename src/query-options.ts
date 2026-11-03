@@ -144,7 +144,10 @@ export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): Bu
 	// Fall back to our generic table only for an absent key. A null entry marks
 	// the level unsupported on that model, and a value Claude Code does not
 	// accept is untrusted; both send no effort so Claude Code's default applies.
-	const mapped = reasoning ? queryModel.thinkingLevelMap?.[reasoning as ModelThinkingLevel] : undefined;
+	// The cast: Pi's ThinkingLevelMap is a pi-schema Static type, which this
+	// repo's non-strict tsconfig resolves to unknown.
+	const levelMap = queryModel.thinkingLevelMap as Partial<Record<ModelThinkingLevel, string | null>> | undefined;
+	const mapped = reasoning ? levelMap?.[reasoning as ModelThinkingLevel] : undefined;
 	const requestedEffort = reasoning
 		? mapped === undefined
 			? REASONING_TO_EFFORT[reasoning]
@@ -156,7 +159,7 @@ export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): Bu
 	// adaptive thinking), so off sends the disabled mode (`--thinking disabled`).
 	// A null `off` entry marks a model that cannot turn thinking off; Pi hides the
 	// level there, and a caller's missing reasoning leaves Claude Code's default.
-	const thinkingOff = !reasoning && queryModel.thinkingLevelMap?.off !== null;
+	const thinkingOff = !reasoning && levelMap?.off !== null;
 
 	const extraArgs: Record<string, string | null> = {};
 	// Opus 4.7 defaults thinking.display to "omitted" (empty thinking text in stream).

@@ -119,7 +119,7 @@ const ACCEPTANCE_CONTRACT = [
 	"```",
 ].join("\n");
 const SUBAGENT_PROMPT = `<active_agent name="worker"/>\n\n${WORKER_PROMPT}\n\n${ACCEPTANCE_CONTRACT}`;
-const PI_DOCS_LINE = "- Always read pi .md files completely and follow links to related docs (e.g., tui.md for TUI API details)";
+const PI_DOCS_LINE = "- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.";
 // Extension sections whose names collide with Pi's default-base sections.
 const COLLIDING = { tools: "EXT TOOLS", rules: "EXT RULES", docs: "EXT DOCS" };
 
@@ -181,7 +181,7 @@ describe("Pi's default preamble", () => {
 		const installed = await import(INSTALLED_PI_BUILDER);
 		const sections = installed.buildSystemPromptSections(buildOptions({ contextFiles, promptGuidelines: ["Use the todo tool to track multi-step work"] }));
 		assert.deepEqual(Object.keys(sections), ["preamble", "tools", "rules", "docs", "project_context", "cwd"]);
-		assert.ok(sections.tools.endsWith("\n\nIn addition to the tools above, you may have access to other custom tools depending on the project.\n</tools>"));
+		assert.ok(sections.tools.endsWith("\n\nAdditional tools may be available.\n</tools>"));
 		assert.ok(sections.docs.endsWith(`${PI_DOCS_LINE}\n</docs>`));
 		assertKeepsPiSections([{ role: "system", content: "", sections, timestamp: 1 }, user("hello")], sections);
 	});
@@ -304,7 +304,7 @@ describe("systemPrompt replacement over Pi's default base", () => {
 		const messages = sessionMessages(DEFAULT_BASES["a pi-subagents append-mode agent (the addendum)"]);
 		const out = sent(messages, CONFIGS.preserve.config);
 		assert.ok(out.startsWith(`${REPLACEMENT}\n\n${getCurrentSystemMessage(messages).sections.rules}\n\n<addendum>\n${SUBAGENT_PROMPT}\n</addendum>`));
-		assert.ok(!out.includes("expert coding assistant operating inside pi"));
+		assert.ok(!out.includes(bridgeConfig.PI_DEFAULT_PREAMBLE));
 	});
 
 	// Review finding 2B: without Pi's docs line the forced prompt still renders Pi's default base.

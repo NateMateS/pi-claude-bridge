@@ -11,8 +11,9 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { createSession, getSessionPath, openSession } from "cc-session-io";
-import { isRetryableAssistantError, Type } from "@earendil-works/pi-ai";
-import { runAgentLoop } from "../node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-agent-core/dist/index.js";
+import { isRetryableAssistantError } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
+import { runAgentLoop } from "@earendil-works/pi-agent-core";
 
 import { streamClaudeAgentSdk } from "../src/index.ts";
 import { FAILED_REPLY_RETRY_PROMPT } from "../src/user-prompt.ts";

@@ -6,8 +6,8 @@
 // Once per process: when a run settles and a user message contains
 // CONTEXT_EDIT_FROM, it is replaced with the same text using CONTEXT_EDIT_TO.
 
-// The bridge type-checks against Pi 0.86 declarations, which predate the
-// boundary events; this is the slice of Pi 0.87's API the fixture uses.
+// The slice of Pi's extension API the fixture uses, declared here so the
+// fixture needs no import from Pi.
 interface SettleEvent {
 	context: { contextEntries: Array<{ sourceEntry: unknown }> };
 }

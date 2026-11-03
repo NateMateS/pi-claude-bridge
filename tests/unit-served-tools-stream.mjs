@@ -8,7 +8,7 @@ import "./lib/debug-env.mjs";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
-import { Type } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 
 import { streamClaudeAgentSdk } from "../src/index.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";

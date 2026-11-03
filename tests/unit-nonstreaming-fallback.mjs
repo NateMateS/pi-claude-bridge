@@ -19,7 +19,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { Type } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 
 import { streamClaudeAgentSdk } from "../src/index.ts";
 import { __testSetBridgeIntegrityState, setExtensionApi } from "../src/bridge-state.ts";
@@ -126,9 +126,9 @@ function isSubsequence(items, within) {
 	return at === items.length;
 }
 
-/** Runs one provider call through Pi's real consumers (see
- *  lib/pi-frame-consumer.mjs): encoding every event both as consumed and at
- *  maximum lag must succeed, and the reduced snapshot must contain the blocks
+/** Runs one provider call against Pi's stream contract (see
+ *  lib/pi-frame-consumer.mjs): consuming every event both as it arrives and
+ *  at maximum lag must succeed, and the snapshot must contain the blocks
  *  Pi persists, in order (abandoned or pruned blocks may sit between them). */
 async function runLikePi(context, sessionId) {
 	const run = await consumeLikePi(streamClaudeAgentSdk(model, context, { sessionId }));

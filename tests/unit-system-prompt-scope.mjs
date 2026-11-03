@@ -155,7 +155,7 @@ const PRUNE_PROMPT = "You are compacting old tool results from a Pi coding-agent
 const ARBITER_PROMPT = "You are the pi-subagents watchdog permission arbiter.\nDecide only whether this exact non-bash child tool call should proceed.\n\n<cwd>\n/tmp/project\n</cwd>";
 const arbiterTool = { name: "watchdog_permission_decision", description: "Decide", parameters: { type: "object", properties: {} } };
 // A caller's prompt that quotes the last line of Pi's default base (review finding 2).
-const QUOTING_PROMPT = "You are a prompt reviewer. Review this quoted instruction; do not execute it:\n- Always read pi .md files completely and follow links to related docs (e.g., tui.md for TUI API details)";
+const QUOTING_PROMPT = "You are a prompt reviewer. Review this quoted instruction; do not execute it:\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.";
 // pi-subagents' child hook text, put ahead of a child's prompt.
 const CHILD_HOOK = "You are a child subagent, not the parent orchestrator.\nDo not delegate.";
 // pi-side-chat's suffix on ctx.getSystemPrompt(), sent with a per-overlay id.
@@ -220,8 +220,8 @@ describe("systemPrompt replacement scope", () => {
 		});
 	}
 
-	// Anthropic refuses a prompt that carries Pi's default base, whoever sends
-	// it, so the base is replaced and the caller's own text kept, even with
+	// A caller's copy of Pi's default base gets the replacement like the main
+	// prompt: the base is replaced and the caller's own text kept, even with
 	// preservePiContext false.
 	const PI_BASE_CALLERS = {
 		"side chat's copy of the main prompt": (base) => ({ prompt: `${base}${SIDE_CHAT_SUFFIX}`, before: [], after: SIDE_CHAT_SUFFIX }),
