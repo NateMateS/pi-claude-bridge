@@ -216,6 +216,22 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		});
 	}
 
+	// Claude Code decodes a string's backslash-u escape in the input it shows,
+	// and keeps what the model sent in the record's wireToolInputs.
+	for (const [what, piCommand] of [["as the model sent it", "printf '\\u00e9'"], ["as Claude Code shows it, as an older bridge recorded it", "printf 'é'"]]) {
+		it(`forks past a call whose input Claude Code normalized, Pi holding it ${what}`, async () => {
+			writeOldTranscript(claudeDir, { command1: "printf '\\u00e9'", shownCommand1: "printf 'é'" });
+			setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
+
+			const result = await syncSharedSession([...piPriors({ command1: piCommand }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+
+			assert.equal(result.sync.forked, 7, "the call is Claude Code's own");
+			const call = sessionRecords(result.sessionId).find((record) => record.message?.content?.[0]?.id === "toolu_fixture_1");
+			assert.deepEqual(call.wireToolInputs, { toolu_fixture_1: { command: "printf '\\u00e9'" } }, "the fork keeps what the model sent");
+			assert.equal(call.message.content[0].input.command, "printf 'é'");
+		});
+	}
+
 	for (const [what, nativeSignature, piSignature] of [["another signature", "sig-a1", "sig-other"], ["no signature", "", ""]]) {
 		it(`ends the prefix before thinking that differs from Pi's only in trailing whitespace but has ${what}`, async () => {
 			writeOldTranscript(claudeDir, { thinkingTail: "\n\n", signature1: nativeSignature });

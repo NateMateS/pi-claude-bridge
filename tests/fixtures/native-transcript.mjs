@@ -38,14 +38,14 @@ const result = (toolCallId, toolName, text, isError = false) => ({ role: "toolRe
  *  each a text block as Pi's convertToLlm makes of an extension's message,
  *  or a message Pi holds among them as it is. `note1` holds the first
  *  thinking block as the text block the stream makes of a progress note, its
- *  signature in `textSignature`. */
-export function piPriors({ prompt1 = PROMPT_1, result1 = "one\n", signature1 = "sig-a1", note1 = false, image1, afterResult1 = [], failure2 = "File not found: notes.md", labelThinking = false, parallel = false, result4 = "two\n", steer, prompt2 } = {}) {
+ *  signature in `textSignature`. `command1` replaces the first call's command. */
+export function piPriors({ prompt1 = PROMPT_1, command1 = "echo one", result1 = "one\n", signature1 = "sig-a1", note1 = false, image1, afterResult1 = [], failure2 = "File not found: notes.md", labelThinking = false, parallel = false, result4 = "two\n", steer, prompt2 } = {}) {
 	const think = (text, signature) => thinking(labelThinking ? `\x1b[38;2;254;188;56mThinking:\x1b[39m \x1b[38;2;119;125;136m${text}\x1b[39m` : text, signature);
 	const first = result("toolu_fixture_1", "bash", result1);
 	if (image1) first.content.push({ type: "image", data: image1, mimeType: "image/png" });
 	return [
 		user(prompt1),
-		claude("toolUse", [note1 ? { type: "text", text: "Run it.", textSignature: signature1 } : think("Run it.", signature1), bash("toolu_fixture_1", "echo one")]),
+		claude("toolUse", [note1 ? { type: "text", text: "Run it.", textSignature: signature1 } : think("Run it.", signature1), bash("toolu_fixture_1", command1)]),
 		first,
 		...afterResult1,
 		claude("toolUse", [read("toolu_fixture_2", "notes.md")]),
@@ -85,7 +85,11 @@ export function piPriors({ prompt1 = PROMPT_1, result1 = "one\n", signature1 = "
  *  `imageType1`, to its output with the note Claude Code writes after an
  *  image it received, naming `imageFile1` as where it saved what it got.
  *  `wrongToolCall1` puts a call to a tool Claude Code doesn't have, and the
- *  error it answers that call with, inside the first reply. `persistedResult1`
+ *  error it answers that call with, inside the first reply. `command1`
+ *  replaces the first call's command; `shownCommand1` makes that call's input
+ *  Claude Code's normalized copy holding that command instead, with the
+ *  model's `command1` kept in the record's wireToolInputs.
+ *  `persistedResult1`
  *  stores the first tool's output as that notice, the way Claude Code stores
  *  an output over its size limit, keeping what it received in toolUseResult.
  *  `noteResult1` adds that
@@ -95,7 +99,7 @@ export function piPriors({ prompt1 = PROMPT_1, result1 = "one\n", signature1 = "
  *  text. `restart1` is the prompt a query restarted after the first tool
  *  result sent, which Pi does not hold: the import's synthetic interrupt
  *  record, that prompt, and the attachments Claude Code wrote after it. */
-export function nativeTranscript(sessionId, cwd, { offChainText, parallel = false, steer, tiedResult = false, thinkingTail = "", signature1 = "sig-a1", emptyResult1, imageResult1, imageType1 = "image/png", imageFile1 = "/fixture/tool-results/mcp-custom-tools-blob-1.png", wrongToolCall1 = false, persistedResult1, noteResult1, prompt2 = PROMPT_2, failure2 = "File not found: notes.md", restart1 } = {}) {
+export function nativeTranscript(sessionId, cwd, { offChainText, parallel = false, steer, tiedResult = false, thinkingTail = "", signature1 = "sig-a1", emptyResult1, imageResult1, imageType1 = "image/png", imageFile1 = "/fixture/tool-results/mcp-custom-tools-blob-1.png", wrongToolCall1 = false, command1 = "echo one", shownCommand1, persistedResult1, noteResult1, prompt2 = PROMPT_2, failure2 = "File not found: notes.md", restart1 } = {}) {
 	const records = [];
 	let next = 0;
 	let parent = null;
@@ -146,7 +150,8 @@ export function nativeTranscript(sessionId, cwd, { offChainText, parallel = fals
 			{ toolUseResult: "Error: No such tool available: interactive_shell", sourceToolAssistantUUID: wrong },
 		);
 	}
-	const a1 = assistant("msg_fixture_a1", { type: "tool_use", id: "toolu_fixture_1", name: "mcp__custom-tools__bash", input: { command: "echo one" }, caller: { type: "direct" } }, "tool_use");
+	const a1 = assistant("msg_fixture_a1", { type: "tool_use", id: "toolu_fixture_1", name: "mcp__custom-tools__bash", input: { command: shownCommand1 ?? command1 }, caller: { type: "direct" } }, "tool_use");
+	if (shownCommand1 !== undefined) records.at(-1).wireToolInputs = { toolu_fixture_1: { command: command1 } };
 	const output1 = (imageResult1 === undefined ? [{ type: "text", text: "one\n" }] : [
 		{ type: "text", text: "one\n" },
 		{ type: "image", source: { type: "base64", media_type: imageType1, data: imageResult1 } },

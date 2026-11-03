@@ -6,6 +6,9 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ### Fixed
 
+- **A rebuild keeps Claude Code's records past a tool call whose input Claude Code normalized.**
+  - **Before:** after an abort, a rewind or a fork, the bridge keeps Claude Code's own transcript for the part that matches Pi's history and imports only the rest. Claude Code stores a normalized copy of some tool inputs (a backslash-u escape decoded into the character, for one), and since 2026-10-31 Pi holds the input as the model sent it, so the match ended at the first such call. Everything after it was imported again, and the next request re-cached the conversation from there.
+  - **Now:** when Claude Code records the model's input for the session (`wireToolInputs` in its transcript), the match compares Pi's call with that. It still accepts the normalized copy, which older sessions hold.
 - **An `apiKeyHelper` login counts only when Claude Code will run it.**
   - **Before:** the bridge counted an `apiKeyHelper` in Claude Code's user `settings.json` as a login and showed its models. Its Claude Code loads no settings files unless connectors are on or `provider.settingSources` lists `"user"`, so Claude Code never ran the helper, and every request failed with "Not logged in". macOS was not affected, because the bridge counts a macOS machine as logged in through the keychain.
   - **Now:** the helper counts only when the bridge's Claude Code loads user settings. The README says to set `provider.settingSources: ["user"]` for such a login.

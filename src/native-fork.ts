@@ -42,6 +42,7 @@ type TranscriptRecord = SessionStoreEntry & {
 	subtype?: unknown;
 	attachment?: unknown;
 	message?: unknown;
+	wireToolInputs?: unknown;
 };
 
 interface RecordMessage {
@@ -384,17 +385,22 @@ function sameSignedThinking(native: unknown, stored: unknown): boolean {
 
 /** Whether Pi's assistant message is what the bridge's stream recorded for
  *  Claude Code's message made of `blocks`: the blocks the stream mirrors, in
- *  order. Pi lacks the others, such as a call Claude Code answered itself. */
-function streamedMatches(blocks: unknown[], message: PiMessage, customToolNameToPi: Map<string, string> | undefined): boolean {
+ *  order. Pi lacks the others, such as a call Claude Code answered itself.
+ *  `wire` is the records' wireToolInputs, what the model sent for each call
+ *  when Claude Code records it; the stream gives Pi that input, a bridge
+ *  before it gave Pi Claude Code's normalized copy, so a call matches as either. */
+function streamedMatches(blocks: unknown[], wire: Record<string, unknown>, message: PiMessage, customToolNameToPi: Map<string, string> | undefined): boolean {
 	const assistant = message as { provider?: unknown; api?: unknown; content?: unknown };
 	if (assistant.provider !== PROVIDER_ID && assistant.api !== "anthropic") return false;
 	const content = assistant.content;
 	const mirrored = blocks.flatMap((block) => {
 		const streamed = streamedPiBlock(block, customToolNameToPi);
-		return streamed === undefined ? [] : [{ block, streamed }];
+		if (streamed === undefined) return [];
+		const sent = isObject(block) && typeof block.id === "string" ? wire[block.id] : undefined;
+		return [{ block, forms: isObject(block) && isObject(sent) ? [streamedPiBlock({ ...block, input: sent }, customToolNameToPi), streamed] : [streamed] }];
 	});
 	if (!Array.isArray(content) || content.length !== mirrored.length) return false;
-	return mirrored.every(({ block, streamed }, n) => isDeepStrictEqual(streamed, storedPiBlock(content[n])) || sameSignedThinking(block, content[n]));
+	return mirrored.every(({ block, forms }, n) => forms.some((form) => isDeepStrictEqual(form, storedPiBlock(content[n]))) || sameSignedThinking(block, content[n]));
 }
 
 /** Whether Claude Code's message made of `blocks` is what a rebuild imports
@@ -611,6 +617,7 @@ export function planNativePrefix(
 		if (typeof messageId !== "string") return undefined;
 		let position = at;
 		const blocks: unknown[] = [];
+		const wire: Record<string, unknown> = {};
 		const own = new Set<string>();
 		const answeredOwn = new Set<string>();
 		const ownResults = (record: TranscriptRecord | undefined): string[] | undefined => {
@@ -625,6 +632,8 @@ export function planNativePrefix(
 				const content = recordMessage(chain[position]).content;
 				if (!Array.isArray(content)) return undefined;
 				blocks.push(...content);
+				const recorded = chain[position].wireToolInputs;
+				if (isObject(recorded)) Object.assign(wire, recorded);
 				for (const block of content) {
 					if (isObject(block) && block.type === "tool_use" && typeof block.id === "string" && streamedPiBlock(block, customToolNameToPi) === undefined) own.add(block.id);
 				}
@@ -636,7 +645,7 @@ export function planNativePrefix(
 			for (const id of answered) answeredOwn.add(id);
 			position++;
 		}
-		if (!streamedMatches(blocks, priors[index], customToolNameToPi)) {
+		if (!streamedMatches(blocks, wire, priors[index], customToolNameToPi)) {
 			if (!importedMatches(blocks, priors[index], customToolNameToSdk)) return undefined;
 			// An earlier import wrote only what Pi holds, so none of its calls
 			// are Claude Code's own.
