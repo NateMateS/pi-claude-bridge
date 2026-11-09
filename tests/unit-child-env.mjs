@@ -8,7 +8,8 @@ import { buildClaudeQueryOptions } from "../src/query-options.ts";
 
 const ROUTING_KEYS = ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
 const PARENT_SESSION_KEYS = ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_EFFORT"];
-const SENTINEL_KEYS = [...ROUTING_KEYS, ...PARENT_SESSION_KEYS, "CLAUDE_CODE_ENTRYPOINT", "ANTHROPIC_MODEL", "DISABLE_AUTO_COMPACT", "CLAUDE_CODE_RESUME_INTERRUPTED_TURN_MAX_AGE_MS", "CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING", "CLAUDE_CODE_ELEGANT_MEADOW", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"];
+const CACHE_KEYS = ["DISABLE_PROMPT_CACHING", "FORCE_PROMPT_CACHING_5M", "ENABLE_PROMPT_CACHING_1H"];
+const SENTINEL_KEYS = [...ROUTING_KEYS, ...PARENT_SESSION_KEYS, ...CACHE_KEYS, "CLAUDE_CODE_ENTRYPOINT", "ANTHROPIC_MODEL", "DISABLE_AUTO_COMPACT", "CLAUDE_CODE_RESUME_INTERRUPTED_TURN_MAX_AGE_MS", "CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING", "CLAUDE_CODE_ELEGANT_MEADOW", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"];
 const saved = new Map(SENTINEL_KEYS.map((key) => [key, process.env[key]]));
 
 afterEach(() => {
@@ -31,7 +32,7 @@ const model = {
 	maxTokens: 8192,
 };
 
-function queryOptions(bridgeConfig) {
+function queryOptions(bridgeConfig, extra = {}) {
 	for (const key of ROUTING_KEYS) process.env[key] = `sentinel-${key}`;
 	process.env.ANTHROPIC_MODEL = "sentinel-model";
 	process.env.DISABLE_AUTO_COMPACT = "0";
@@ -42,11 +43,12 @@ function queryOptions(bridgeConfig) {
 		bridgeConfig,
 		systemPrompt: "Pi prompt",
 		resumeSessionId: null,
+		...extra,
 	}).queryOptions;
 }
 
-function childEnv(bridgeConfig) {
-	return queryOptions(bridgeConfig).env;
+function childEnv(bridgeConfig, extra) {
+	return queryOptions(bridgeConfig, extra).env;
 }
 
 describe("Claude Code child environment", () => {
@@ -93,5 +95,21 @@ describe("Claude Code child environment", () => {
 
 	it("turns off Claude Code's background memory consolidation, which its label no longer blocks", () => {
 		assert.equal(queryOptions({}).settings.autoDreamEnabled, false);
+	});
+
+	it("gives a request the prompt cache its cacheRetention asks for, and a session's turns Claude Code's own", () => {
+		for (const key of CACHE_KEYS) delete process.env[key];
+		const cacheEnv = (cacheRetention) => {
+			const env = childEnv({}, cacheRetention === undefined ? {} : { cacheRetention });
+			return Object.fromEntries(CACHE_KEYS.filter((key) => env[key] !== undefined).map((key) => [key, env[key]]));
+		};
+		// Pi's compaction and branch-summary one-shots: nothing reads their cache back.
+		assert.deepEqual(cacheEnv("none"), { DISABLE_PROMPT_CACHING: "1" });
+		assert.deepEqual(cacheEnv("short"), { FORCE_PROMPT_CACHING_5M: "1" });
+		assert.deepEqual(cacheEnv("long"), { ENABLE_PROMPT_CACHING_1H: "1" });
+		assert.deepEqual(cacheEnv(undefined), {}, "a session's turns send none, and keep Claude Code's policy");
+		// A switch the bridge's own process carries still reaches every child.
+		process.env.FORCE_PROMPT_CACHING_5M = "1";
+		assert.equal(childEnv({}).FORCE_PROMPT_CACHING_5M, "1");
 	});
 });

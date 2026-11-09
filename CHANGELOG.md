@@ -2,6 +2,14 @@
 
 Notable changes to this fork, newest first. The fork has no version numbers yet, so changes are grouped by the date they landed on main (Pacific time). A change that took several days to finish sits under the day it was finished. Each entry says what was wrong or missing, and what the bridge does now. Most entries list the commits behind them.
 
+## 2026-11-09
+
+### Fixed
+
+- **A request's `cacheRetention` sets its prompt cache.**
+  - **Before:** Pi asks for a request's prompt cache with `cacheRetention`, and sends `"none"` with its compaction and branch-summary one-shots, whose cache nothing reads back. The bridge read the option only to decide how long to keep the request's lane, and started every Claude Code child alike, so on a Claude subscription each one-shot was written to the one-hour cache, at twice the input price.
+  - **Now:** the query's child gets the matching Claude Code switch: `"none"` sets `DISABLE_PROMPT_CACHING`, `"short"` sets `FORCE_PROMPT_CACHING_5M`, and `"long"` sets `ENABLE_PROMPT_CACHING_1H`. A session's own turns send no `cacheRetention` and keep Claude Code's policy, and a switch the bridge's own process carries still reaches every child.
+
 ## 2026-11-03
 
 ### Fixed

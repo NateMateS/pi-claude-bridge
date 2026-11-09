@@ -296,6 +296,7 @@ class QueryRun {
 			systemPromptOrigin: systemPromptOrigin(systemMessages, options),
 			...(inherited?.model === modelKey ? { inheritedSystemPrompt: inherited.prompt } : {}),
 			reasoning: options?.reasoning,
+			cacheRetention: options?.cacheRetention,
 			resumeSessionId,
 			mcpServers,
 			claudeExecutable,

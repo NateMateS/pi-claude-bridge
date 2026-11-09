@@ -3,7 +3,7 @@
 // the provided context only.
 
 import { randomUUID } from "node:crypto";
-import { type Model, type ModelThinkingLevel } from "@earendil-works/pi-ai";
+import { type CacheRetention, type Model, type ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { createSdkMcpServer, type query, type EffortLevel, type SettingSource } from "@anthropic-ai/claude-agent-sdk";
 import { accountSessionScope, claudeChildEnv, type ClaudeAccountRoute } from "./account-router.ts";
 import { spawnClaudeCodeWithDiagnostics } from "./claude-executable.ts";
@@ -59,6 +59,8 @@ export interface BuildClaudeQueryOptionsInput {
 	inheritedSystemPrompt?: string;
 	/** Pi reasoning level from the stream options, if any. */
 	reasoning?: string;
+	/** The prompt cache the request asks for (Pi's stream option), if any. */
+	cacheRetention?: CacheRetention;
 	resumeSessionId: string | null;
 	mcpServers?: Record<string, ReturnType<typeof createSdkMcpServer>>;
 	claudeExecutable?: string;
@@ -107,8 +109,24 @@ export function outboundSystemPrompt(
 	};
 }
 
+/** Claude Code's switch for the prompt cache a request asks for through Pi's
+ *  `cacheRetention`, set in that query's child only. Pi sends "none" with its
+ *  one-shots (compaction and branch summaries, an extension's own summary),
+ *  whose cache nothing reads back; Pi's own providers then write none, and
+ *  without this Claude Code wrote them at a subscription's one-hour price.
+ *  "short" and "long" are the five-minute and one-hour caches. A request
+ *  without it (a session's own turns) keeps Claude Code's policy. A switch the
+ *  bridge's process inherits still applies: FORCE_PROMPT_CACHING_5M beats
+ *  ENABLE_PROMPT_CACHING_1H, and DISABLE_PROMPT_CACHING beats both. */
+export function cacheRetentionEnv(retention: CacheRetention | undefined): Record<string, string> {
+	if (retention === "none") return { DISABLE_PROMPT_CACHING: "1" };
+	if (retention === "short") return { FORCE_PROMPT_CACHING_5M: "1" };
+	if (retention === "long") return { ENABLE_PROMPT_CACHING_1H: "1" };
+	return {};
+}
+
 export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): BuiltClaudeQueryOptions {
-	const { cwd, requestedModel, queryModel, account, bridgeConfig, systemPrompt, systemPromptOrigin, inheritedSystemPrompt, reasoning, resumeSessionId, mcpServers, claudeExecutable } = input;
+	const { cwd, requestedModel, queryModel, account, bridgeConfig, systemPrompt, systemPromptOrigin, inheritedSystemPrompt, reasoning, cacheRetention, resumeSessionId, mcpServers, claudeExecutable } = input;
 	const providerSettings = bridgeConfig.provider ?? {};
 	const accountScope = accountSessionScope(account);
 	// Whether to expose the Claude account's claude.ai cloud MCP connectors.
@@ -212,6 +230,7 @@ export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): Bu
 	// autoDreamEnabled: false: Claude Code skips background memory consolidation
 	// for SDK labels only. Under the bridge's own label a server flag decides,
 	// and an explicit setting overrides that flag.
+	// The request's cacheRetention: see cacheRetentionEnv.
 	const childEnv = {
 		...claudeChildEnv(account, providerSettings.inheritAnthropicEnv),
 		ENABLE_CLAUDEAI_MCP_SERVERS: enableCloudMcp ? "1" : "0",
@@ -221,6 +240,7 @@ export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): Bu
 		CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING: "1",
 		CLAUDE_CODE_ELEGANT_MEADOW: "0",
 		CLAUDE_CODE_ENTRYPOINT: "pi-claude-bridge",
+		...cacheRetentionEnv(cacheRetention),
 	};
 	const queryOptions: NonNullable<Parameters<typeof query>[0]["options"]> = {
 		cwd,
