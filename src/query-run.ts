@@ -766,7 +766,12 @@ class QueryRun {
 		// other way, the limit is still the cause.
 		const rejection = this.ctx.rateLimitRejection;
 		const errorMessage = rejection && failure.message !== ABORTED_MESSAGE ? rejectedLimitFailureMessage(rejection, failure.message) : failure.message;
-		this.noteFailedCallback(endStreamForFailure(this.ctx, { errorMessage }));
+		// A refusal that stood names what declined and the model Claude Code
+		// offered instead, as data a host can act on (refusal-dialog.ts).
+		const fields = failure.refusal
+			? { diagnostics: [{ type: "claude_refusal", timestamp: Date.now(), details: { ...failure.refusal } }] }
+			: undefined;
+		this.noteFailedCallback(endStreamForFailure(this.ctx, { errorMessage, ...(fields ? { fields } : {}) }));
 	}
 
 	/** consumeQuery finished: persist the session, replay deferred steers as

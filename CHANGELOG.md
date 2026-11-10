@@ -6,6 +6,10 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ### Added
 
+- **A refusal that stands says, as data, which model could answer instead.**
+  - **Before:** once the user stopped at the question (or nobody could be asked), the turn ended with Claude Code's refusal text alone. A host that wanted to offer the fallback model again had to read it out of that prose, which names no model.
+  - **Now:** the error message carries a `claude_refusal` diagnostic with the model that declined, the refusal category and, when Claude Code offered one, the fallback model. A host can then offer "switch the chat to <fallback>" on its failure card.
+
 - **The question about a flagged request can keep the chat on the fallback model.**
   - **Before:** the question offered the fallback model for the rest of the turn, or stop. A flagged request stays in the conversation, so the next message to Fable could be declined again, and moving the chat to Opus meant finding it in `/model`.
   - **Now:** a third choice, "Switch this chat to <fallback>", answers the same way and moves Pi's model to the fallback once the turn ends, so the next message reads the cache that answer wrote. The question also says what Stop leaves: editing the message, which takes the flagged request out of the conversation, or retrying.

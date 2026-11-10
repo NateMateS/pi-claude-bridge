@@ -89,6 +89,17 @@ function noteFastModeDisabledReason(message: unknown, bridgeConfig: Config): voi
 export interface ClaudeAttemptFailure {
 	kind?: ClaudeFailureKind;
 	message: string;
+	/** A safety classifier's refusal that stood: what declined, and the model
+	 *  Claude Code offered to answer instead, when it offered one. Reaches Pi
+	 *  as a `claude_refusal` diagnostic on the error message, so a host can
+	 *  offer that model without reading the error's prose. */
+	refusal?: RefusalFacts;
+}
+
+export interface RefusalFacts {
+	originalModel?: string;
+	fallbackModel?: string;
+	category?: string | null;
 }
 
 // Fixed text: "billing" makes Pi's retry classifier treat it as final (pi-ai
@@ -225,6 +236,8 @@ export async function consumeQuery(
 	const abandoned = sdkQueryAbandoned(sdkQuery).then((): typeof ABANDONED => ABANDONED);
 	let usageCreditsStop = false;
 	let refusalStop = false;
+	// Claude Code's model_refusal_no_fallback: a refusal with no model to move to.
+	let refusalWithoutFallback: RefusalFacts | undefined;
 	let childSettled: Promise<void> | undefined;
 	queryCtx.resultSeen = false;
 	queryCtx.rateLimitRejection = undefined;
@@ -326,6 +339,8 @@ export async function consumeQuery(
 				// it, and the next turn would rebuild with a cold prompt cache.
 				if ((message as any).is_error && (message as any).stop_reason === "refusal") {
 					if (!failure) holdFailure({ message: String((message as any).result || "Claude declined this request.") });
+					const refusal = queryCtx.userDialogs.lastQuestion ?? refusalWithoutFallback;
+					if (refusal && failure) holdFailure({ ...failure, refusal });
 					refusalStop = true;
 					break;
 				}
@@ -414,6 +429,13 @@ export async function consumeQuery(
 							})
 							.catch((error) => debug("consumeQuery: login probe rejected:", error));
 					}
+				} else if ((message as any).subtype === "model_refusal_no_fallback") {
+					const original = (message as any).original_model;
+					const category = (message as any).api_refusal_category;
+					refusalWithoutFallback = {
+						...(typeof original === "string" ? { originalModel: original } : {}),
+						...(typeof category === "string" || category === null ? { category } : {}),
+					};
 				} else if ((message as any).subtype === "model_refusal_fallback") {
 					const originalModel = (message as any).original_model;
 					const fallbackModel = (message as any).fallback_model;

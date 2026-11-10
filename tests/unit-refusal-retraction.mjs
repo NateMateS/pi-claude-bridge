@@ -147,6 +147,8 @@ describe("a refusal in the middle of a reply", () => {
 				if (answer === "Stop here") {
 					assert.equal(message.stopReason, "error");
 					assert.deepEqual(texts(message), [FIRST], "the declined attempt's partial leaves the reply");
+					const refusal = message.diagnostics?.find((d) => d.type === "claude_refusal");
+					assert.deepEqual(refusal?.details, { originalModel: "claude-fable-5-2", fallbackModel: "claude-opus-4-8", category: "cyber" }, "a host can offer the model Claude Code offered, by field");
 					assert.equal(runInRequestLane(lane, () => __testGetBridgeIntegrityState()).sharedSession?.sessionId, SESSION);
 				} else {
 					assert.equal(message.stopReason, "stop");
@@ -165,8 +167,8 @@ describe("a refusal in the middle of a reply", () => {
 			...streamedText("msg_1", "claude-fable-5-2", FIRST, "refusal", "a-1"),
 			...continuing,
 			...streamedText("msg_2", "claude-fable-5-2", SECOND, "refusal", "a-2"),
-			// The user declined the move: the partial is retracted (the bridge's
-			// dialog does it on its answer; here the fallback reply never comes).
+			// No model to move to (or nobody asked): Claude Code says so first.
+			{ type: "system", subtype: "model_refusal_no_fallback", original_model: "claude-fable-5-2", api_refusal_category: "bio", content: "", session_id: SESSION, uuid: "nofb" },
 			{ type: "assistant", message: { id: "synthetic", role: "assistant", model: "<synthetic>", content: [{ type: "text", text: notice }], stop_reason: "refusal" }, error: "invalid_request", parent_tool_use_id: null, session_id: SESSION, uuid: "err" },
 			{ type: "result", subtype: "success", is_error: true, result: notice, stop_reason: "refusal", session_id: SESSION, uuid: "r" },
 			// What the SDK does after an error result: its iterator throws.
@@ -177,6 +179,7 @@ describe("a refusal in the middle of a reply", () => {
 		const message = doneMessage(events);
 		assert.equal(message.stopReason, "error");
 		assert.match(message.errorMessage, /safeguards flagged this message/);
+		assert.deepEqual(message.diagnostics?.find((d) => d.type === "claude_refusal")?.details, { originalModel: "claude-fable-5-2", category: "bio" }, "no fallback model to offer");
 		const record = runInRequestLane(lane, () => __testGetBridgeIntegrityState()).sharedSession;
 		assert.equal(record?.sessionId, SESSION, "the session Claude Code finished is kept, so the next turn resumes it instead of rebuilding with a cold cache");
 	});

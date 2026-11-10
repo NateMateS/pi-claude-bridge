@@ -104,6 +104,9 @@ export interface UserDialogs {
 	/** Keep the session on this model once the turn ends; absent when the
 	 *  session's model cannot be changed from here. */
 	switchChat?: (modelId: string) => void;
+	/** The last question asked: what declined and the model offered instead,
+	 *  carried on a refusal the user then let stand (consume-query.ts). */
+	lastQuestion?: { originalModel?: string; fallbackModel?: string; category?: string | null };
 }
 
 /** The `onUserDialog` a query passes to Claude Code when it asks. */
@@ -112,6 +115,13 @@ export function refusalDialogHandler(ui: DialogUI, waiting: UserDialogs): OnUser
 		// Only the declared kind arrives; anything else gets Claude Code's default.
 		if (request.dialogKind !== REFUSAL_FALLBACK_DIALOG) return { behavior: "cancelled" };
 		const fallbackModel = typeof request.payload.fallbackModel === "string" ? request.payload.fallbackModel : undefined;
+		const originalModel = typeof request.payload.originalModel === "string" ? request.payload.originalModel : undefined;
+		const category: unknown = request.payload.apiRefusalCategory;
+		waiting.lastQuestion = {
+			...(originalModel ? { originalModel } : {}),
+			...(fallbackModel ? { fallbackModel } : {}),
+			...(typeof category === "string" ? { category } : category === null ? { category: null } : {}),
+		};
 		const text = refusalDialogText(request.payload as RefusalDialogPayload, { canSwitchChat: Boolean(waiting.switchChat && fallbackModel) });
 		debug(`refusal dialog: asking (${JSON.stringify({ originalModel: request.payload.originalModel, fallbackModel: request.payload.fallbackModel, category: request.payload.apiRefusalCategory })})`);
 		waiting.open++;
