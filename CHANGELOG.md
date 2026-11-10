@@ -10,6 +10,12 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
   - **Before:** subagents launched together with one shared brief and their own tasks each wrote the whole brief to the prompt cache and read none of it. The sibling hold only let them share the tools and system prompt, and only when those alone were long enough to cache: through Claude Code on Haiku, three subagents sharing a 60,000-character brief each wrote 16,460 tokens and read 0. Splitting the prompts and sending a warm-up first took an extension, which could not see the bridge's request or the reply's start.
   - **Now:** a new conversation whose prompt holds at least 16,384 characters waits 150 ms (1 s at most) for others of the same group. Those that share an opening of at least that length, cut back to a line break, get one warm-up query of the opening alone, run with exactly their options (same working directory, model, effort, system prompt, tools and environment) under a Claude session of its own that is deleted afterwards. Its first `message_start` releases them with their prompts split into the opening and their own task, and the warm-up is cut off; nothing of it reaches Pi. In the same run the warm-up wrote 16,452 tokens once and each subagent read 16,452 and wrote 8 or 9, with replies about half a second later. A warm-up that fails, ends without a reply, or takes 10 seconds lets them go unsplit. An unrelated prompt among them does not shrink the others' opening. A conversation that starts later with the same opening goes split at once. A rebuild treats the split first prompt in Claude Code's transcript as Pi's single message. Shorter prompts behave as before, with no wait.
 
+### Changed
+
+- **Changes reach main only through a PR.**
+  - **Before:** finished work was fast-forwarded onto main and pushed, so the night's eleven commits showed up with no PR to say what changed or why.
+  - **Now:** AGENTS.md says every change goes through a PR that is squash-merged once CI passes, and a local pre-push hook refuses a direct push to main. Bridge behavior is unchanged.
+
 ## 2026-11-09
 
 ### Added
