@@ -9,9 +9,12 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 - **New conversations that start together share the prompt cache.**
   - **Before:** several new conversations started at once in one Pi process (pi-subagents children launched together, an extension's parallel calls, with or without a session id) each sent their first request at the same moment. Anthropic makes a cache entry readable only once the reply of the request that wrote it has begun, so each one wrote the same tools and system prompt to the cache in full and read nothing: three children started within 56 ms each wrote about 11,280 tokens and read 0, while a fourth started after them read 6,552.
   - **Now:** the first of a group with the same model, settings, system prompt and tools goes at once. Each later one starts its Claude Code right away but sends its prompt only once the first one's reply has begun, the first one's request has ended, or 10 seconds have passed, so it reads what the first one wrote. Once the first reply has begun, later ones go at once. Resumed and rebuilt conversations, fork requests and requests with `cacheRetention: "none"` never wait, and conversations in different Pi processes do not wait for each other.
-- **A text block can carry its own cache mark.**
-  - **Before:** an extension had no way to put a cache mark inside a message. Claude Code marks only the end of the system prompt and of the last message, and a cache entry exists only at a mark, so requests that open with the same long material each wrote it again. The bridge also rebuilt each prompt block from its text alone, and sent blocks only when an image was attached.
-  - **Now:** a Pi text block with `cacheControl: { type: "ephemeral" }` (or `ttl: "1h"`) is sent as its own block with that `cache_control`, so the first request writes the opening to the cache and later ones read it. A prompt keeps one such mark, its last: Anthropic refuses a request with more than four, and Claude Code places three of its own. Dropping any is said: a warning to the person once, and each prompt in the debug log. Prompts without a mark or an image are still sent as text, as before.
+
+### Removed
+
+- **A text block's own cache mark (added earlier the same day) is gone.**
+  - **Before:** an extension could put `cacheControl` on a Pi text block, and the bridge sent it as that block's `cache_control`. Claude Code stores the mark with the prompt in its transcript and sends it again, with its original lifetime, in every later request of the session. When Claude Code's cache lifetime changed (usage credits, a model or account switch, a server-side setting), or a later prompt carried a mark too, the API refused every later request of that session (#47).
+  - **Now:** the bridge sends text prompts as before the mark existed, and a block's `cacheControl` is ignored. Nothing in Pi or its known extensions set it.
 
 ### Fixed
 

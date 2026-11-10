@@ -30,7 +30,7 @@ import { toolResultToMcpContent } from "./extract-tool-results.ts";
 import { isNarrationSignature } from "./narration.ts";
 import type { SystemNotes } from "./system-notes.ts";
 import { isPiDispatchable, mapToolArgs, mapToolName } from "./tool-mapping.ts";
-import { FAILED_REPLY_RETRY_PROMPT, HISTORY_REPLACED_PROMPT, extractUserPrompt, extractUserPromptBlocks, promptNeedsBlocks } from "./user-prompt.ts";
+import { FAILED_REPLY_RETRY_PROMPT, HISTORY_REPLACED_PROMPT, extractUserPrompt, extractUserPromptBlocks } from "./user-prompt.ts";
 
 type PiMessage = Context["messages"][number];
 
@@ -149,8 +149,7 @@ function sameContent(native: unknown, candidates: unknown[]): boolean {
  *  (user-prompt.ts, as query-run.ts QueryRun.start calls it), with the notes
  *  for the system messages among them when it sent those. */
 function promptForm(messages: PiMessage[], notes?: SystemNotes): unknown {
-	// The same rule as the query's: an image, or a text block with its own cache mark.
-	const blocks = promptNeedsBlocks(messages as Context["messages"])
+	const blocks = messages.some((message) => Array.isArray(message.content) && (message.content as unknown[]).some((block) => isObject(block) && block.type === "image"))
 		? extractUserPromptBlocks(messages, notes)
 		: null;
 	return blocks ?? extractUserPrompt(messages, notes);

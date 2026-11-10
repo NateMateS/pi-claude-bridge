@@ -7,7 +7,6 @@ import type { Base64ImageSource, ContentBlockParam } from "@anthropic-ai/sdk/res
 import type { Context } from "@earendil-works/pi-ai";
 import { isSkippedAssistant, lastConversationIndex, messageContentToText } from "./convert.ts";
 import { debug } from "./debug.ts";
-import { safeNotify } from "./bridge-state.ts";
 import type { SystemNotes } from "./system-notes.ts";
 
 /** Claude Code's own record of an Esc that cut off a reply. */
@@ -87,31 +86,11 @@ export function extractUserPrompt(messages: Context["messages"], notes?: SystemN
 /** Combine consecutive user messages as ContentBlockParam[] while preserving images.
  *  Returns null if no images — caller should fall back to the string prompt.
  *  Same N-into-1 merge as extractUserPrompt (see its comment for why). */
-/** A Pi text block's own cache mark: `cacheControl`, as Anthropic's API spells
- *  a block's `cache_control`. An extension sets it on a block that opens
- *  several requests alike (runs started side by side on the same material),
- *  so the first request writes that opening to the prompt cache and the
- *  others read it: Claude Code marks only the end of the system prompt
- *  and of the last message, and a cache entry exists only at a mark. */
-export function blockCacheMark(block: unknown): { type: "ephemeral"; ttl?: "1h" } | undefined {
-	const mark = (block as { cacheControl?: { type?: unknown; ttl?: unknown } } | null)?.cacheControl;
-	if (!mark || mark.type !== "ephemeral") return undefined;
-	return mark.ttl === "1h" ? { type: "ephemeral", ttl: "1h" } : { type: "ephemeral" };
-}
-
-/** Whether a prompt from these messages must go as blocks: an image, or a
- *  text block carrying its own cache mark. */
-export function promptNeedsBlocks(messages: Context["messages"]): boolean {
-	return messages.some((message) => Array.isArray(message.content)
-		&& (message.content as unknown[]).some((block) => (block as { type?: unknown } | null)?.type === "image" || ((block as { type?: unknown } | null)?.type === "text" && blockCacheMark(block) !== undefined)));
-}
-
 export function extractUserPromptBlocks(messages: Context["messages"], notes?: SystemNotes): ContentBlockParam[] | null {
 	const parts = promptParts(messages, notes);
 	if (!parts) return null;
 
 	let hasImage = false;
-	let hasMark = false;
 	const blocks: ContentBlockParam[] = [];
 	for (let partIndex = 0; partIndex < parts.length; partIndex++) {
 		const content = parts[partIndex];
@@ -127,9 +106,7 @@ export function extractUserPromptBlocks(messages: Context["messages"], notes?: S
 		debug(`extractUserPromptBlocks: ${content.length} blocks, types=${content.map((b: any) => b.type).join(",")}`);
 		for (const block of content) {
 			if (block.type === "text" && block.text) {
-				const mark = blockCacheMark(block);
-				if (mark) hasMark = true;
-				blocks.push(mark ? { type: "text", text: block.text, cache_control: mark } : { type: "text", text: block.text });
+				blocks.push({ type: "text", text: block.text });
 			} else if (block.type === "image") {
 				debug(`image block: mimeType=${(block as any).mimeType}, data length=${((block as any).data ?? "").length}, keys=${Object.keys(block).join(",")}`);
 				if (!(block as any).data || !(block as any).mimeType) {
@@ -144,34 +121,5 @@ export function extractUserPromptBlocks(messages: Context["messages"], notes?: S
 			}
 		}
 	}
-	// Anthropic refuses a request with more than four cache marks, and Claude Code
-	// places three of its own (measured on 2.1.319), so a prompt keeps one of its
-	// own: the last, which covers the longest shared opening. The others are
-	// dropped, and said so: in the debug log each time, and once to the person.
-	if (hasMark) {
-		let last = -1;
-		let marks = 0;
-		blocks.forEach((block, index) => { if ("cache_control" in block) { last = index; marks++; } });
-		if (marks > 1) {
-			blocks.forEach((block, index) => {
-				if (index !== last && "cache_control" in block) delete (block as { cache_control?: unknown }).cache_control;
-			});
-			noteDroppedCacheMarks(marks);
-		}
-	}
-	return hasImage || hasMark ? blocks : null;
-}
-
-let droppedMarksTold = false;
-
-/** Reset the once-a-process warning (tests). */
-export function __testResetDroppedCacheMarks(): void {
-	droppedMarksTold = false;
-}
-
-function noteDroppedCacheMarks(marks: number): void {
-	debug(`extractUserPromptBlocks: the prompt carried ${marks} cache marks of its own; sent only the last, dropped ${marks - 1}`);
-	if (droppedMarksTold) return;
-	droppedMarksTold = true;
-	safeNotify(`Claude bridge: a prompt carried ${marks} cache marks of its own (cacheControl on its text blocks). Only the last was sent: Anthropic refuses a request with more than four, and Claude Code places three. Mark one block per prompt, the end of the opening it shares. (Said once; each prompt is in the debug log.)`, "warning");
+	return hasImage ? blocks : null;
 }
