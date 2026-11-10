@@ -731,7 +731,7 @@ export function __testQueryLaneCount(): number {
 // resets the idle conversation's query state or marks its record.
 
 /** Fork lane id -> the lane key it was opened from, and for a fork request's
- *  lane the system prompt that lane's latest query sent. Process-global like
+ *  lane that it is one and the system prompt that lane's latest query sent. Process-global like
  *  the lane store, for the same reason: parent and child agents can reach the
  *  bridge through different module instances. */
 const FORK_LANES_SYMBOL = Symbol.for("kendex.pi.claude-bridge.fork-lanes.v1");
@@ -739,6 +739,9 @@ const FORK_LANE_PREFIX = "claude-bridge:fork:";
 
 interface ForkLane {
 	base: string | undefined;
+	/** Opened for a request with the fork header (index.ts openSessionFork),
+	 *  not for a request its busy or foreign lane sent apart. */
+	forkRequest?: true;
 	systemPrompt?: SentSystemPrompt;
 }
 
@@ -830,14 +833,19 @@ export function requestLaneFor(
 }
 
 /** A new fork lane of the lane keyed by `sessionId`. A fork request's lane
- *  (`inheritSystemPrompt`) continues that lane's conversation, so it keeps
- *  the system prompt the lane's latest query sent, which Claude's cache of
- *  that conversation starts with. */
-export function openForkLane(sessionId: string | undefined, inheritSystemPrompt = false): string {
+ *  (`forkRequest`) continues that lane's conversation, so it keeps the
+ *  system prompt the lane's latest query sent, which Claude's cache of that
+ *  conversation starts with. */
+export function openForkLane(sessionId: string | undefined, forkRequest = false): string {
 	const forkId = `${FORK_LANE_PREFIX}${randomUUID()}`;
-	const systemPrompt = inheritSystemPrompt ? peekLane(sessionId)?.sentSystemPrompt : undefined;
-	forkLaneStore().set(forkId, { base: sessionId, ...(systemPrompt ? { systemPrompt } : {}) });
+	const systemPrompt = forkRequest ? peekLane(sessionId)?.sentSystemPrompt : undefined;
+	forkLaneStore().set(forkId, { base: sessionId, ...(forkRequest ? { forkRequest: true as const } : {}), ...(systemPrompt ? { systemPrompt } : {}) });
 	return forkId;
+}
+
+/** Whether lane `laneId` serves a fork request (openForkLane `forkRequest`). */
+export function isForkRequestLane(laneId: string | undefined): boolean {
+	return laneId !== undefined && forkLaneStore().get(laneId)?.forkRequest === true;
 }
 
 /** The system prompt fork lane `laneId` inherited (openForkLane), if any. */

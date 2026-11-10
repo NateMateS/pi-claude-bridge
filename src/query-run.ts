@@ -16,7 +16,7 @@ import type { ContentBlockParam, MessageParam } from "@anthropic-ai/sdk/resource
 import { extractUserPrompt, extractUserPromptBlocks, slashLed } from "./user-prompt.ts";
 import { leadingSystemCount, systemPromptNotes, type SystemNotes } from "./system-notes.ts";
 import { MCP_SERVER_NAME } from "./skills.ts";
-import { ctx, detachContext, inheritedSystemPrompt, isForkLane, noteSentSystemPrompt, peekCtx, summarizeDroppedUserMessages, type DeferredUserMessage, type QueryContext } from "./query-state.ts";
+import { ctx, detachContext, inheritedSystemPrompt, isForkRequestLane, noteSentSystemPrompt, peekCtx, summarizeDroppedUserMessages, type DeferredUserMessage, type QueryContext } from "./query-state.ts";
 import { joinSiblingGroup, siblingGroupKey, type SiblingParticipant } from "./sibling-cache.ts";
 import { toolCallDrainCause } from "./tool-call-ledger.ts";
 import { mcpToolHandler, type resolveMcpTools } from "./mcp-tool-handlers.ts";
@@ -485,13 +485,18 @@ class QueryRun {
 
 	/** Whether this query is a sibling-cache participant (sibling-cache.ts):
 	 *  a fresh query that starts a new Claude session, a clean start or a
-	 *  foreign one-shot. A resumed, rebuilt or forked session, a fork request
-	 *  and a continuation of a failed reply carry history of their own, and a
-	 *  request with `cacheRetention: "none"` writes no cache to share. */
+	 *  foreign one-shot, in its own lane or in a fork lane its busy or foreign
+	 *  lane sent it to (query-state.ts requestLaneFor), where parallel calls
+	 *  under one session id, or none, land. A resumed, rebuilt or forked
+	 *  session and a continuation of a failed reply carry history of their
+	 *  own; a fork request (the fork header) continues its session's
+	 *  conversation even when it has no Claude session to copy and starts
+	 *  clean; and a request with `cacheRetention: "none"` writes no cache to
+	 *  share. */
 	private takesPartAsSibling(): boolean {
 		const { sessionId, sync } = this.syncResult;
 		if (sessionId || (sync.path !== "clean-start" && sync.path !== "foreign-one-shot")) return false;
-		return !isForkLane(this.fresh.laneId) && !this.fresh.continuesFailedReply && this.fresh.options?.cacheRetention !== "none";
+		return !isForkRequestLane(this.fresh.laneId) && !this.fresh.continuesFailedReply && this.fresh.options?.cacheRetention !== "none";
 	}
 
 	/** The query was aborted or ended: a leader's held siblings go, and a held

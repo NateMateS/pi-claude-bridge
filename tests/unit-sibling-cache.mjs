@@ -186,4 +186,40 @@ describe("fresh queries started side by side", () => {
 		assert.equal(doneReason(await fresh), "stop");
 		assert.deepEqual(fake.log.slice(3), ["response first", "prompt fresh", "response fresh"]);
 	});
+
+	it("hold a sibling sent under the first one's session id, or with none, which runs in a lane of its own", async () => {
+		// Parallel calls an extension makes under one session id, or none: the
+		// second finds the lane busy and runs as its own query beside it.
+		for (const sessionId of ["shared-session", undefined]) {
+			__testResetSiblingGroups();
+			const fake = installFakeClaudeCode({ log: [], gates: gated("first") });
+			const first = start(sessionId, "first");
+			await waitFor(() => fake.log.includes("prompt first"), "the first prompt delivered");
+			const second = start(sessionId, "second");
+			await waitFor(() => fake.queries.length === 2, "the second Claude Code child started");
+			await tick(50);
+			assert.deepEqual(fake.log, ["prompt first"], `the second waits while the first has no response (session ${sessionId})`);
+			fake.gates.get("first").resolve("open");
+			assert.equal(doneReason(await first), "stop");
+			assert.equal(doneReason(await second), "stop");
+			assert.deepEqual(fake.log, ["prompt first", "response first", "prompt second", "response second"]);
+		}
+	});
+
+	it("never hold a fork request, even one that has no Claude session to copy and starts clean", async () => {
+		const fake = installFakeClaudeCode({ log: [], gates: gated("first") });
+		const first = start("lane-1", "first");
+		await waitFor(() => fake.log.includes("prompt first"), "the first prompt delivered");
+		const fresh = start("lane-2", "fresh");
+		const fork = await collect(streamClaudeAgentSdk(model, { messages: [system(), user("fork")] }, {
+			sessionId: "lane-3", cacheRetention: "none", headers: { "x-claude-bridge-fork": "1" },
+		}));
+		assert.equal(doneReason(fork), "stop");
+		assert.equal(fake.queries.at(-1).options.resume, undefined, "the fork request started a new Claude session");
+		assert.deepEqual(fake.log, ["prompt first", "prompt fork", "response fork"], "the fresh sibling waits, the fork request does not");
+		fake.gates.get("first").resolve("open");
+		assert.equal(doneReason(await first), "stop");
+		assert.equal(doneReason(await fresh), "stop");
+		assert.deepEqual(fake.log.slice(3), ["response first", "prompt fresh", "response fresh"]);
+	});
 });
