@@ -6,6 +6,7 @@
 
 import type { AssistantMessageEvent, AssistantMessageEventStream } from "@earendil-works/pi-ai";
 import type { SDKControlGetUsageResponse } from "@anthropic-ai/claude-agent-sdk";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "./config.ts";
@@ -75,6 +76,29 @@ export function subscriberProfileEnv(
 // from the Claude Code login, so an unmanaged child drops them unless
 // `provider.inheritAnthropicEnv` opts in.
 const ANTHROPIC_ROUTING_ENV = ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
+
+/** The same variables in the `env` of the user settings a child loads
+ *  (`<config dir>/settings.json`), each set to "" for the child's flag
+ *  settings. Claude Code applies a settings `env` over the environment the
+ *  SDK passes, so the scrub above alone left a gateway an outside app wrote
+ *  there (magpie's Claude Code connection) in force. Flag settings outrank
+ *  user settings key by key, and Claude Code reads "" as unset (Claude Code
+ *  2.1.322: a blanked base URL went to api.anthropic.com on the login, a
+ *  blanked token or key left no credential). Keys the file does not set are
+ *  left alone; an unreadable file yields none. */
+export function userSettingsRoutingBlanks(configDir: string): Record<string, string> {
+	let env: unknown;
+	try {
+		env = (JSON.parse(readFileSync(join(configDir, "settings.json"), "utf8")) as { env?: unknown })?.env;
+	} catch {
+		return {};
+	}
+	if (!env || typeof env !== "object") return {};
+	const values = env as Record<string, unknown>;
+	return Object.fromEntries(ANTHROPIC_ROUTING_ENV
+		.filter((key) => typeof values[key] === "string" && (values[key] as string).trim() !== "")
+		.map((key) => [key, ""]));
+}
 
 // What a Claude Code session sets for the commands it runs. Pi started from
 // one (its Bash tool, or a script an agent there launched) passes them on, and

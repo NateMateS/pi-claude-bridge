@@ -5,13 +5,14 @@
 import { randomUUID } from "node:crypto";
 import { type CacheRetention, type Model, type ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { createSdkMcpServer, type query, type EffortLevel, type SettingSource } from "@anthropic-ai/claude-agent-sdk";
-import { accountSessionScope, claudeChildEnv, type ClaudeAccountRoute } from "./account-router.ts";
+import { accountSessionScope, claudeChildEnv, userSettingsRoutingBlanks, type ClaudeAccountRoute } from "./account-router.ts";
+import { resolveClaudeConfigDir } from "./auth-presence.ts";
 import { spawnClaudeCodeWithDiagnostics } from "./claude-executable.ts";
 import { carriesPiDefaultBase, normalizeEffortLevel, resolveSystemPrompt, type Config } from "./config.ts";
 import { connectorQueryOptions, connectorWriteModeFor, connectorsEnabledFor, settingSourcesForQuery } from "./connectors.ts";
 import { connectorServersSnapshot } from "./connector-runtime.ts";
 import { PROVIDER_ID } from "./convert.ts";
-import { makeCliDebugOptions } from "./debug.ts";
+import { debug, makeCliDebugOptions } from "./debug.ts";
 import { FABLE_MODEL_ID, fallbackModelForPrimaryModel } from "./models.ts";
 import { piMainPromptEvidence, type SystemPromptOrigin } from "./pi-sessions.ts";
 
@@ -231,8 +232,16 @@ export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): Bu
 	// for SDK labels only. Under the bridge's own label a server flag decides,
 	// and an explicit setting overrides that flag.
 	// The request's cacheRetention: see cacheRetentionEnv.
+	const baseChildEnv = claudeChildEnv(account, providerSettings.inheritAnthropicEnv);
+	// The routing variables the scrub keeps from the child, blanked again in
+	// its flag settings when user settings load and set them there
+	// (userSettingsRoutingBlanks).
+	const routingBlanks = settingSources.includes("user") && (account || !providerSettings.inheritAnthropicEnv)
+		? userSettingsRoutingBlanks(resolveClaudeConfigDir(baseChildEnv))
+		: {};
+	if (Object.keys(routingBlanks).length > 0) debug(`query options: user settings set ${Object.keys(routingBlanks).join(", ")}; the child's flag settings blank them`);
 	const childEnv = {
-		...claudeChildEnv(account, providerSettings.inheritAnthropicEnv),
+		...baseChildEnv,
 		ENABLE_CLAUDEAI_MCP_SERVERS: enableCloudMcp ? "1" : "0",
 		DISABLE_AUTO_COMPACT: "1",
 		CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: "0",
@@ -250,7 +259,7 @@ export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): Bu
 		permissionMode: "bypassPermissions",
 		includePartialMessages: true,
 		...(fallbackModel ? { fallbackModel } : {}),
-		settings: { claudeMdExcludes, autoDreamEnabled: false, ...(providerSettings.fastMode ? { fastMode: true } : {}) },
+		settings: { claudeMdExcludes, autoDreamEnabled: false, ...(providerSettings.fastMode ? { fastMode: true } : {}), ...(Object.keys(routingBlanks).length > 0 ? { env: routingBlanks } : {}) },
 		systemPrompt: { type: "custom", prompt: outbound.prompt, snapshot: false },
 		extraArgs,
 		strictMcpConfig: true,

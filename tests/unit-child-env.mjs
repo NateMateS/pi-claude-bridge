@@ -1,7 +1,9 @@
 // An exported gateway URL or API credential must not silently reroute a Claude
 // Code child away from the subscription login.
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 
 import { buildClaudeQueryOptions } from "../src/query-options.ts";
@@ -111,5 +113,51 @@ describe("Claude Code child environment", () => {
 		// A switch the bridge's own process carries still reaches every child.
 		process.env.FORCE_PROMPT_CACHING_5M = "1";
 		assert.equal(childEnv({}).FORCE_PROMPT_CACHING_5M, "1");
+	});
+});
+
+// Claude Code applies the `env` of the user settings a child loads over the
+// environment the SDK passes, so an outside app that writes a gateway there
+// (magpie's Claude Code connection) would reroute a child the scrub above
+// cleaned. Flag settings outrank user settings key by key, and Claude Code
+// reads "" as unset (checked against Claude Code 2.1.322 with a local fake
+// API), so the child's flag settings blank each routing key the file sets.
+describe("routing variables in the user settings a child loads", () => {
+	let configDir;
+	const savedConfigDir = process.env.CLAUDE_CONFIG_DIR;
+	afterEach(() => {
+		if (savedConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+		else process.env.CLAUDE_CONFIG_DIR = savedConfigDir;
+		if (configDir) rmSync(configDir, { recursive: true, force: true });
+		configDir = undefined;
+	});
+
+	function settingsWith(env) {
+		configDir = mkdtempSync(join(tmpdir(), "bridge-settings-env-"));
+		writeFileSync(join(configDir, "settings.json"), JSON.stringify({ env }));
+		return configDir;
+	}
+	const MAGPIE = { ANTHROPIC_BASE_URL: "http://127.0.0.1:3425", ANTHROPIC_AUTH_TOKEN: "magpie-key", ANTHROPIC_MODEL: "claude-opus-5-5" };
+	const USER_SETTINGS = { provider: { settingSources: ["user"] } };
+
+	it("are blanked in the child's flag settings, in the child's own config dir", () => {
+		process.env.CLAUDE_CONFIG_DIR = settingsWith(MAGPIE);
+		assert.deepEqual(queryOptions(USER_SETTINGS).settings.env, { ANTHROPIC_BASE_URL: "", ANTHROPIC_AUTH_TOKEN: "" });
+	});
+
+	it("are blanked for a managed account from that account's folder", () => {
+		delete process.env.CLAUDE_CONFIG_DIR;
+		const dir = settingsWith({ ANTHROPIC_API_KEY: "sk-ant-other" });
+		const settings = queryOptions(USER_SETTINGS, { account: { profileId: "a", label: "a", configDir: dir } }).settings;
+		assert.deepEqual(settings.env, { ANTHROPIC_API_KEY: "" });
+	});
+
+	it("stay when provider.inheritAnthropicEnv opts in, when no user settings load, or when the file sets none", () => {
+		process.env.CLAUDE_CONFIG_DIR = settingsWith(MAGPIE);
+		assert.equal(queryOptions({ provider: { settingSources: ["user"], inheritAnthropicEnv: true } }).settings.env, undefined);
+		assert.equal(queryOptions({}).settings.env, undefined);
+		rmSync(configDir, { recursive: true, force: true });
+		process.env.CLAUDE_CONFIG_DIR = settingsWith({ ANTHROPIC_MODEL: "claude-opus-5-5" });
+		assert.equal(queryOptions(USER_SETTINGS).settings.env, undefined);
 	});
 });
