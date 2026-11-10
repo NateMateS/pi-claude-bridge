@@ -140,7 +140,7 @@ Claude Sonnet 5.5 (`pi-claude/claude-sonnet-5-5`) requires [Claude Code 2.1.284 
 - Steer Claude while a Pi tool runs.
 - Resume the Claude conversation across Pi turns.
 - Configure model effort and forwarded prompt context.
-- Switch between several Claude accounts when one hits a limit.
+- Follow a Claude login that an outside switcher such as magpie moves between your accounts (see [Using with magpie](#using-with-magpie)).
 - Optionally use the Claude account's connectors.
 
 ## Settings
@@ -157,9 +157,9 @@ The bridge's `systemPrompt` configuration is independent of `anthropic-oauth-com
 - `provider.fastMode`, `provider.pathToClaudeCodeExecutable`: control how the Claude Code subprocess is launched.
 - `provider.forceEffort`, `provider.modelEffortOverrides`: pin a Claude effort for every request or per model. Override keys are bare ids (`claude-opus-4-8`), `pi-claude/<id>` or `*`; values are `low`, `medium`, `high`, `xhigh` or `max`; a per-model entry beats the global force.
 - `provider.settingSources`: explicitly load selected filesystem settings from Claude Code. By default, no settings load when connectors are disabled. When connectors are enabled, the bridge loads the user's settings.
-- `provider.inheritAnthropicEnv`: `true` passes `ANTHROPIC_BASE_URL`, `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` from the environment to Claude Code, for an intentional gateway or API-key setup. By default the bridge removes them, so an exported variable cannot route subscription requests through another endpoint or credential, and it does not count them as credentials when deciding whether the provider is connected. The same three set in the `env` of Claude Code's user `settings.json`, which a child loads with connectors on or `provider.settingSources` naming `"user"`, are blanked in the child's own settings too, since Claude Code would otherwise apply them over the bridge's environment. Only the user `claude-bridge.json` can set it, and managed account profiles never inherit these variables.
+- `provider.inheritAnthropicEnv`: `true` passes `ANTHROPIC_BASE_URL`, `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` from the environment to Claude Code, for an intentional gateway or API-key setup. By default the bridge removes them, so an exported variable cannot route subscription requests through another endpoint or credential, and it does not count them as credentials when deciding whether the provider is connected. The same three set in the `env` of Claude Code's user `settings.json`, which a child loads with connectors on or `provider.settingSources` naming `"user"`, are blanked in the child's own settings too, since Claude Code would otherwise apply them over the bridge's environment. Only the user `claude-bridge.json` can set it.
+- `provider.accounts` and `provider.accountMode` are no longer read: the bridge uses one Claude login, and a config that still sets them shows one warning. To switch between several Claude subscriptions, see [Using with magpie](#using-with-magpie).
 - `provider.allowUsageCredits`: `true` lets requests continue when Claude Code reports one was charged to your Claude usage credits instead of your plan. By default the bridge ends that request with an error Pi does not retry, so a run cannot keep spending credits; the request that reported the charge is already paid. Only the user `claude-bridge.json` can set it.
-- `provider.accounts`: two or more Claude accounts to switch between when one hits a limit (see [Several Claude accounts](#several-claude-accounts)). `provider.accountMode` is `"balanced"` (default: a new conversation takes the account with the most of its limits left) or `"primary-first"` (in list order). Only the user `claude-bridge.json` can set either.
 
 Anthropic's check treats a subscription request whose system prompt contains both `custom providers (docs/custom-provider.md)` and `pi packages (docs/packages.md)` as a third-party app: with Extra Usage off, it rejects the request with HTTP 400; with Extra Usage on, it bills the request to Extra Usage. Either clause alone passes, and so do both paths in other wording. Pi's documentation line carried both clauses before Pi 1.5. Pi 1.5's line names `packages (docs/packages.md)` instead, and a request with Pi 1.5's default main prompt and no replacement was accepted. A prompt can still carry both, for example from an `AGENTS.md` or an extension's prompt text. The bridge sends such a request unchanged, and adds a hint to Anthropic's error that names the clauses and the fix. A replacement drops Pi's documentation section from the main prompt.
 
@@ -183,38 +183,6 @@ Environment variables:
 Tool-result integrity problems add a metadata-only `claude-bridge-integrity` entry to the Pi session file, so a lost tool result can be analysed from the session alone. Only some also show a TUI warning: a repaired or interrupted tool result, a tool call Claude Code stopped waiting for, and a failed answer to a mid-turn message.
 
 Maintainer notes and the test suites are in [DEVELOPMENT.md](DEVELOPMENT.md).
-
-## Several Claude accounts
-
-With two or more Claude subscriptions, the bridge moves to another account when one hits a limit.
-
-1. Give each extra account its own Claude Code login folder. For a second account:
-   ```bash
-   CLAUDE_CONFIG_DIR=~/.claude-max2 claude    # then run /login and sign in with the second account
-   ```
-   Your first account stays in `~/.claude`.
-2. List the accounts in `~/.pi/agent/claude-bridge.json`:
-   ```json
-   {
-     "provider": {
-       "accounts": [
-         { "name": "max-1", "configDir": "~/.claude" },
-         { "name": "max-2", "configDir": "~/.claude-max2" }
-       ]
-     }
-   }
-   ```
-3. Run `/reload`. `/pi-claude` lists the accounts, the email each one signed in with and how much of its 5-hour and weekly limits it has used (once it has answered), and which ones are waiting on a limit.
-
-How it switches:
-
-- A new conversation starts on the ready account with the most of its limits left. An account that has not answered since Pi started counts as unused. Set `"accountMode": "primary-first"` next to `accounts` to use them in list order instead, keeping later accounts free as a backup.
-- Each conversation stays on its account, because Claude's prompt cache belongs to one account and moving resends the whole conversation. After an hour without a reply the cache has expired, so the next message picks an account the way a new conversation does.
-- When an account hits a limit, the request that hit it is sent again on another ready account (only if nothing of its reply was shown yet), and that conversation stays there. A notice says which account it moved to, which limit was hit, and when it resets.
-- Once the limit resets, new conversations can start on that account again.
-- A five-hour, weekly or overage limit holds the whole account. A limit for one model (such as a weekly Opus limit) holds only that model there. Claude Fable moves to its fallback model only when every account is out of Fable.
-- A login or billing error holds an account for an hour, and other failures for two minutes. When no account is ready, the request fails with each account's reset time.
-- Which account a conversation is on is saved with its session, so it survives `/reload` and a Pi restart. Limits and usage Claude Code reported are remembered across `/reload`; after a restart the bridge learns them again from each account's next answer or rejected request.
 
 ## Using with magpie
 

@@ -5,7 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { type CacheRetention, type Model, type ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { createSdkMcpServer, type query, type EffortLevel, type SettingSource } from "@anthropic-ai/claude-agent-sdk";
-import { accountSessionScope, claudeChildEnv, userSettingsRoutingBlanks, type ClaudeAccountRoute } from "./account-router.ts";
+import { claudeChildEnv, userSettingsRoutingBlanks } from "./child-env.ts";
 import { resolveClaudeConfigDir } from "./auth-presence.ts";
 import { spawnClaudeCodeWithDiagnostics } from "./claude-executable.ts";
 import { carriesPiDefaultBase, normalizeEffortLevel, resolveSystemPrompt, type Config } from "./config.ts";
@@ -13,7 +13,7 @@ import { connectorQueryOptions, connectorWriteModeFor, connectorsEnabledFor, set
 import { connectorServersSnapshot } from "./connector-runtime.ts";
 import { PROVIDER_ID } from "./convert.ts";
 import { debug, makeCliDebugOptions } from "./debug.ts";
-import { FABLE_MODEL_ID, fallbackModelForPrimaryModel } from "./models.ts";
+import { fallbackModelForPrimaryModel } from "./models.ts";
 import { piMainPromptEvidence, type SystemPromptOrigin } from "./pi-sessions.ts";
 
 // --- Effort level mapping ---
@@ -45,11 +45,8 @@ export function resolveConfiguredEffort(
 
 export interface BuildClaudeQueryOptionsInput {
 	cwd: string;
-	/** The model Pi requested. */
-	requestedModel: Model<any>;
-	/** The model this attempt actually runs (router may substitute). */
+	/** The model this query runs: the one Pi requested. */
 	queryModel: Model<any>;
-	account?: ClaudeAccountRoute;
 	bridgeConfig: Config;
 	systemPrompt?: string;
 	/** Where the system prompt came from; without it the prompt is treated as
@@ -127,9 +124,8 @@ export function cacheRetentionEnv(retention: CacheRetention | undefined): Record
 }
 
 export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): BuiltClaudeQueryOptions {
-	const { cwd, requestedModel, queryModel, account, bridgeConfig, systemPrompt, systemPromptOrigin, inheritedSystemPrompt, reasoning, cacheRetention, resumeSessionId, mcpServers, claudeExecutable } = input;
+	const { cwd, queryModel, bridgeConfig, systemPrompt, systemPromptOrigin, inheritedSystemPrompt, reasoning, cacheRetention, resumeSessionId, mcpServers, claudeExecutable } = input;
 	const providerSettings = bridgeConfig.provider ?? {};
-	const accountScope = accountSessionScope(account);
 	// Whether to expose the Claude account's claude.ai cloud MCP connectors.
 	// Enabled via env or config; drives setting-sources,
 	// tool isolation, and the ENABLE_CLAUDEAI_MCP_SERVERS child-env gate below.
@@ -140,7 +136,7 @@ export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): Bu
 	// Declare the account's connected connectors explicitly so `alwaysLoad` can
 	// hold startup until they attach — otherwise the turn-1 manifest is built
 	// before the CLI has fetched them.
-	const connectorServers = enableCloudMcp ? connectorServersSnapshot(accountScope.claudeConfigDir) : {};
+	const connectorServers = enableCloudMcp ? connectorServersSnapshot() : {};
 	if (systemPrompt === undefined) throw new Error("pi-claude-bridge: missing Pi system prompt");
 	const outbound: OutboundSystemPrompt = inheritedSystemPrompt !== undefined
 		? { prompt: inheritedSystemPrompt, source: "inherited" }
@@ -189,14 +185,7 @@ export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): Bu
 	// without overriding the model's thinking mode alongside our `--effort`.
 	// A configured effort still applies with thinking off; the display does not.
 	if (effort && !thinkingOff) extraArgs["thinking-display"] = "summarized";
-	// With a managed Fable pool, let every account's model-scoped allowance run
-	// out (rotation) before changing models — the CLI's own Opus fallback would
-	// silently skip accounts whose Fable quota is still available. Once the
-	// router explicitly selects Opus, its normal Opus→4.8 safety fallback is
-	// back on.
-	const fallbackModel = account && requestedModel.id === FABLE_MODEL_ID && queryModel.id === requestedModel.id
-		? undefined
-		: fallbackModelForPrimaryModel(queryModel.id);
+	const fallbackModel = fallbackModelForPrimaryModel(queryModel.id);
 
 	// ENABLE_CLAUDEAI_MCP_SERVERS: claude.ai cloud MCP servers load on their own
 	// path, which --strict-mcp-config and settingSources do not block; "0" makes
@@ -232,11 +221,11 @@ export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): Bu
 	// for SDK labels only. Under the bridge's own label a server flag decides,
 	// and an explicit setting overrides that flag.
 	// The request's cacheRetention: see cacheRetentionEnv.
-	const baseChildEnv = claudeChildEnv(account, providerSettings.inheritAnthropicEnv);
+	const baseChildEnv = claudeChildEnv(providerSettings.inheritAnthropicEnv);
 	// The routing variables the scrub keeps from the child, blanked again in
 	// its flag settings when user settings load and set them there
 	// (userSettingsRoutingBlanks).
-	const routingBlanks = settingSources.includes("user") && (account || !providerSettings.inheritAnthropicEnv)
+	const routingBlanks = settingSources.includes("user") && !providerSettings.inheritAnthropicEnv
 		? userSettingsRoutingBlanks(resolveClaudeConfigDir(baseChildEnv))
 		: {};
 	if (Object.keys(routingBlanks).length > 0) debug(`query options: user settings set ${Object.keys(routingBlanks).join(", ")}; the child's flag settings blank them`);

@@ -21,18 +21,16 @@ import {
 	insertLostToolResultPlaceholders,
 	recoverLaterToolResults,
 } from "./tool-pairing-audit.ts";
-import { claudeDirForProfile, type AccountSessionScope } from "./account-router.ts";
-import { resolveClaudeAccountRouter } from "./account-pool.ts";
 
 // --- Session persistence ---
 
 const BRIDGE_SESSION_CUSTOM_TYPE = "claude-bridge-session";
 
-// Persisted shape: SessionState MINUS claudeConfigDir. Config-dir paths are
-// account-identifying and travel with shared session archives, so only the
-// opaque accountProfileId is written; the dir is re-derived via the router on
-// restore. Older persisted shapes are not read.
-interface PersistedBridgeSessionState extends Omit<SessionState, "claudeConfigDir"> {
+// Persisted shape: the record plus what identifies its Pi session. A marker
+// written while the bridge had built-in accounts may also name one; that is
+// ignored, and the session resolves its folder from CLAUDE_CONFIG_DIR like any
+// other. Older persisted shapes are not read.
+interface PersistedBridgeSessionState extends SessionState {
 	fingerprint: string;
 	piSessionId?: string;
 	// The Pi session file the marker was written to. A copy of that file
@@ -236,13 +234,6 @@ export function restoreSharedSessionFromPi(ctx: { sessionManager?: unknown; cwd?
 		debug(`restoreSharedSession: fingerprint mismatch for ${persisted.sessionId.slice(0, 8)}`);
 		return;
 	}
-	// Only the opaque profile id is persisted; a managed session re-derives its
-	// claude dir through the live router (router absent or id unknown → the
-	// default-profile rule, which may fail the existence check and rebuild).
-	const accountProfileId = typeof persisted.accountProfileId === "string" ? persisted.accountProfileId : undefined;
-	const claudeConfigDir = accountProfileId
-		? claudeDirForProfile(resolveClaudeAccountRouter()?.resolveProfile(accountProfileId) ?? {})
-		: undefined;
 	// Its transcript is read only by the rebuild's plan, which takes a missing
 	// one, and the record that may still be in writing, in its stride.
 	if (inherited) {
@@ -254,18 +245,17 @@ export function restoreSharedSessionFromPi(ctx: { sessionManager?: unknown; cwd?
 			rebuildReason: "inherited",
 			inherited: true,
 			...(persisted.systemNotes === true ? { systemNotes: true } : {}),
-			...(accountProfileId ? { accountProfileId, claudeConfigDir } : {}),
 		});
 		debug(`restoreSharedSession: ${rejection} — the first rebuild may copy from ${persisted.sessionId.slice(0, 8)}, which stays the other session's`);
 		return;
 	}
-	if (!claudeSessionExists(persisted.sessionId, persisted.cwd, claudeConfigDir ?? process.env.CLAUDE_CONFIG_DIR)) {
+	if (!claudeSessionExists(persisted.sessionId, persisted.cwd, process.env.CLAUDE_CONFIG_DIR)) {
 		debug(`restoreSharedSession: Claude session missing for ${persisted.sessionId.slice(0, 8)}`);
 		return;
 	}
 	// Ahead of the record, which would register it as made here: the child of
 	// the Pi process that wrote the marker may still be writing it.
-	ownSession(persisted.sessionId, persisted.cwd, claudeConfigDir, { restored: true });
+	ownSession(persisted.sessionId, persisted.cwd, undefined, { restored: true });
 	setSharedSession({
 		sessionId: persisted.sessionId,
 		cursor,
@@ -286,9 +276,8 @@ export function restoreSharedSessionFromPi(ctx: { sessionManager?: unknown; cwd?
 		} : {}),
 		...(persisted.forceRotate === true ? { forceRotate: true } : {}),
 		...(persisted.systemNotes === true ? { systemNotes: true } : {}),
-		...(accountProfileId ? { accountProfileId, claudeConfigDir } : {}),
 	});
-	debug(`restoreSharedSession: restored ${persisted.sessionId.slice(0, 8)}, cursor=${cursor}, account=${accountProfileId ?? "default"}`);
+	debug(`restoreSharedSession: restored ${persisted.sessionId.slice(0, 8)}, cursor=${cursor}`);
 }
 
 // One pending persist per SessionManager: cancelling a shutting-down session's
@@ -337,9 +326,7 @@ export function schedulePersistSharedSession(ctxLike?: { sessionManager?: unknow
 	// starts. Capture the plain SessionManager reference now and cancel the timer
 	// on shutdown rather than dereferencing the ctx proxy from the next tick.
 	const sessionManager = ctxLike.sessionManager as object;
-	// Persist only the opaque profile id — the resolved config dir is an
-	// account-identifying path and stays in memory (see PersistedBridgeSessionState).
-	const { claudeConfigDir: _omitted, ...snapshot } = sharedSession;
+	const snapshot = sharedSession;
 	const timers = scheduledPersistenceTimers();
 	const superseded = timers.get(sessionManager);
 	if (superseded !== undefined) clearTimeout(superseded);
@@ -548,8 +535,7 @@ function verifyWrittenSession(
 	for (const msg of warnings) {
 		debug(`WARNING session verify: ${msg}`);
 		// No CLAUDE_CONFIG_DIR value here: a user may paste this text anywhere
-		// and config-dir paths are account-identifying (see the
-		// persisted-shape note at the top of this file). The diagDump below
+		// and config-dir paths can identify an account. The diagDump below
 		// records it locally instead. Paths are home-relativized for the same
 		// reason — an absolute cwd carries the username; the diagDump keeps the
 		// absolute forms.
@@ -644,12 +630,10 @@ const TRANSCRIPT_TAIL_BYTES = 256 * 1024;
  *  history its own queries did not write. That history belongs to another
  *  writer, which may still be using the file: the rebuild copies the part
  *  Pi's history shares into a new session and leaves the file alone. */
-function markTranscriptWrittenElsewhere(account: AccountSessionScope | undefined): void {
+function markTranscriptWrittenElsewhere(): void {
 	const record = getSharedSession();
 	if (!record?.transcriptLeaf || record.needsRebuild || record.inherited) return;
-	if (record.accountProfileId !== account?.accountProfileId || record.claudeConfigDir !== account?.claudeConfigDir) return;
-	const claudeDir = account?.claudeConfigDir ?? process.env.CLAUDE_CONFIG_DIR;
-	const written = writtenAfterLeaf(getSessionPath(record.sessionId, record.cwd, claudeDir), record.transcriptLeaf);
+	const written = writtenAfterLeaf(getSessionPath(record.sessionId, record.cwd, process.env.CLAUDE_CONFIG_DIR), record.transcriptLeaf);
 	if (!written) return;
 	debug(`syncSharedSession: transcript ${record.sessionId.slice(0, 8)} holds ${written} recorded after its last query — rebuilding into a new session, leaving the file`);
 	diagDump("transcript_written_elsewhere", { sessionId: record.sessionId, written });
@@ -673,7 +657,7 @@ function markTranscriptWrittenElsewhere(account: AccountSessionScope | undefined
 //     same sessionId: injecting deltas would create a branch CC's --resume
 //     does not follow, and CC re-reads the JSONL on every --resume, so a
 //     stable id is safe and keeps logs correlated.
-//   FORKED REBUILD — a same-account rebuild whose old transcript still holds a
+//   FORKED REBUILD — a rebuild whose old transcript still holds a
 //     prefix of Pi's history with equal content. The new session starts as CC's
 //     own records for that prefix (forked under a new id, native-fork.ts) and
 //     only later messages are imported, so the next request repeats bytes CC
@@ -686,26 +670,16 @@ export function syncSharedSession(
 	cwd: string,
 	customToolNameToSdk?: Map<string, string>,
 	modelId?: string,
-	account?: AccountSessionScope,
 	options: SyncOptions = {},
 ): SyncResult | Promise<SyncResult> {
-	markTranscriptWrittenElsewhere(account);
+	markTranscriptWrittenElsewhere();
 	const sharedSession = getSharedSession();
 	// Everything before this query's prompt. A rebuild imports it and the
 	// prompt delivers the rest (user-prompt.ts promptRunStart).
 	const promptStart = promptRunStart(messages);
 	const priorMessages = messages.slice(0, promptStart);
-	const accountProfileId = account?.accountProfileId;
-	const scopeConfigDir = account?.claudeConfigDir; // resolved dir for managed, undefined for legacy
-	// What cc-session-io reads/writes. Managed requests always carry a resolved
-	// dir (accountSessionScope) so this never falls back to the process env the
-	// child does not see; legacy keeps the env rule unchanged.
-	const claudeDir = scopeConfigDir ?? process.env.CLAUDE_CONFIG_DIR;
-	const sameAccount = Boolean(
-		sharedSession &&
-		sharedSession.accountProfileId === accountProfileId &&
-		sharedSession.claudeConfigDir === scopeConfigDir,
-	);
+	// What cc-session-io reads/writes: the folder the child runs in.
+	const claudeDir = process.env.CLAUDE_CONFIG_DIR;
 	const incomingFingerprint = conversationFingerprint(messages);
 	// The reason the record was marked for rebuild, if it was (bridge-state.ts).
 	const mark = sharedSession?.needsRebuild ? sharedSession.rebuildReason ?? "unrecorded" : undefined;
@@ -724,7 +698,7 @@ export function syncSharedSession(
 	//     captured.
 	// An unknown fingerprint on either side fails open. The provider routes
 	// such requests to a fork lane first (requestLaneFor); this guard covers
-	// the re-entries that skip routing (restart, account retry).
+	// the re-entries that skip routing (restart, resend).
 	if (sharedSession && incomingFingerprint && isForeignConversation(sharedSession, messages)) {
 		debug(
 			`sync foreign-conversation: fingerprint ${incomingFingerprint.slice(0, 8)} != record ${sharedSession.conversationFingerprint?.slice(0, 8)} ` +
@@ -736,9 +710,8 @@ export function syncSharedSession(
 
 	// Why the REUSE check below failed, when it ran.
 	let digestCause: "digest-mismatch" | "unverified-digest" | undefined;
-	// REUSE path. A Claude session can only be resumed under the credential
-	// profile that created its JSONL and prompt cache.
-	if (sharedSession && sameAccount && !sharedSession.needsRebuild) {
+	// REUSE path.
+	if (sharedSession && !sharedSession.needsRebuild) {
 		const batch = planIncrementalPromptBatch(messages, sharedSession.cursor);
 		// The count-based plan only says the tail is new user input. The history
 		// Claude already holds (before the cursor, plus the reply Pi appended at
@@ -775,7 +748,7 @@ export function syncSharedSession(
 			const batching = batch.userMessageCount > 1
 				? `batched ${batch.userMessageCount} consecutive user messages, `
 				: batch.promptStart > cursorBeforeUpdate ? "advanced cursor past trailing assistant, " : "";
-			debug(`sync reuse: ${batching}resuming session ${sharedSession.sessionId.slice(0, 8)}, cursor=${batch.promptStart}, account=${accountProfileId ?? "default"}`);
+			debug(`sync reuse: ${batching}resuming session ${sharedSession.sessionId.slice(0, 8)}, cursor=${batch.promptStart}`);
 			debug(`syncResult: path=reuse sessionId=${sharedSession.sessionId} cursor=${batch.promptStart} promptUsers=${batch.userMessageCount}`);
 			return {
 				sessionId: sharedSession.sessionId,
@@ -788,16 +761,13 @@ export function syncSharedSession(
 	// REBUILD path. Pi 0.86 carries prompt/tool state as leading system messages;
 	// those messages do not represent prior Claude conversation history.
 	if (priorMessages.every((message) => message.role === "system")) {
-		debug(`sync clean-start: ${messages.length} total messages, account=${accountProfileId ?? "default"}`);
+		debug(`sync clean-start: ${messages.length} total messages`);
 		debug(`syncResult: path=clean-start cause=clean-start${mark ? ` mark=${mark}` : ""}`);
 		return { sessionId: null, promptStart, sync: { path: "clean-start", cause: "clean-start", ...(mark ? { mark } : {}) } };
 	}
 	const replacedSessionId = sharedSession?.sessionId;
-	// Preserve a UUID only within the same credential profile: reusing account
-	// A's session id under B could resume the wrong transcript, and deleting A's
-	// JSONL from B's rebuild would destroy A's still-valid history.
-	const previousSessionId = sameAccount ? sharedSession?.sessionId : undefined;
-	const previousCursor = sameAccount ? sharedSession?.cursor ?? 0 : 0;
+	const previousSessionId = sharedSession?.sessionId;
+	const previousCursor = sharedSession?.cursor ?? 0;
 	// preserveId: rebuild in place (deleteSession + createSession with the
 	// existing UUID), so prompt-cache UUIDs stay stable for log correlation
 	// and for any tools that key off them. Skipped only when there's a
@@ -807,7 +777,6 @@ export function syncSharedSession(
 	const preserveId = previousSessionId !== undefined && !sharedSession?.forceRotate && !sharedSession?.inherited;
 	// The branch the debug lines below name, plus why REUSE did not apply.
 	const cause = replacedSessionId === undefined ? "first-turn-history"
-		: !sameAccount ? "account-rotation"
 		: sharedSession?.inherited ? "inherited"
 		: !preserveId ? "post-abort-rotation"
 		: sharedSession?.needsRebuild ? "needs-rebuild"
@@ -819,7 +788,7 @@ export function syncSharedSession(
 		const plan = planNativePrefix(priorMessages, previousSessionId, oldCwd, claudeDir, customToolNameToSdk, options.customToolNameToPi, sharedSession?.systemNotes ? options.systemNotes : undefined);
 		if ("prefix" in plan) {
 			return rebuildFromNativePrefix(plan.prefix, {
-				messages, cwd, customToolNameToSdk, modelId, account, options,
+				messages, cwd, customToolNameToSdk, modelId, options,
 				sharedSession: sharedSession!, claudeDir, preserveId, cause, mark, previousCursor, incomingFingerprint, promptStart,
 			});
 		}
@@ -850,15 +819,11 @@ export function syncSharedSession(
 		// The rebuilt file's content IS this context, so its anchor is the
 		// record's identity — including after a compact/tree-nav that moved it.
 		...(incomingFingerprint ? { conversationFingerprint: incomingFingerprint } : {}),
-		...(accountProfileId ? { accountProfileId } : {}),
-		...(scopeConfigDir ? { claudeConfigDir: scopeConfigDir } : {}),
 		// Even an empty map marks the session: its next prompt carries notes.
 		...(options.systemNotes ? { systemNotes: true } : {}),
 	});
 	if (replacedSessionId === undefined) {
 		debug(`sync rebuild first-turn: ${priorMessages.length} prior messages → session ${session.sessionId.slice(0, 8)}, ${session.messages.length} records`);
-	} else if (!sameAccount) {
-		debug(`sync rebuild account-rotation: ${priorMessages.length} prior messages → new session ${session.sessionId.slice(0, 8)} for account ${accountProfileId ?? "default"} (replaced ${replacedSessionId.slice(0, 8)})`);
 	} else if (preserveId) {
 		const missedCount = priorMessages.length - previousCursor;
 		debug(`sync rebuild: ${missedCount} missed messages, ${priorMessages.length} total → rewrote session ${session.sessionId.slice(0, 8)} (same id), ${session.messages.length} records`);
@@ -869,7 +834,7 @@ export function syncSharedSession(
 	}
 	debugSessionPaths(`${session.sessionId.slice(0, 8)}`, cwd, session.jsonlPath, claudeDir);
 	const missed = priorMessages.length - previousCursor;
-	debug(`syncResult: path=rebuild sessionId=${session.sessionId} priors=${priorMessages.length} ${replacedSessionId === undefined ? "first" : !sameAccount ? "account-rotated" : preserveId ? "preserved" : sharedSession?.inherited ? "inherited" : "rotated-post-abort"} cause=${cause}${mark ? ` mark=${mark}` : ""} missed=${missed}`);
+	debug(`syncResult: path=rebuild sessionId=${session.sessionId} priors=${priorMessages.length} ${replacedSessionId === undefined ? "first" : preserveId ? "preserved" : sharedSession?.inherited ? "inherited" : "rotated-post-abort"} cause=${cause}${mark ? ` mark=${mark}` : ""} missed=${missed}`);
 	return {
 		sessionId: session.sessionId,
 		promptStart,
@@ -916,7 +881,6 @@ interface ForkRebuildContext {
 	cwd: string;
 	customToolNameToSdk?: Map<string, string>;
 	modelId?: string;
-	account?: AccountSessionScope;
 	options: SyncOptions;
 	// The record the rebuild was planned against.
 	sharedSession: SessionState;
@@ -930,7 +894,7 @@ interface ForkRebuildContext {
 }
 
 /**
- * A same-account rebuild from Claude Code's own records: fork the verified prefix of the old
+ * A rebuild from Claude Code's own records: fork the verified prefix of the old
  * transcript into a new session and import only Pi's messages after it.
  *
  * Nothing reaches the disk until the fork has settled and the shared record
@@ -947,7 +911,7 @@ async function rebuildFromNativePrefix(prefix: NativePrefix, c: ForkRebuildConte
 	const oldId = prefix.oldSessionId.slice(0, 8);
 	const replan = (why: string): SyncResult => {
 		debug(`sync rebuild: ${why} — syncing again without a fork`);
-		return syncSharedSession(c.messages, c.cwd, c.customToolNameToSdk, c.modelId, c.account, { ...c.options, fork: false }) as SyncResult;
+		return syncSharedSession(c.messages, c.cwd, c.customToolNameToSdk, c.modelId, { ...c.options, fork: false }) as SyncResult;
 	};
 	let forked: ForkedPrefix | undefined;
 	let failure: string | undefined;
@@ -1006,16 +970,12 @@ async function rebuildFromNativePrefix(prefix: NativePrefix, c: ForkRebuildConte
 	const inherited = c.sharedSession.inherited === true;
 	if (c.preserveId) deleteSession(prefix.oldSessionId, c.cwd, c.claudeDir);
 	else if (!inherited) retireSession(prefix.oldSessionId, c.cwd, c.claudeDir);
-	const accountProfileId = c.account?.accountProfileId;
-	const scopeConfigDir = c.account?.claudeConfigDir;
 	setSharedSession({
 		sessionId: forked.sessionId,
 		cursor: priorMessages.length,
 		historyDigest: historyDigest(priorMessages),
 		cwd: c.cwd,
 		...(c.incomingFingerprint ? { conversationFingerprint: c.incomingFingerprint } : {}),
-		...(accountProfileId ? { accountProfileId } : {}),
-		...(scopeConfigDir ? { claudeConfigDir: scopeConfigDir } : {}),
 		...(systemNotes ? { systemNotes: true } : {}),
 	});
 	const newId = forked.sessionId.slice(0, 8);

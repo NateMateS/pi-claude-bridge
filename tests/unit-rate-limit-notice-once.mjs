@@ -6,11 +6,10 @@
 import "./lib/debug-env.mjs";
 
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { beforeEach, describe, it } from "node:test";
 
 import { streamClaudeAgentSdk } from "../src/index.ts";
 import { __testSetBridgeIntegrityState, setExtensionApi } from "../src/bridge-state.ts";
-import { __testSetAccountRouter } from "../src/account-pool.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { collect, fakeQuery, useStreamTestEnv } from "./lib/stream-harness.mjs";
 import { model } from "./lib/model.mjs";
@@ -24,9 +23,6 @@ beforeEach(() => {
 	emitted = [];
 	__testSetBridgeIntegrityState({ sharedSession: null, ui: { notify: (message) => notifications.push(message) } });
 	setExtensionApi({ events: { emit: (name, payload) => emitted.push({ name, payload }) }, appendEntry: () => {} });
-});
-afterEach(() => {
-	__testSetAccountRouter(undefined);
 });
 
 const se = (event) => ({ type: "stream_event", event });
@@ -101,21 +97,5 @@ describe("the same rate-limit state on later requests", () => {
 		assert.equal(notifications.length, 1, `toasts: ${JSON.stringify(notifications)}`);
 		await request("later-3", [warning(resetsAt + 7 * 86400), ...answer]);
 		assert.equal(notifications.length, 2, "the next window's warning is told");
-	});
-
-	it("tells a managed route's rejection once", async () => {
-		// A rejection after visible output cannot move to another account, so
-		// surfaceFailure reports it.
-		__testSetAccountRouter({
-			acquire: () => ({ profileId: "a", label: "account-a" }),
-			recordIdentity() {}, recordUsage() {}, recordRateLimit: () => Date.now() + 3_600_000, recordFailure() {}, recordSuccess() {}, current() {},
-		});
-		const probes = { accountInfo: async () => ({}), usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => ({}) };
-		const rejectedAfterOutput = [...answer.slice(0, 3), EVENTS["a rejected limit"].event, { type: "result", subtype: "error_during_execution", errors: [LIMIT] }];
-		const first = await request("managed-1", rejectedAfterOutput, probes);
-		const second = await request("managed-2", rejectedAfterOutput, probes);
-		assert.deepEqual([first.at(-1).type, second.at(-1).type], ["error", "error"]);
-		assert.equal(notifications.filter((message) => /five_hour rate limit/.test(message)).length, 1, `toasts: ${JSON.stringify(notifications)}`);
-		assert.equal(emitted.length, 2, "each request still emits its own pi-claude:rate-limit event");
 	});
 });

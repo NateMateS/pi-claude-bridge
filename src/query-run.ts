@@ -1,7 +1,8 @@
 // One fresh request's query, from the synced Claude session to the end of the
 // request: it builds the prompt and options, starts the SDK query, and owns
 // everything that happens to that attempt afterwards (abort, stream-idle
-// timeout, completion, deferred steers, account rotation, a restart on Pi's
+// timeout, completion, deferred steers, a resend after a login change, a
+// restart on Pi's
 // replaced history, teardown).
 //
 // Every handler reads `this.ctx`, the QueryContext the query started on, never
@@ -27,7 +28,7 @@ import { ServedToolServer } from "./served-tools.ts";
 import { contentShape, debug, diagDump, makeCliDebugOptions, parseErrorShape } from "./debug.ts";
 import { noteAnomaly } from "./agent-notice.ts";
 import type { preflightClaudeExecutable, resolveClaudeExecutable } from "./claude-executable.ts";
-import { getSharedSession, markSessionForRebuild, reportToolResultMismatch, safeNotify, setSharedSession, type RebuildMark, type SessionState } from "./bridge-state.ts";
+import { getSharedSession, markSessionForRebuild, reportToolResultMismatch, setSharedSession, type RebuildMark, type SessionState } from "./bridge-state.ts";
 import { defaultLoginConfigDir, loginRetryDue } from "./claude-login.ts";
 import { claudeLoginFileEmail } from "./claude-state-file.ts";
 import { conversationFingerprint, type SyncResult } from "./session-persistence.ts";
@@ -35,19 +36,9 @@ import { UNVERIFIED_HISTORY_DIGEST, deliveredAssistantDigest, historyDigest } fr
 import { REPEATED_STALL_ERROR_MESSAGE, STREAM_IDLE_BACKOFF_HINT_MS, activeStreamIdleWatchdogs, buildStreamIdleTimeoutErrorMessage, createStreamIdleWatchdog, formatDurationShort, streamIdleTimeoutMsFromEnv } from "./stream-idle-watchdog.ts";
 import { ownSession, sessionCreated } from "./session-ledger.ts";
 import { journalLaneSessions, noteQueryRunning, retireUnheldSessions } from "./session-retirement.ts";
-import { RATE_LIMIT_TOKEN, claimRateLimitNotice, formatResetTimestamp } from "./rate-limit.ts";
 import { markAuthoritativeManifest } from "./tool-mapping.ts";
 import { ABORTED_MESSAGE, endStreamForFailure, finalizeCurrentStream, markContinuationStart, terminalMessage, updateTurnResponseModel, type FailureEnding } from "./assistant-stream.ts";
-import {
-	classifyClaudeFailure,
-	rateLimitResetFromInfo,
-	rateLimitResetMs,
-	rateLimitTypeFromInfo,
-	type accountSessionScope,
-	type ClaudeAccountRoute,
-	type RetryEventBuffer,
-} from "./account-router.ts";
-import type { resolveClaudeAccountRouter } from "./account-pool.ts";
+import { classifyClaudeFailure } from "./claude-failure.ts";
 import { consumeQuery, emitRateLimitEvent, rejectedLimitFailureMessage, type ClaudeAttemptFailure } from "./consume-query.ts";
 import { buildClaudeQueryOptions } from "./query-options.ts";
 import { sdkQuery as startSdkQuery } from "./sdk-query.ts";
@@ -55,18 +46,11 @@ import { runInRequestLane } from "./request-lane.ts";
 import { systemPromptOrigin } from "./pi-sessions.ts";
 import type { RequestTiming } from "./request-timing.ts";
 
-/** Hard cap on account-rotation attempts per request. */
-const MAX_ROTATION_ATTEMPTS = 16;
-
-export interface RotationRequestState {
-	excludedProfileIds: Set<string>;
-	attempts: number;
+/** What a request's attempts share: rides the options of the resend. */
+export interface RequestRetryState {
 	/** The request was sent again once after a usage limit, because the
 	 *  default login changed under it (claude-login.ts). */
 	loginRetried?: boolean;
-	/** Model id already announced via toast for this request, so up to
-	 *  MAX_ROTATION_ATTEMPTS don't repeat an identical switch notice. */
-	announcedModelId?: string;
 }
 
 /** A fresh request's setup, handed from streamRequestInLane to the code that
@@ -85,19 +69,14 @@ export interface FreshQuery {
 	 *  the prompt see (FAILED_REPLY_RETRY_PROMPT); else `context`. */
 	promptContext: Context;
 	continuesFailedReply: boolean;
-	router: ReturnType<typeof resolveClaudeAccountRouter>;
-	rotationState: RotationRequestState;
-	account: ClaudeAccountRoute | undefined;
-	queryModel: Model<any>;
+	retryState: RequestRetryState;
 	attemptCtx: QueryContext;
-	attemptBuffer: RetryEventBuffer | undefined;
 	mcpTools: ReturnType<typeof resolveMcpTools>["mcpTools"];
 	customToolNameToPi: ReturnType<typeof resolveMcpTools>["customToolNameToPi"];
 	bridgeConfig: ReturnType<typeof loadConfig>;
 	providerSettings: NonNullable<ReturnType<typeof loadConfig>["provider"]>;
 	claudeExecutable: ReturnType<typeof resolveClaudeExecutable>;
 	claudeExecutablePreflight: ReturnType<typeof preflightClaudeExecutable> | undefined;
-	accountScope: ReturnType<typeof accountSessionScope>;
 	cursorBeforeSync: number | null;
 	systemNotes: SystemNotes;
 	renderSystemPrompt: (messages: Context["messages"]) => string;
@@ -105,8 +84,8 @@ export interface FreshQuery {
 	 *  replaced history), with `options` and `timing` of the request that
 	 *  re-enters. */
 	startAgain: (model: Model<any>, context: Context, options: SimpleStreamOptions | undefined, timing: RequestTiming | undefined) => AssistantMessageEventStream;
-	/** Start this request again in this lane on the next account profile,
-	 *  carrying `rotationState`. */
+	/** Start this request again in this lane, carrying `retryState`: the
+	 *  resend after a usage limit once the login changed (requestLoginRetry). */
 	retry: () => AssistantMessageEventStream;
 }
 
@@ -140,18 +119,17 @@ async function* heldPrompt(prompt: string | AsyncIterable<SDKUserMessage>, relea
 /** What shapes a fresh query's request before its prompt, and so decides
  *  whether two queries can share the cached opening: the query's options (the
  *  model, effort and thinking, the system prompt it sends, cwd, the child's
- *  environment, which carries the account's config dir, the request's
+ *  environment, which carries the login folder, the request's
  *  cacheRetention switch and the connectors switch, settings with fast mode,
- *  tool isolation, the executable), the account, and the served tools in
+ *  tool isolation, the executable), and the served tools in
  *  served order with their descriptions and schemas. Too strict only loses a
  *  cache read; too loose would hold a query for nothing, so whatever the
  *  options carry counts except what names this query alone (its session and
  *  debug file) or is code. */
-function siblingKeyParts(queryOptions: QueryRun["queryOptions"], mcpTools: FreshQuery["mcpTools"], account: ClaudeAccountRoute | undefined): unknown {
+function siblingKeyParts(queryOptions: QueryRun["queryOptions"], mcpTools: FreshQuery["mcpTools"]): unknown {
 	const { sessionId: _session, resume: _resume, mcpServers, spawnClaudeCodeProcess: _spawn, debug: _debug, debugFile: _debugFile, stderr: _stderr, hooks, ...shaping } = queryOptions;
 	return {
 		shaping,
-		account: account?.profileId ?? null,
 		hooks: Object.keys(hooks ?? {}),
 		servers: Object.entries(mcpServers ?? {}).map(([name, server]) => [name, (server as { type?: unknown }).type === "sdk" ? "sdk" : server]),
 		tools: mcpTools.map((tool) => [tool.name, tool.description, tool.parameters]),
@@ -179,10 +157,9 @@ export function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): Assi
  * stays as the sync left it), but no query starts in a lane that is gone.
  */
 export function awaitForkedRebuild(fresh: FreshQuery, synced: Promise<SyncResult>, requestEnded: () => boolean): void {
-	const { attemptCtx, attemptBuffer, laneId, releaseEphemeralLane } = fresh;
+	const { attemptCtx, laneId, releaseEphemeralLane } = fresh;
 	attemptCtx.forkSyncPending = true;
 	const endRequest = (errorMessage: string): void => {
-		attemptBuffer?.commit();
 		endStreamForFailure(attemptCtx, { errorMessage });
 		releaseEphemeralLane();
 	};
@@ -244,7 +221,6 @@ class QueryRun {
 	private streamIdleTimedOut = false;
 	private retryRequested = false;
 	private retryFailure: ClaudeAttemptFailure | undefined;
-	private accountFailureRecorded = false;
 	/** The stream re-entry events go to: this request's, or a restart's. */
 	private reentryStream: AssistantMessageEventStream;
 	/** This query's place among fresh queries started side by side
@@ -268,17 +244,17 @@ class QueryRun {
 
 	start(): AssistantMessageEventStream {
 		const {
-			model, context, promptContext, options, laneId, releaseEphemeralLane, stream, timing, cwd, lastMsg, account, router,
-			queryModel, mcpTools, customToolNameToPi, bridgeConfig, providerSettings, claudeExecutable,
-			claudeExecutablePreflight, accountScope, cursorBeforeSync, systemNotes, renderSystemPrompt,
+			model, context, promptContext, options, laneId, releaseEphemeralLane, stream, timing, cwd, lastMsg,
+			mcpTools, customToolNameToPi, bridgeConfig, providerSettings, claudeExecutable,
+			claudeExecutablePreflight, cursorBeforeSync, systemNotes, renderSystemPrompt,
 		} = this.fresh;
 		const queryCtx = this.ctx;
 		const { sessionId: resumeSessionId, promptStart } = this.syncResult;
 		timing?.noteSync(this.syncResult.sync, Boolean(resumeSessionId));
 		if (this.foreignContext) queryCtx.detachedFromSharedSession = true;
 		// A usage limit after the default login changed may send this request
-		// again, once (requestRotation).
-		queryCtx.loginRetryOpen = !account && this.fresh.rotationState.loginRetried !== true;
+		// again, once (requestLoginRetry).
+		queryCtx.loginRetryOpen = this.fresh.retryState.loginRetried !== true;
 		if (queryCtx.loginRetryOpen) queryCtx.loginFileAtStart = claudeLoginFileEmail(defaultLoginConfigDir());
 		const promptMessages = promptContext.messages.slice(promptStart);
 		if (this.noted) queryCtx.systemNotesFor = (messages) => systemPromptNotes(messages, renderSystemPrompt);
@@ -329,13 +305,11 @@ class QueryRun {
 		// before_agent_start handler projected the prompt its session's query sent
 		// (pi-sessions.ts piMainPromptEvidence): it sends that query's prompt,
 		// which Claude's cache of the conversation starts with.
-		const modelKey = `${queryModel.provider}/${queryModel.id}`;
+		const modelKey = `${model.provider}/${model.id}`;
 		const inherited = inheritedSystemPrompt(laneId);
 		const built = buildClaudeQueryOptions({
 			cwd,
-			requestedModel: model,
-			queryModel,
-			account,
+			queryModel: model,
 			bridgeConfig,
 			systemPrompt: getCurrentSystemPrompt(systemMessages),
 			systemPromptOrigin: systemPromptOrigin(systemMessages, options),
@@ -350,8 +324,8 @@ class QueryRun {
 		noteSentSystemPrompt({ prompt: built.systemPrompt, model: modelKey });
 
 		debug("provider: fresh query",
-			`model=${queryModel.id} requested=${model.id} msgs=${context.messages.length} tools=${mcpTools.length}`,
-			`resume=${resumeSessionId?.slice(0, 8) ?? "none"} effort=${built.effort ?? "default"} account=${account?.label ?? "legacy"}`,
+			`model=${model.id} msgs=${context.messages.length} tools=${mcpTools.length}`,
+			`resume=${resumeSessionId?.slice(0, 8) ?? "none"} effort=${built.effort ?? "default"}`,
 			`fallback=${built.fallbackModel ?? "none"}`,
 			`systemPrompt=${built.systemPromptSource} strictMcp=true fastMode=${providerSettings.fastMode === true} connectors=${built.enableCloudMcp}`,
 			`claudeExec=${claudeExecutablePreflight ? `${claudeExecutablePreflight.fileType}:${claudeExecutablePreflight.path}` : "sdk-default"}`,
@@ -360,7 +334,7 @@ class QueryRun {
 		// A fresh query that starts a new Claude session waits, while a sibling
 		// started just before it has no response yet, so it reads the cache
 		// that sibling writes (sibling-cache.ts).
-		const sibling = this.takesPartAsSibling() ? joinSiblingGroup(siblingGroupKey(siblingKeyParts(this.queryOptions, mcpTools, account))) : null;
+		const sibling = this.takesPartAsSibling() ? joinSiblingGroup(siblingGroupKey(siblingKeyParts(this.queryOptions, mcpTools))) : null;
 		this.sibling = sibling;
 		const prompt = sibling?.role === "sibling"
 			? heldPrompt(queryPrompt(promptText, promptBlocks), sibling.released)
@@ -369,7 +343,7 @@ class QueryRun {
 
 		// Start the SDK query and claim it for this context.
 		this.createdSessionId = this.queryOptions.sessionId;
-		if (this.createdSessionId) ownSession(this.createdSessionId, cwd, accountScope.claudeConfigDir, { creating: true });
+		if (this.createdSessionId) ownSession(this.createdSessionId, cwd, undefined, { creating: true });
 		journalLaneSessions(laneId);
 		try {
 			this.sdkQuery = startSdkQuery({ prompt, options: this.queryOptions });
@@ -379,7 +353,7 @@ class QueryRun {
 		}
 		queryCtx.activeQuery = this.sdkQuery;
 		const runsSessionId = this.queryOptions.resume ?? this.createdSessionId;
-		queryCtx.claudeSession = runsSessionId ? { sessionId: runsSessionId, cwd, ...accountScope } : undefined;
+		queryCtx.claudeSession = runsSessionId ? { sessionId: runsSessionId, cwd } : undefined;
 		this.queryClosed = noteQueryRunning();
 		timing?.noteQuery();
 
@@ -406,11 +380,11 @@ class QueryRun {
 		queryCtx.onRequestAbort = this.onAbort;
 		queryCtx.listenForAbort(options?.signal);
 
-		// Background consumer — runs until this attempt's query ends. Before any
-		// visible output, a classified failure on a managed attempt is replayed once
-		// on each remaining profile; after output/connector dispatch, replay is
-		// forbidden and the failure surfaces.
-		consumeQuery(this.sdkQuery, queryCtx, customToolNameToPi, queryModel, bridgeConfig, () => this.wasAborted, account, router, this.attemptFailure)
+		// Background consumer — runs until this attempt's query ends. A usage
+		// limit before any of the reply reached Pi is sent again once when the
+		// login moved to another account meanwhile (requestLoginRetry); any
+		// other failure surfaces.
+		consumeQuery(this.sdkQuery, queryCtx, customToolNameToPi, model, bridgeConfig, () => this.wasAborted, this.attemptFailure)
 			.then((consumed) => this.complete(consumed))
 			.catch((error) => this.failed(error))
 			.finally(() => this.teardown())
@@ -561,83 +535,46 @@ class QueryRun {
 		return dropped;
 	}
 
-	private recordAttemptFailure(failure: ClaudeAttemptFailure): void {
-		const { account, router, options, queryModel } = this.fresh;
-		// Rate-limit failures carry rateLimitInfo and were already recorded via
-		// router.recordRateLimit in consumeQuery.
-		if (
-			this.accountFailureRecorded || !account || !router || !failure.kind ||
-			failure.rateLimitInfo || this.wasAborted || options?.signal?.aborted
-		) return;
-		router.recordFailure(account.profileId, failure.kind!, queryModel.id);
-		this.accountFailureRecorded = true;
-	}
-
 	private requestAbort(): void {
 		// A deferred continuation replaces sdkQuery as the live child.
 		abortSdkQuery(this.ctx.activeQuery ?? this.sdkQuery);
 	}
 
-	/** Decide whether a classified failure may be replayed on the next profile.
-	 *  Records the failure with the router either way (a post-output failure is
-	 *  not replayable but the next prompt's routing should still avoid the
-	 *  unhealthy account). The buffer's own committed flag backs up the context
-	 *  flag in case the two ever disagree. */
-	private requestRotation(failure: ClaudeAttemptFailure): boolean {
-		const { account, router, options, attemptBuffer, rotationState } = this.fresh;
-		this.recordAttemptFailure(failure);
-		const committed = this.ctx.committedOutput || attemptBuffer?.hasCommittedOutput === true;
-		// Without accounts, a usage limit is sent again once when the default
-		// login moved to another account since this query started.
-		const sendAgain = !account && failure.kind === "rate-limit" && !this.wasAborted && !options?.signal?.aborted && !this.ctx.sessionEnded
+	/** Whether a failure sends the request again: a usage limit once the
+	 *  default login moved to another account since this query started, before
+	 *  any of its reply reached Pi (claude-login.ts loginRetryDue). A query of
+	 *  a session that ended is never sent again: nothing can call back into
+	 *  its lane. */
+	private requestLoginRetry(failure: ClaudeAttemptFailure): boolean {
+		const { options, retryState } = this.fresh;
+		const sendAgain = failure.kind === "rate-limit" && !this.wasAborted && !options?.signal?.aborted && !this.ctx.sessionEnded
 			&& loginRetryDue(this.ctx, defaultLoginConfigDir());
-		if (sendAgain) {
-			rotationState.loginRetried = true;
-			this.retryRequested = true;
-			this.retryFailure = failure;
-			this.ctx.currentPiStream = null;
-			// The failed attempt left its prompt in the session's transcript;
-			// the resend rebuilds so the prompt is there once. The new account
-			// reads none of the old one's cache either way.
-			this.markRebuild({ reason: "login-changed" });
-			debug("provider: the Claude login changed after this query started; sending the request again after its usage limit");
-			return true;
-		}
-		// A retry would start a query of a session that ended, in a lane nothing
-		// can call back into.
-		const eligible = Boolean(account && router && failure.kind && !committed && !this.wasAborted && !options?.signal?.aborted && !this.ctx.sessionEnded && rotationState.attempts < MAX_ROTATION_ATTEMPTS);
-		debug("provider: account rotation decision", JSON.stringify({
-			eligible,
-			account: account?.label,
-			kind: failure.kind,
-			committedOutput: committed,
-			wasAborted: this.wasAborted,
-			signalAborted: options?.signal?.aborted === true,
-			attempts: rotationState.attempts,
-		}));
-		if (!eligible || !account || !router || !failure.kind) return false;
-		rotationState.excludedProfileIds.add(account.profileId);
+		if (!sendAgain) return false;
+		retryState.loginRetried = true;
 		this.retryRequested = true;
 		this.retryFailure = failure;
-		attemptBuffer?.discard();
 		this.ctx.currentPiStream = null;
-		debug(`provider: rotating account after ${failure.kind}, from=${account.label}, attempt=${rotationState.attempts}`);
+		// The failed attempt left its prompt in the session's transcript;
+		// the resend rebuilds so the prompt is there once. The new account
+		// reads none of the old one's cache either way.
+		this.markRebuild({ reason: "login-changed" });
+		debug("provider: the Claude login changed after this query started; sending the request again after its usage limit");
 		return true;
 	}
 
 	private onIdleTimeout({ idleMs, timeoutMs }: { idleMs: number; timeoutMs: number }): void {
-		const { options, queryModel } = this.fresh;
+		const { options, model } = this.fresh;
 		const queryCtx = this.ctx;
 		if (this.streamIdleTimedOut || this.wasAborted || options?.signal?.aborted || !queryCtx.activeQuery) return;
 		this.streamIdleTimedOut = true;
 		this.dropDeferredUserMessages("stream-idle-timeout");
 		this.quarantine("idle-timeout");
 		const errorMessage = buildStreamIdleTimeoutErrorMessage(timeoutMs);
-		debug("provider: stream idle timeout", `model=${queryModel.id}`, `timeout=${timeoutMs}`, `idle=${idleMs}`);
+		debug("provider: stream idle timeout", `model=${model.id}`, `timeout=${timeoutMs}`, `idle=${idleMs}`);
 		// This query's rebuild was owed to the previous query's stall, and
 		// the API has not responded to it either: a retry would rebuild the
 		// same history into another session and wait the same way. No
-		// account rotation and no rate-limit event either, since both retry.
+		// rate-limit event either, since that invites a retry.
 		if (this.syncResult.sync.path === "rebuild" && this.syncResult.sync.mark === "idle-timeout" && !queryCtx.apiResponded) {
 			debug("provider: second stream idle timeout in a row with no API response; ending the request without a retryable error");
 			queryCtx.handledTerminalError = true;
@@ -650,21 +587,11 @@ class QueryRun {
 			this.requestAbort();
 			return;
 		}
-		const idleFailure: ClaudeAttemptFailure = { kind: "network", message: errorMessage };
-		// A managed attempt that went idle before ANY visible output can move
-		// to the next profile instead of surfacing the timeout. The idle
-		// specifics (needsRebuild/forceRotate, killing the child) stay here;
-		// eligibility and retry bookkeeping are requestRotation's. A deferred
-		// continuation never rotates: the original prompt already completed.
-		if (queryCtx.activeQuery === this.sdkQuery && this.requestRotation(idleFailure)) {
-			this.requestAbort();
-			return;
-		}
 		queryCtx.handledTerminalError = true;
 		emitRateLimitEvent({
 			idleMs,
-			model: queryModel.id,
-			provider: queryModel.provider,
+			model: model.id,
+			provider: model.provider,
 			rateLimitType: "stream_idle",
 			reason: "Claude Code stream idle timeout",
 			retryAfterMs: STREAM_IDLE_BACKOFF_HINT_MS,
@@ -717,27 +644,9 @@ class QueryRun {
 	/** Ends the Pi message for `failure`; a cancelled request ends as aborted
 	 *  (endStreamForFailure decides that, from the query's own state). */
 	private surfaceFailure(failure: ClaudeAttemptFailure): void {
-		const { attemptBuffer, account, queryModel } = this.fresh;
-		attemptBuffer?.commit();
-		if (failure.rateLimitInfo) {
-			// Managed rate-limit that will NOT rotate — this is the single place its
-			// event + toast are emitted.
-			const info = failure.rateLimitInfo;
-			const resetAt = rateLimitResetFromInfo(info);
-			const resetAtMs = rateLimitResetMs(info);
-			emitRateLimitEvent({
-				model: queryModel.id, provider: queryModel.provider, rateLimitType: rateLimitTypeFromInfo(info),
-				reason: failure.message, resetAt,
-				...(Number.isFinite(resetAtMs) ? { resetAtMs } : {}),
-				source: "claude-bridge", status: "rejected",
-			});
-			if (claimRateLimitNotice("rejected", rateLimitTypeFromInfo(info), resetAtMs ?? resetAt)) {
-				safeNotify(`${RATE_LIMIT_TOKEN} Claude ${failure.message} — resets ${formatResetTimestamp(resetAtMs ?? resetAt)}`, "warning");
-			}
-		}
-		// Without an account router, a rejected rate limit only toasted: if the
-		// attempt then failed some other way, the limit is still the cause.
-		const rejection = account ? undefined : this.ctx.rateLimitRejection;
+		// A rejected rate limit only toasted: if the attempt then failed some
+		// other way, the limit is still the cause.
+		const rejection = this.ctx.rateLimitRejection;
 		const errorMessage = rejection && failure.message !== ABORTED_MESSAGE ? rejectedLimitFailureMessage(rejection, failure.message) : failure.message;
 		this.noteFailedCallback(endStreamForFailure(this.ctx, { errorMessage }));
 	}
@@ -745,13 +654,13 @@ class QueryRun {
 	/** consumeQuery finished: persist the session, replay deferred steers as
 	 *  continuation queries, and end the Pi message. */
 	private async complete({ capturedSessionId, failure, childSettled }: Awaited<ReturnType<typeof consumeQuery>>): Promise<void> {
-		const { context, options, cwd, account, router, accountScope, continuesFailedReply } = this.fresh;
+		const { context, options, cwd, continuesFailedReply } = this.fresh;
 		const queryCtx = this.ctx;
 		if (Boolean(queryCtx.restartRequest)) return;
 		debug(`provider: consumeQuery completed, stopReason=${queryCtx.turnOutput?.stopReason}, failure=${failure?.kind ?? "none"}, aborted=${this.wasAborted}`);
 		if (this.streamIdleTimedOut) {
 			this.dropDeferredUserMessages("stream-idle-timeout-completion");
-			debug(`provider: stream idle timeout ${this.retryRequested ? "queued account rotation" : "already surfaced"}; skipping normal completion`);
+			debug(`provider: stream idle timeout ${this.retryRequested ? "queued a resend" : "already surfaced"}; skipping normal completion`);
 			return;
 		}
 
@@ -766,9 +675,9 @@ class QueryRun {
 
 		// --- Failure held by consumeQuery ---
 		if (failure) {
-			if (this.requestRotation(failure)) return;
-			// Not replayable (legacy, post-output, unclassified, or attempts
-			// exhausted): surface an explicit error — unless the usage-limit path
+			if (this.requestLoginRetry(failure)) return;
+			// Not sent again (any failure but a usage limit after a login
+			// change, or after output): surface an explicit error — unless the usage-limit path
 			// already did — and persist the session record: the child session
 			// advanced through this query, so dropping it would force a full
 			// rebuild next turn. But NEVER run the deferred-replay loop from
@@ -784,11 +693,11 @@ class QueryRun {
 			const failedSessionId = capturedSessionId ?? activeSession?.sessionId;
 			if (failedSessionId) {
 				const cursor = Math.max(context.messages.length, queryCtx.latestCursor, activeSession?.cursor ?? 0);
-				debug(`provider: terminal failure, persisting session=${failedSessionId.slice(0, 8)}, cursor=${cursor}, account=${account?.label ?? "legacy"}, droppedSteers=${droppedSteers.length}`);
+				debug(`provider: terminal failure, persisting session=${failedSessionId.slice(0, 8)}, cursor=${cursor}, droppedSteers=${droppedSteers.length}`);
 				// A failed continuation of a failed reply left its prompt in the
 				// transcript: the next retry rebuilds, so the prompt is there once.
 				const rebuildReason: RebuildMark | undefined = droppedSteers.length > 0 ? "dropped-steers" : continuesFailedReply ? "failed-reply-retry" : undefined;
-				this.persistSession({ sessionId: failedSessionId, cursor, cwd, ...accountScope, ...(rebuildReason ? { needsRebuild: true, rebuildReason } : {}) });
+				this.persistSession({ sessionId: failedSessionId, cursor, cwd, ...(rebuildReason ? { needsRebuild: true, rebuildReason } : {}) });
 			}
 			return;
 		}
@@ -798,13 +707,11 @@ class QueryRun {
 		const sessionId = capturedSessionId ?? activeSession?.sessionId;
 		if (sessionId) {
 			const cursor = Math.max(context.messages.length, queryCtx.latestCursor, activeSession?.cursor ?? 0);
-			debug(`provider: query done, session=${sessionId.slice(0, 8)}, cursor=${cursor}, account=${account?.label ?? "legacy"}`);
+			debug(`provider: query done, session=${sessionId.slice(0, 8)}, cursor=${cursor}`);
 			// Fresh record on purpose: a transient mid-turn needsRebuild/forceRotate
 			// must not survive a completed query and force a rebuild next turn.
-			this.persistSession({ sessionId, cursor, cwd, ...accountScope });
+			this.persistSession({ sessionId, cursor, cwd });
 		}
-		// The failure branch above returned, so reaching here means success.
-		if (account && router) router.recordSuccess(account.profileId, options?.sessionId);
 
 		// Awaited only when a steer waits, so a turn without one finalizes
 		// synchronously, as it always has. Either branch restores activeQuery.
@@ -825,7 +732,7 @@ class QueryRun {
 	 *  after its result, it was closed; the continuation starts once the child
 	 *  is gone, never beside it. */
 	private async replayDeferred(capturedSessionId: string | undefined, firstChildSettled: Promise<void> | undefined): Promise<void> {
-		const { cwd, account, router, accountScope, queryModel, customToolNameToPi, bridgeConfig } = this.fresh;
+		const { cwd, model, customToolNameToPi, bridgeConfig } = this.fresh;
 		const queryCtx = this.ctx;
 		let childSettled = firstChildSettled;
 		try {
@@ -863,16 +770,15 @@ class QueryRun {
 				queryCtx.activeQuery = contQuery;
 				queryCtx.timing?.noteQuery();
 
-				debug(`provider: continuation query, model=${queryModel.id}, resume=${resumeId.slice(0, 8)}, account=${account?.label ?? "legacy"}, prompt=${steerShape}`);
+				debug(`provider: continuation query, model=${model.id}, resume=${resumeId.slice(0, 8)}, prompt=${steerShape}`);
 
 				try {
-					const continuation = await consumeQuery(contQuery, queryCtx, customToolNameToPi, queryModel, bridgeConfig, () => this.wasAborted, account, router);
+					const continuation = await consumeQuery(contQuery, queryCtx, customToolNameToPi, model, bridgeConfig, () => this.wasAborted);
 					childSettled = continuation.childSettled;
 					if (Boolean(queryCtx.restartRequest)) break;
 					if (continuation.failure) {
-						// Continuations never rotate: the original prompt already
-						// committed on this account.
-						this.recordAttemptFailure(continuation.failure);
+						// Continuations are never sent again: the original prompt
+						// already completed.
 						if (!queryCtx.handledTerminalError) this.surfaceFailure(continuation.failure);
 						// The shifted steer may never have reached the child, and any
 						// remaining ones certainly did not — the record must rebuild so
@@ -885,7 +791,7 @@ class QueryRun {
 					const activeSession = getSharedSession();
 					const sid = continuation.capturedSessionId ?? activeSession?.sessionId;
 					if (sid) {
-						this.persistSession({ sessionId: sid, cursor: activeSession?.cursor ?? 0, cwd, ...accountScope });
+						this.persistSession({ sessionId: sid, cursor: activeSession?.cursor ?? 0, cwd });
 					}
 				} catch (contError) {
 					if (Boolean(queryCtx.restartRequest)) break;
@@ -894,7 +800,6 @@ class QueryRun {
 						kind: classifyClaudeFailure(contError),
 						message: contError instanceof Error ? contError.message : String(contError),
 					};
-					this.recordAttemptFailure(continuationFailure);
 					if (!queryCtx.handledTerminalError) this.surfaceFailure(continuationFailure);
 					// Apply the same rebuild rule as the failure branch above.
 					if (this.dropDeferredUserMessages("continuation-error", steer).length > 0) {
@@ -913,10 +818,10 @@ class QueryRun {
 
 	/** The query, or its completion handling, threw. */
 	private failed(error: unknown): void {
-		const { options, queryModel } = this.fresh;
+		const { options, model } = this.fresh;
 		const queryCtx = this.ctx;
 		if (Boolean(queryCtx.restartRequest)) return;
-		debug(`provider: query error, model=${queryModel.id}, aborted=${Boolean(options?.signal?.aborted)}, error=`, error);
+		debug(`provider: query error, model=${model.id}, aborted=${Boolean(options?.signal?.aborted)}, error=`, error);
 		const suppressDuplicateError = queryCtx.handledTerminalError || (this.streamIdleTimedOut && !this.retryRequested);
 		if (this.wasAborted || options?.signal?.aborted) {
 			this.markRebuild({ reason: "abort", forceRotate: true });
@@ -931,19 +836,15 @@ class QueryRun {
 			debug("provider: suppressing duplicate query error after terminal handling");
 			return;
 		}
-		// Prefer the failure metadata consumeQuery held before the throw: a
-		// rejected rate_limit_event followed by the iterator throwing was
-		// re-classified here WITHOUT its rateLimitInfo, so recordAttemptFailure
-		// recorded a second failure on top of the recordRateLimit the event
-		// already taught the router — a double-counted cooldown.
-		// So is a usage limit consumeQuery held for a resend after a login change.
-		const failure: ClaudeAttemptFailure = this.attemptFailure.failure && (this.attemptFailure.failure.rateLimitInfo || this.ctx.loginRetryDue)
+		// A usage limit consumeQuery held for a resend after a login change is
+		// that failure, not what the iterator threw after it.
+		const failure: ClaudeAttemptFailure = this.attemptFailure.failure && this.ctx.loginRetryDue
 			? this.attemptFailure.failure
 			: {
 				kind: classifyClaudeFailure(error),
 				message: error instanceof Error ? error.message : String(error),
 			};
-		if (this.requestRotation(failure)) return;
+		if (this.requestLoginRetry(failure)) return;
 		if (!this.wasAborted && !options?.signal?.aborted) this.persistSession(null);
 		this.surfaceFailure(failure);
 	}
@@ -972,11 +873,11 @@ class QueryRun {
 		retireUnheldSessions(laneId);
 	}
 
-	/** After teardown: restart on Pi's replaced history, or retry on the next
-	 *  account profile, forwarding the new request's events into this one's
-	 *  stream. */
+	/** After teardown: restart on Pi's replaced history, or send the request
+	 *  again after a login change, forwarding the new request's events into
+	 *  this one's stream. */
 	private async reenter(): Promise<void> {
-		const { model, options, queryModel, rotationState, continuesFailedReply } = this.fresh;
+		const { model, options, continuesFailedReply } = this.fresh;
 		const queryCtx = this.ctx;
 		const restart = queryCtx.restartRequest;
 		if (Boolean(restart)) {
@@ -996,28 +897,28 @@ class QueryRun {
 			this.reentryStream.end();
 			return;
 		}
-		// --- Account retry re-entry ---
+		// --- Resend re-entry ---
 		// Runs AFTER teardown so the failed attempt's query state is fully
 		// released. The recursive call re-enters the fresh-query path with the
-		// rotation state carrying the excluded profiles; its events forward
-		// into this attempt's still-unstarted Pi stream.
+		// retry state marking the resend; its events forward into this
+		// attempt's still-unstarted Pi stream.
 		if (!this.retryRequested) return;
 		if (this.wasAborted || options?.signal?.aborted) {
-			// An abort landed AFTER rotation was queued: requestRotation already
-			// discarded the attempt buffer and nulled currentPiStream, and only
+			// An abort landed AFTER the resend was queued: requestLoginRetry
+			// already nulled currentPiStream, and only
 			// the retry loop below would have ended the outer stream. Skipping
 			// the retry without terminating here left the consumer hanging on a
 			// stream that never ends.
-			debug("provider: abort after queued account retry — terminating stream without retrying");
+			debug("provider: abort after a queued resend — terminating stream without resending");
 			queryCtx.resetTurnState(model);
-			updateTurnResponseModel(queryModel.id, queryCtx);
+			updateTurnResponseModel(model.id, queryCtx);
 			queryCtx.turnOutput!.stopReason = "aborted";
 			queryCtx.turnOutput!.errorMessage = "Operation aborted";
 			this.reentryStream.push({ type: "error", reason: "aborted", error: queryCtx.turnOutput! });
 			this.reentryStream.end();
 			return;
 		}
-		debug(`provider: starting account retry after ${this.retryFailure?.kind ?? "failure"}; excluded=${[...rotationState.excludedProfileIds].join(",")}`);
+		debug(`provider: sending the request again after ${this.retryFailure?.kind ?? "failure"}`);
 		// The retry re-enters with Pi's context, which ends in the results this
 		// query was continuing from: it continues the same way.
 		if (continuesFailedReply) {
@@ -1028,14 +929,14 @@ class QueryRun {
 		// End exactly once per outcome. Ending in a `finally` ran on
 		// the throw path too, BEFORE reentryFailed could push its error
 		// event — and EventStream.push is a silent no-op after end, so a failed
-		// rotation ended the turn with no error event at all. Success ends
+		// resend ended the turn with no error event at all. Success ends
 		// here; every throw ends in reentryFailed, after the error is pushed.
 		for await (const event of retryStream) this.reentryStream.push(event);
 		this.reentryStream.end();
 	}
 
 	private reentryFailed(error: unknown): void {
-		const { model, queryModel } = this.fresh;
+		const { model } = this.fresh;
 		const queryCtx = this.ctx;
 		debug("provider: re-entry pipeline failed:", error);
 		const restart = queryCtx.restartRequest;
@@ -1045,7 +946,7 @@ class QueryRun {
 			queryCtx.resetTurnState(restart.model);
 		} else {
 			queryCtx.resetTurnState(model);
-			updateTurnResponseModel(queryModel.id, queryCtx);
+			updateTurnResponseModel(model.id, queryCtx);
 		}
 		// The previous turn may already have been delivered. Re-entry errors are
 		// represented by a fresh message instead of mutating that sealed object.

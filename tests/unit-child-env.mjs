@@ -145,13 +145,6 @@ describe("routing variables in the user settings a child loads", () => {
 		assert.deepEqual(queryOptions(USER_SETTINGS).settings.env, { ANTHROPIC_BASE_URL: "", ANTHROPIC_AUTH_TOKEN: "" });
 	});
 
-	it("are blanked for a managed account from that account's folder", () => {
-		delete process.env.CLAUDE_CONFIG_DIR;
-		const dir = settingsWith({ ANTHROPIC_API_KEY: "sk-ant-other" });
-		const settings = queryOptions(USER_SETTINGS, { account: { profileId: "a", label: "a", configDir: dir } }).settings;
-		assert.deepEqual(settings.env, { ANTHROPIC_API_KEY: "" });
-	});
-
 	it("stay when provider.inheritAnthropicEnv opts in, when no user settings load, or when the file sets none", () => {
 		process.env.CLAUDE_CONFIG_DIR = settingsWith(MAGPIE);
 		assert.equal(queryOptions({ provider: { settingSources: ["user"], inheritAnthropicEnv: true } }).settings.env, undefined);

@@ -138,3 +138,17 @@ export function forgetRateLimitNotices(): void {
 export function __testClearRateLimitNotices(): void {
 	forgetRateLimitNotices();
 }
+
+export function rateLimitTypeFromInfo(info: Record<string, unknown> | undefined): unknown {
+	return info?.rateLimitType ?? info?.rate_limit_type ?? info?.type;
+}
+
+export function rateLimitResetFromInfo(info: Record<string, unknown> | undefined): unknown {
+	return info?.resetsAt ?? info?.resets_at ?? info?.resetAt ?? info?.reset_at;
+}
+
+export function rateLimitResetMs(info: Record<string, unknown> | undefined): number | undefined {
+	// The seconds-vs-ms magnitude heuristic lives in resetTimestampMs; this is
+	// just field extraction over it.
+	return resetTimestampMs(rateLimitResetFromInfo(info));
+}

@@ -13,7 +13,6 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
 import { streamClaudeAgentSdk } from "../src/index.ts";
-import { __testSetAccountRouter } from "../src/account-pool.ts";
 import { getSharedSession, markSessionForRebuild, setSharedSession } from "../src/bridge-state.ts";
 import { ctx } from "../src/query-state.ts";
 import { runInRequestLane } from "../src/request-lane.ts";
@@ -43,7 +42,6 @@ beforeEach(() => {
 afterEach(() => {
 	process.env.PI_CODING_AGENT_DIR = agentDir;
 	__testSetChildExitMs();
-	__testSetAccountRouter(undefined);
 });
 
 /** Resolves once the ledger no longer holds `sessionId`: its retirement ran.
@@ -53,30 +51,6 @@ async function forgotten(sessionId) {
 	while (__testOwnedSessionIds().includes(sessionId) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
 	await __testRetirementsSettled();
 	assert.equal(__testOwnedSessionIds().includes(sessionId), false, `session ${sessionId} was never retired`);
-}
-
-/** A router over two accounts whose config dirs are under the test's root.
- *  `pick(n)` names the account request n (from 0) gets, unless excluded. */
-function installRouter(pick = () => "a") {
-	const accounts = {
-		a: { profileId: "a", label: "account-a", configDir: join(ws.root, "profile-a") },
-		b: { profileId: "b", label: "account-b", configDir: join(ws.root, "profile-b") },
-	};
-	let requests = 0;
-	__testSetAccountRouter({
-		acquire(input) {
-			const excluded = new Set(input.excludedProfileIds ?? []);
-			const wanted = accounts[pick(requests++)];
-			return excluded.has(wanted.profileId) ? Object.values(accounts).find((account) => !excluded.has(account.profileId)) : wanted;
-		},
-		recordIdentity() {},
-		recordUsage() {},
-		recordRateLimit() { return Date.now() + 60_000; },
-		recordFailure() {},
-		recordSuccess() {},
-		current() { return undefined; },
-	});
-	return accounts;
 }
 
 describe("the session id of a query that resumes nothing", () => {
@@ -121,34 +95,6 @@ describe("a Claude session no record holds any more", () => {
 
 		await __testRetirementsSettled();
 		assert.equal(existsSync(ws.transcriptOf(sessions[0])), false);
-	});
-
-	it("is deleted, under its account's config dir, when an account retry replaces the attempt that made it", async () => {
-		const accounts = installRouter();
-		const { sessions } = installFakeClaudeCode(ws, { fails: (n) => n === 0 && new Error("socket timeout before response") });
-		const lane = `pi-${randomUUID()}`;
-		const events = await collect(streamClaudeAgentSdk(model, { messages: [system, user("hello")] }, { sessionId: lane, cwd: ws.cwd }));
-		assert.equal(events.some((event) => event.type === "done"), true);
-		assert.equal(sessions.length, 2);
-		assert.notEqual(sessions[1], sessions[0]);
-
-		await __testRetirementsSettled();
-		assert.equal(existsSync(ws.transcriptOf(sessions[0], accounts.a.configDir)), false, "the failed attempt's session goes");
-		assert.equal(existsSync(ws.transcriptOf(sessions[1], accounts.b.configDir)), true, "the retry's stays: its record holds it");
-	});
-
-	it("is deleted, under its own account's config dir, when a turn on another account rebuilds the conversation", async () => {
-		const accounts = installRouter((n) => (n === 0 ? "a" : "b"));
-		const { sessions } = installFakeClaudeCode(ws);
-		const pi = piSession(ws, { saved: true });
-		pi.start("startup");
-		await pi.prompt("first");
-		await pi.prompt("second");
-		assert.notEqual(sessions[1], sessions[0], "the second turn runs on another account's session");
-
-		await __testRetirementsSettled();
-		assert.equal(existsSync(ws.transcriptOf(sessions[0], accounts.a.configDir)), false);
-		assert.equal(existsSync(ws.transcriptOf(sessions[1], accounts.b.configDir)), true);
 	});
 
 	it("is deleted once a foreign one-shot that made it has closed, and the record's is kept", async () => {
@@ -316,7 +262,14 @@ describe("a retirement", () => {
 		});
 		await new Promise((resolve) => setTimeout(resolve, 50));
 		assert.equal(existsSync(transcript), true, "an earlier process's child may still write it");
-		await __testRetirementsSettled();
+		// The retirement waits on an unref'd timer, which holds no event loop
+		// open: Node 22's runner would cancel the file when nothing else does.
+		const keepAlive = setTimeout(() => {}, 1_000);
+		try {
+			await __testRetirementsSettled();
+		} finally {
+			clearTimeout(keepAlive);
+		}
 		assert.equal(existsSync(transcript), false);
 	});
 });

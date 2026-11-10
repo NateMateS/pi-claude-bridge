@@ -741,7 +741,7 @@ export function reapStaleQueuedResults(c: QueryContext): void {
 }
 
 /** Record the model Claude Code reports actually serving this turn (dated
- *  alias, refusal fallback, account-rotation or classifier fallback). Matches
+ *  alias, refusal fallback or classifier fallback). Matches
  *  Pi's native Anthropic provider: `model` stays the Pi model id the request
  *  selected — pi-subagents and others verify it against the launch model — and
  *  the served model goes into `responseModel` only when it differs. */

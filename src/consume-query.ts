@@ -4,15 +4,7 @@
 
 import { type Model } from "@earendil-works/pi-ai";
 import { type query, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import {
-	classifyClaudeFailure,
-	rateLimitResetFromInfo,
-	rateLimitResetMs,
-	rateLimitTypeFromInfo,
-	type ClaudeAccountFailureKind,
-	type ClaudeAccountRoute,
-	type ClaudeAccountRouter,
-} from "./account-router.ts";
+import { classifyClaudeFailure, type ClaudeFailureKind } from "./claude-failure.ts";
 import { dropCallsClaudeCodeAnswered, endStreamForFailure, ensureTurnStarted, noteChildExecutedToolResults, processAssistantMessage, processStreamEvent, queryBlocks, updateTurnResponseModel } from "./assistant-stream.ts";
 import { appendIntegrityEntry, getExtensionApi, safeNotify } from "./bridge-state.ts";
 import { defaultLoginConfigDir, loginRetryDue, noteClaudeLogin } from "./claude-login.ts";
@@ -21,7 +13,7 @@ import { debug, diagDump } from "./debug.ts";
 import { noteAnomaly } from "./agent-notice.ts";
 import { modelDisplayName, unlistedModels } from "./models.ts";
 import { type QueryContext } from "./query-state.ts";
-import { RATE_LIMIT_AUTO_RESUME_EVENT, RATE_LIMIT_TOKEN, claimRateLimitNotice, formatAllowedRateLimitWarning, formatResetTimestamp, isUsageLimitMessage, uniqueNonEmptyLines } from "./rate-limit.ts";
+import { RATE_LIMIT_AUTO_RESUME_EVENT, RATE_LIMIT_TOKEN, claimRateLimitNotice, formatAllowedRateLimitWarning, formatResetTimestamp, isUsageLimitMessage, rateLimitResetFromInfo, rateLimitResetMs, rateLimitTypeFromInfo, uniqueNonEmptyLines } from "./rate-limit.ts";
 import { abortSdkQuery, sdkQueryAbandoned } from "./query-teardown.ts";
 import { activeStreamIdleWatchdogs } from "./stream-idle-watchdog.ts";
 import { logClaudeCodeVersion } from "./versions.ts";
@@ -95,9 +87,8 @@ function noteFastModeDisabledReason(message: unknown, bridgeConfig: Config): voi
  *  whichever path handles it first (processStreamEvent or processAssistantMessage),
  *  and the MCP handler blocks the generator until pi delivers the tool result. */
 export interface ClaudeAttemptFailure {
-	kind?: ClaudeAccountFailureKind;
+	kind?: ClaudeFailureKind;
 	message: string;
-	rateLimitInfo?: Record<string, unknown>;
 }
 
 // Fixed text: "billing" makes Pi's retry classifier treat it as final (pi-ai
@@ -107,8 +98,7 @@ const USAGE_CREDITS_STOP_MESSAGE = "Claude bridge billing stop: Claude Code char
 	+ "credits at claude.ai/settings/usage. To allow them, set provider.allowUsageCredits to true in the user claude-bridge.json.";
 
 /** Pi's error for a request an attempt's rejected rate limit stopped, which
- *  then failed some other way (no account router; a managed route keeps the
- *  rejection as its failure). The limit resets in hours, so the wording must
+ *  then failed some other way. The limit resets in hours, so the wording must
  *  stay out of Pi's auto-retry whatever the other error says: "quota
  *  exceeded" is one of pi-ai's non-retryable patterns, which
  *  isRetryableAssistantError checks before its retryable ones (utils/retry.ts).
@@ -213,18 +203,15 @@ export async function consumeQuery(
 	model: Model<any>,
 	bridgeConfig: Config,
 	wasAborted: () => boolean,
-	account?: ClaudeAccountRoute,
-	router?: ClaudeAccountRouter,
 	// Mirror of the held failure for the caller's .catch: the SDK iterator can
-	// THROW after the failure-signal message (a rejected rate_limit_event is the
-	// known case), and the rejection loses this function's return value. Without
-	// the mirror the catch re-classifies from the thrown error, misses
-	// rateLimitInfo, and double-counts the router cooldown.
+	// THROW after the failure-signal message, and the rejection loses this
+	// function's return value. A usage limit held for a resend after a login
+	// change (claude-login.ts) is read from here, not re-classified from the
+	// thrown error.
 	attemptFailureBox?: { failure?: ClaudeAttemptFailure },
 ): Promise<ConsumeQueryResult> {
 	let capturedSessionId: string | undefined;
 	let failure: ClaudeAttemptFailure | undefined;
-	let accountProbe: Promise<void> | undefined;
 	let loginProbed = false;
 	const holdFailure = (next: ClaudeAttemptFailure | undefined): void => {
 		failure = next;
@@ -279,19 +266,6 @@ export async function consumeQuery(
 			break;
 		}
 		activeStreamIdleWatchdogs.get(queryCtx)?.noteChunk(announcedQuietMs(message));
-		if (account) {
-			// Thunk, not a value: this runs once per SDK message — including one
-			// stream_event per streamed token — and debug() only evaluates function
-			// args after its DEBUG early return.
-			debug("consumeQuery: managed message", () => JSON.stringify({
-				type: message.type,
-				subtype: (message as any).subtype,
-				error: (message as any).error,
-				eventType: (message as any).event?.type,
-				deltaType: (message as any).event?.delta?.type,
-				contentType: (message as any).event?.content_block?.type,
-			}));
-		}
 		if (!queryCtx.turnOutput) continue;
 		// Only RENDERING needs a live Pi stream. Failure metadata and
 		// child-executed tool results must be captured even when a tool-use turn
@@ -310,8 +284,8 @@ export async function consumeQuery(
 			case "assistant": {
 				// Claude Code emits a synthetic assistant text block carrying friendly
 				// rate/auth error copy before the SDK throws. It is not model output:
-				// forwarding it would commit the stream, which makes safe pre-output
-				// account failover impossible and stops a host's model fallback, and
+				// forwarding it would start the turn, which rules out a resend after a
+				// login change (claude-login.ts) and stops a host's model fallback, and
 				// the error that follows repeats the same text. So every attempt holds
 				// it as failure metadata (with or without a live stream).
 				const sdkError = (message as any).error;
@@ -334,22 +308,22 @@ export async function consumeQuery(
 				// rejected rate limit) means the query ultimately SUCCEEDED: the
 				// failure was informational and must neither surface an error after
 				// the answer nor skip session persistence.
-				// A legacy attempt never commits (no RetryEventBuffer), so there the
-				// visible output is its rendered blocks, and only a result that is not
-				// itself the error (is_error) recovered.
-				const legacyRecovered = !account && !(message as any).is_error && queryBlocks(queryCtx).length > 0;
+				// committedOutput marks only a connector or foreign MCP dispatch, so
+				// the visible output is the query's rendered blocks, and only a
+				// result that is not itself the error (is_error) recovered.
+				const recovered = !(message as any).is_error && queryBlocks(queryCtx).length > 0;
 				// The attempt answered after all: the rejection did not stop it.
 				if (message.subtype === "success" && !(message as any).is_error) queryCtx.rateLimitRejection = undefined;
-				if (failure && message.subtype === "success" && (queryCtx.committedOutput || legacyRecovered)) {
+				if (failure && message.subtype === "success" && (queryCtx.committedOutput || recovered)) {
 					debug(`consumeQuery: clearing informational ${failure.kind ?? "unclassified"} failure — query recovered with committed output`);
 					holdFailure(undefined);
 				}
 				// The SDK can label the synthetic friendly error carrier as a
 				// successful result immediately before its iterator throws. Once an
 				// attempt holds a terminal failure signal, that text is still
-				// error metadata, not assistant output. A legacy attempt still reads
-				// a non-success result below: its copy is the fuller error.
-				if (failure && (message.subtype === "success" || account)) break;
+				// error metadata, not assistant output. A non-success result is
+				// still read below: its copy is the fuller error.
+				if (failure && message.subtype === "success") break;
 				if (!queryCtx.turnSawStreamEvent && message.subtype === "success") {
 					if (!streamLive) break;
 					const text = message.result || "";
@@ -373,12 +347,7 @@ export async function consumeQuery(
 					const errors = errorLines.length > 0 ? errorLines.join("\n") : String((message as any).result || message.subtype || "Claude Code request failed");
 					const usageLimit = isUsageLimitMessage(message);
 					const kind = usageLimit ? "rate-limit" : classifyClaudeFailure(errors);
-					if (!failure || !failure.rateLimitInfo) {
-						holdFailure({ kind, message: errors });
-					}
-					// Managed attempts keep terminal error copy buffered as metadata so
-					// a pre-output failure can move to another subscription profile.
-					if (account) break;
+					holdFailure({ kind, message: errors });
 					if (usageLimit) {
 						// The login changed since this query started and nothing of
 						// its reply reached Pi: the run sends it again on the new
@@ -413,20 +382,7 @@ export async function consumeQuery(
 					// from the teardown flush, which runs outside this function's scope.
 					queryCtx.childSessionId = capturedSessionId;
 					noteFastModeDisabledReason(message, bridgeConfig);
-					if (account && router && !accountProbe) {
-						accountProbe = Promise.allSettled([
-							sdkQuery.accountInfo().then((info) => router.recordIdentity(account.profileId, { email: info.email })),
-							// skipBehaviors: only the plan windows are used; without it Claude
-							// Code scans every transcript from the last seven days per request.
-							sdkQuery.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true })
-								.then((usage) => router.recordUsage(account.profileId, usage)),
-						]).then((results) => {
-							const labels = ["recordIdentity", "recordUsage"];
-							results.forEach((result, i) => {
-								if (result.status === "rejected") debug(`consumeQuery: account probe ${labels[i]} rejected:`, result.reason);
-							});
-						});
-					} else if (!account && !loginProbed) {
+					if (!loginProbed) {
 						// The default login's account, answered from the child's
 						// initialization: an outside switcher may have changed it
 						// (claude-login.ts). Not awaited: nothing at the query's end
@@ -474,15 +430,11 @@ export async function consumeQuery(
 				// Code may send more within this query (after each tool result), so
 				// the query ends here, whether or not a Pi stream is live. A rejected
 				// request was never charged; the rate-limit handling below owns it.
-				// No failure kind: account rotation would replay the request on the
-				// next account, which may charge credits too.
+				// No failure kind: a resend would be charged to credits too.
 				if (info?.isUsingOverage === true && info.status !== "rejected" && bridgeConfig.provider?.allowUsageCredits !== true) {
 					debug("consumeQuery: request charged to usage credits; ending the query", JSON.stringify(info).slice(0, 300));
 					holdFailure({ message: USAGE_CREDITS_STOP_MESSAGE });
 					usageCreditsStop = true;
-					// The plan's limit is spent on this account: the next request
-					// goes to another account instead of paying credits again.
-					if (account && router) router.recordRateLimit(account.profileId, { ...info, rateLimitType: "overage" }, model.id);
 					break;
 				}
 				if (!streamLive) break;
@@ -492,33 +444,24 @@ export async function consumeQuery(
 					const resetAt = rateLimitResetFromInfo(info);
 					const resetAtMs = rateLimitResetMs(info);
 					const reason = `${rateLimitType ?? "unknown"} rate limit`;
-					if (account && router) {
-						// Rotation may still recover this request, so hold the rejection
-						// as failure metadata and teach the router the reset time now.
-						// Surfacing (event + toast) happens once in surfaceFailure — only
-						// if the attempt is not replayed on another profile.
-						holdFailure({ kind: "rate-limit", message: reason, rateLimitInfo: info });
-						router.recordRateLimit(account.profileId, info, model.id);
-					} else {
-						// Legacy: notify once and set NO failure state. The SDK's own
-						// fallback-model path may still stream a successful recovery, and
-						// that turn must complete exactly like any other success.
-						// If the attempt fails instead, the rejection is what Pi is told
-						// (rejectedLimitFailureMessage).
-						queryCtx.rateLimitRejection = info;
-						const resetsAt = formatResetTimestamp(resetAtMs ?? resetAt);
-						emitRateLimitEvent({
-							model: model.id,
-							provider: model.provider,
-							rateLimitType,
-							reason,
-							resetAt,
-							...(Number.isFinite(resetAtMs) ? { resetAtMs } : {}),
-							source: "claude-bridge",
-							status: "rejected",
-						});
-						if (claimRateLimitNotice("rejected", rateLimitType, resetAtMs ?? resetAt)) safeNotify(`${RATE_LIMIT_TOKEN} Claude ${reason} hit — resets ${resetsAt}`, "warning");
-					}
+					// Notify once and set NO failure state. The SDK's own
+					// fallback-model path may still stream a successful recovery, and
+					// that turn must complete exactly like any other success.
+					// If the attempt fails instead, the rejection is what Pi is told
+					// (rejectedLimitFailureMessage).
+					queryCtx.rateLimitRejection = info;
+					const resetsAt = formatResetTimestamp(resetAtMs ?? resetAt);
+					emitRateLimitEvent({
+						model: model.id,
+						provider: model.provider,
+						rateLimitType,
+						reason,
+						resetAt,
+						...(Number.isFinite(resetAtMs) ? { resetAtMs } : {}),
+						source: "claude-bridge",
+						status: "rejected",
+					});
+					if (claimRateLimitNotice("rejected", rateLimitType, resetAtMs ?? resetAt)) safeNotify(`${RATE_LIMIT_TOKEN} Claude ${reason} hit — resets ${resetsAt}`, "warning");
 				} else if (info?.status === "allowed_warning") {
 					const warning = formatAllowedRateLimitWarning(info);
 					if (!warning) debug("consumeQuery: suppressed low/ambiguous allowed_warning rate_limit_event", JSON.stringify(info).slice(0, 300));
@@ -536,12 +479,6 @@ export async function consumeQuery(
 		}
 	}
 
-	if (accountProbe) {
-		await Promise.race([
-			accountProbe,
-			new Promise<void>((resolve) => setTimeout(resolve, 1_500)),
-		]);
-	}
 	debug(`consumeQuery: for-await loop exited, wasAborted=${wasAborted()}, capturedSessionId=${capturedSessionId?.slice(0, 8) ?? "none"}, failure=${failure?.kind ?? "none"}`);
 	return { capturedSessionId, failure, ...(childSettled ? { childSettled } : {}) };
 }

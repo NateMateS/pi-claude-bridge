@@ -1,5 +1,5 @@
 /**
- * A same-account rebuild starts from Claude Code's own transcript: the prefix
+ * A rebuild starts from Claude Code's own transcript: the prefix
  * of Pi's history that the old transcript holds with equal content is forked
  * as Claude Code wrote it (attachments included), and only Pi's messages
  * after it are imported. Every request Claude Code sends after the rebuild
@@ -110,13 +110,13 @@ afterEach(async () => {
 	rmSync(root, { recursive: true, force: true });
 });
 
-describe("a same-account rebuild forks Claude Code's transcript", () => {
+describe("a rebuild forks Claude Code's transcript", () => {
 	it("after an abort, keeps Claude Code's records through the last request and imports only Pi's aborted turn", async () => {
 		const old = writeOldTranscript();
 		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
 		const priors = piPriors();
 
-		const result = await syncSharedSession([...priors, user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const result = await syncSharedSession([...priors, user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 
 		assert.notEqual(result.sessionId, OLD, "a rebuild after an abort takes a new id");
 		assert.equal(result.sync.forked, 7, "Pi's two prompts and three completed turns are Claude Code's own");
@@ -142,7 +142,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		const old = writeOldTranscript();
 		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
 
-		const result = await syncSharedSession([...piPriors({ result1: "uno\n" }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const result = await syncSharedSession([...piPriors({ result1: "uno\n" }), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 
 		assert.equal(result.sync.forked, 1);
 		const chain = mainChain(sessionRecords(result.sessionId));
@@ -192,7 +192,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 			const old = writeOldTranscript(claudeDir, native);
 			setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
 
-			const result = await syncSharedSession([...piPriors(pi), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+			const result = await syncSharedSession([...piPriors(pi), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 
 			assert.equal(result.sync.forked, 7, "each thinking block's signature names the one Pi holds");
 			const chain = mainChain(sessionRecords(result.sessionId));
@@ -207,7 +207,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 			const old = writeOldTranscript(claudeDir, { signature1 });
 			setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
 
-			const result = await syncSharedSession([...piPriors({ signature1, note1 }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+			const result = await syncSharedSession([...piPriors({ signature1, note1 }), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 
 			assert.equal(result.sync.forked, 7, "the turn with the note is Claude Code's own");
 			const chain = mainChain(sessionRecords(result.sessionId));
@@ -223,7 +223,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 			writeOldTranscript(claudeDir, { command1: "printf '\\u00e9'", shownCommand1: "printf 'é'" });
 			setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
 
-			const result = await syncSharedSession([...piPriors({ command1: piCommand }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+			const result = await syncSharedSession([...piPriors({ command1: piCommand }), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 
 			assert.equal(result.sync.forked, 7, "the call is Claude Code's own");
 			const call = sessionRecords(result.sessionId).find((record) => record.message?.content?.[0]?.id === "toolu_fixture_1");
@@ -237,7 +237,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 			writeOldTranscript(claudeDir, { thinkingTail: "\n\n", signature1: nativeSignature });
 			setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
 
-			const result = await syncSharedSession([...piPriors({ signature1: piSignature }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+			const result = await syncSharedSession([...piPriors({ signature1: piSignature }), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 
 			assert.equal(result.sync.forked, 1, "only the first prompt is Claude Code's own");
 		});
@@ -247,7 +247,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		const old = writeOldTranscript(claudeDir, { emptyResult1: "\n" });
 		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
 
-		const result = await syncSharedSession([...piPriors({ result1: "\n" }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const result = await syncSharedSession([...piPriors({ result1: "\n" }), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 
 		assert.equal(result.sync.forked, 7, "the note is what Claude Code made of Pi's result");
 		const chain = mainChain(sessionRecords(result.sessionId));
@@ -259,7 +259,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		writeOldTranscript(claudeDir, { emptyResult1: "\n" });
 		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
 
-		const result = await syncSharedSession([...piPriors({ result1: "one\n" }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const result = await syncSharedSession([...piPriors({ result1: "one\n" }), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 
 		assert.equal(result.sync.forked, 1, "only the first prompt is Claude Code's own");
 	});
@@ -276,7 +276,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		const old = writeOldTranscript(claudeDir, { persistedResult1: PERSISTED });
 		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
 
-		const result = await syncSharedSession([...piPriors(), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const result = await syncSharedSession([...piPriors(), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 
 		assert.equal(result.sync.forked, 7, "the notice is what Claude Code made of Pi's result");
 		const chain = mainChain(sessionRecords(result.sessionId));
@@ -288,7 +288,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		writeOldTranscript(claudeDir, { persistedResult1: PERSISTED });
 		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
 
-		const result = await syncSharedSession([...piPriors({ result1: "[pruned]" }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const result = await syncSharedSession([...piPriors({ result1: "[pruned]" }), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 
 		assert.equal(result.sync.forked, 1, "only the first prompt is Claude Code's own");
 	});
@@ -306,7 +306,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		await syncSharedSession([...history, user("next")], cwd, TOOL_NAMES, MODEL_ID);
 		setSharedSession({ ...getSharedSession(), needsRebuild: true, rebuildReason: "history-rewritten" });
 
-		const result = await syncSharedSession([...history, user("next"), { role: "assistant", provider: "pi-claude", api: "anthropic", model: MODEL_ID, stopReason: "stop", content: [{ type: "text", text: "ok" }], timestamp: 0 }, user("again")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const result = await syncSharedSession([...history, user("next"), { role: "assistant", provider: "pi-claude", api: "anthropic", model: MODEL_ID, stopReason: "stop", content: [{ type: "text", text: "ok" }], timestamp: 0 }, user("again")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 
 		assert.ok(result.sync.forked >= 4, `the imported turn and its result are copied (forked ${result.sync.forked})`);
 	});
@@ -322,7 +322,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		await syncSharedSession([...history, user("next")], cwd, TOOL_NAMES, MODEL_ID);
 		setSharedSession({ ...getSharedSession(), needsRebuild: true, rebuildReason: "history-rewritten" });
 
-		const result = await syncSharedSession([...history, user("next"), { role: "assistant", provider: "pi-claude", api: "anthropic", model: MODEL_ID, stopReason: "stop", content: [{ type: "text", text: "ok" }], timestamp: 0 }, user("again")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const result = await syncSharedSession([...history, user("next"), { role: "assistant", provider: "pi-claude", api: "anthropic", model: MODEL_ID, stopReason: "stop", content: [{ type: "text", text: "ok" }], timestamp: 0 }, user("again")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 
 		assert.ok(result.sync.forked >= 4, `the imported failed result is copied (forked ${result.sync.forked})`);
 	});
@@ -336,12 +336,12 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		writeOldTranscript(claudeDir, { imageResult1: "aW1hZ2UgYXMgQ2xhdWRlIENvZGUgc3RvcmVkIGl0", imageType1: "image/jpeg", imageFile1: saved });
 		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "history-rewritten" });
 
-		const first = await syncSharedSession([...piPriors({ image1: "aW1hZ2UgYXMgUGkgc2VudCBpdA==" }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const first = await syncSharedSession([...piPriors({ image1: "aW1hZ2UgYXMgUGkgc2VudCBpdA==" }), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 		assert.equal(first.sync.forked, 7);
 		assert.ok(!existsSync(saved), "the rebuild deleted the session that saved the image");
 		setSharedSession({ ...getSharedSession(), needsRebuild: true, rebuildReason: "history-rewritten" });
 
-		const second = await syncSharedSession([...piPriors({ image1: "aW1hZ2UtQg==" }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const second = await syncSharedSession([...piPriors({ image1: "aW1hZ2UtQg==" }), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 		assert.equal(second.sync.forked, 1, "Pi replaced the image Claude saw");
 	});
 
@@ -349,7 +349,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		writeOldTranscript(claudeDir, { imageResult1: "aW1hZ2UtQQ==", imageType1: "image/jpeg", imageFile1: savedImage("aW1hZ2UtQQ==") });
 		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
 
-		const result = await syncSharedSession([...piPriors({ image1: "aW1hZ2UtQg==" }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const result = await syncSharedSession([...piPriors({ image1: "aW1hZ2UtQg==" }), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 
 		assert.equal(result.sync.forked, 1, "Pi replaced the image Claude saw");
 	});
@@ -371,7 +371,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 			const old = writeOldTranscript(claudeDir, native);
 			setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
 
-			const result = await syncSharedSession([...piPriors(pi), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+			const result = await syncSharedSession([...piPriors(pi), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 
 			assert.equal(result.sync.forked, 7, "the result is what Claude Code made of Pi's");
 			const chain = mainChain(sessionRecords(result.sessionId));
@@ -384,7 +384,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		const old = writeOldTranscript(claudeDir, { prompt2: `${NOTICE_1}\n\n${NOTICE_2}` });
 		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
 
-		const result = await syncSharedSession([...piPriors({ prompt2: [NOTICE_1, NOTICE_2] }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const result = await syncSharedSession([...piPriors({ prompt2: [NOTICE_1, NOTICE_2] }), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 
 		assert.equal(result.sync.forked, 8, "Claude Code's one prompt record covers both of Pi's messages");
 		const chain = mainChain(sessionRecords(result.sessionId));
@@ -402,7 +402,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 			const old = writeOldTranscript(claudeDir, { restart1 });
 			setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
 
-			const result = await syncSharedSession([...piPriors(), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+			const result = await syncSharedSession([...piPriors(), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 
 			assert.equal(result.sync.forked, 7, "the turns after the bridge's prompt are Claude Code's own");
 			const chain = mainChain(sessionRecords(result.sessionId));
@@ -415,7 +415,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		writeOldTranscript(claudeDir, { restart1: `go on\n\n${HISTORY_REPLACED_PROMPT}` });
 		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
 
-		const result = await syncSharedSession([...piPriors(), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const result = await syncSharedSession([...piPriors(), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 
 		assert.equal(result.sync.forked, 3, "only the first prompt and turn are Claude Code's own");
 	});
@@ -425,7 +425,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
 		const cutOff = { role: "assistant", provider: "pi-claude", api: "anthropic", model: MODEL_ID, stopReason: "aborted", content: [], timestamp: 0 };
 
-		const result = await syncSharedSession([...piPriors({ prompt2: [NOTICE_1, cutOff, NOTICE_2] }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const result = await syncSharedSession([...piPriors({ prompt2: [NOTICE_1, cutOff, NOTICE_2] }), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 
 		assert.equal(result.sync.forked, 9, "Claude Code's one prompt record covers the run, the cut-off reply included");
 		const chain = mainChain(sessionRecords(result.sessionId));
@@ -439,7 +439,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		const cutOff = { role: "assistant", provider: "pi-claude", api: "anthropic", model: MODEL_ID, stopReason: "aborted", content: [], timestamp: 0 };
 		const system = { role: "system", content: "", sections: { base: "changed prompt" }, timestamp: 0 };
 
-		const result = await syncSharedSession([...piPriors({ prompt2: [NOTICE_1, system, cutOff, NOTICE_2] }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const result = await syncSharedSession([...piPriors({ prompt2: [NOTICE_1, system, cutOff, NOTICE_2] }), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 
 		assert.equal(result.sync.forked, 10, "Claude Code's one prompt record covers the run, the system message included");
 	});
@@ -450,7 +450,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		writeOldTranscript(claudeDir, { prompt2: `${note}\n\nRun sleep 40.` });
 		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true, systemNotes: true });
 
-		const result = await syncSharedSession([...piPriors({ prompt2: [system, "Run sleep 40."] }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES, systemNotes: new Map([[system, note]]) });
+		const result = await syncSharedSession([...piPriors({ prompt2: [system, "Run sleep 40."] }), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES, systemNotes: new Map([[system, note]]) });
 
 		assert.equal(result.sync.forked, 8, "Claude Code's prompt record covers the system message and the prompt");
 		assert.equal(getSharedSession().systemNotes, true, "the fork still holds notes");
@@ -463,7 +463,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true, systemNotes: true });
 
 		// Pi's second result differs, so the prefix ends right after the note.
-		const result = await syncSharedSession([...piPriors({ afterResult1: [system], failure2: "changed" }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES, systemNotes: new Map([[system, note]]) });
+		const result = await syncSharedSession([...piPriors({ afterResult1: [system], failure2: "changed" }), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES, systemNotes: new Map([[system, note]]) });
 
 		assert.equal(result.sync.forked, 4, "Claude Code's result record covers the result and the system message");
 		const texts = sessionRecords(result.sessionId).flatMap((record) => JSON.stringify(record.message?.content ?? "").split("The rules changed.").length - 1);
@@ -476,7 +476,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		writeOldTranscript(claudeDir, {});
 		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "system-note-undelivered", systemNotes: true });
 
-		const result = await syncSharedSession([...piPriors({ afterResult1: [system] }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES, systemNotes: new Map([[system, note]]) });
+		const result = await syncSharedSession([...piPriors({ afterResult1: [system] }), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES, systemNotes: new Map([[system, note]]) });
 
 		assert.equal(result.sync.forked, 3, "the prefix ends after the first result");
 		const texts = sessionRecords(result.sessionId).flatMap((record) => JSON.stringify(record.message?.content ?? "").split("The rules changed.").length - 1);
@@ -493,7 +493,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 			writeOldTranscript(claudeDir, { prompt2: `${NOTICE_1}\n\n${NOTICE_2}` });
 			setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
 
-			const result = await syncSharedSession([...priors, user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+			const result = await syncSharedSession([...priors, user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 
 			assert.equal(result.sync.forked, 6, "the first prompt and its three turns are Claude Code's own");
 		});
@@ -503,7 +503,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		const old = writeOldTranscript(claudeDir, { parallel: true });
 		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
 
-		const result = await syncSharedSession([...piPriors({ parallel: true }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const result = await syncSharedSession([...piPriors({ parallel: true }), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 
 		assert.equal(result.sync.forked, 10, "the batch and everything through the second prompt are Claude Code's own");
 		const records = sessionRecords(result.sessionId);
@@ -524,7 +524,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		const old = writeOldTranscript(claudeDir, { parallel: true });
 		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
 
-		const result = await syncSharedSession([...piPriors({ parallel: true, result4: "deux\n" }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const result = await syncSharedSession([...piPriors({ parallel: true, result4: "deux\n" }), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 
 		assert.equal(result.sync.forked, 5, "the prefix ends after the failed read, before the batch");
 		const records = sessionRecords(result.sessionId);
@@ -546,7 +546,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		writeOldTranscript(claudeDir, { parallel: true, tiedResult: true });
 		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
 
-		const result = await syncSharedSession([...piPriors({ parallel: true }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const result = await syncSharedSession([...piPriors({ parallel: true }), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 
 		assert.equal(result.sync.forked, 5, "the prefix ends after the failed read, before the batch");
 		const records = sessionRecords(result.sessionId);
@@ -562,7 +562,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 			writeOldTranscript(claudeDir, { parallel: true, steer: { text: steer, under } });
 			setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
 
-			const result = await syncSharedSession([...piPriors({ parallel: true, steer }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+			const result = await syncSharedSession([...piPriors({ parallel: true, steer }), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 
 			assert.equal(result.sync.forked, 5, "the prefix ends after the failed read, before the batch");
 			const records = sessionRecords(result.sessionId);
@@ -583,7 +583,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		const old = writeOldTranscript(claudeDir, { parallel: true, steer: { text: steer, under: "chain" } });
 		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
 
-		const result = await syncSharedSession([...piPriors({ parallel: true, steer }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const result = await syncSharedSession([...piPriors({ parallel: true, steer }), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 
 		assert.equal(result.sync.forked, 11, "the queued_command is the user message Pi holds after the batch");
 		const records = sessionRecords(result.sessionId);
@@ -598,7 +598,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		writeOldTranscript(claudeDir, { parallel: true, steer: { text: steer, under: "chain" } });
 		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
 
-		const result = await syncSharedSession([...piPriors({ parallel: true }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const result = await syncSharedSession([...piPriors({ parallel: true }), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 
 		assert.equal(result.sync.forked, 8, "the prefix ends after the batch, before the steer");
 		const records = sessionRecords(result.sessionId);
@@ -609,12 +609,12 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		const claude = (content) => ({ role: "assistant", provider: "pi-claude", api: "anthropic", model: MODEL_ID, stopReason: "stop", content, timestamp: 0 });
 		const cutOff = claude([{ type: "thinking", thinking: "Partial", thinkingSignature: "" }, { type: "text", text: "First answer." }]);
 		// A rebuild imports the reply without its cut-off thinking while a later reply follows it.
-		const imported = await syncSharedSession([user("one"), cutOff, user("two"), claude([{ type: "text", text: "Second answer." }]), user("three")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const imported = await syncSharedSession([user("one"), cutOff, user("two"), claude([{ type: "text", text: "Second answer." }]), user("three")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 		assert.deepEqual(mainChain(sessionRecords(imported.sessionId)).map(shape).slice(0, 2), [["user", "one"], ["assistant", ["text"]]]);
 		// /tree back to that reply: it is now the latest one Pi holds.
 		setSharedSession({ sessionId: imported.sessionId, cursor: 4, cwd, needsRebuild: true, rebuildReason: "history-rewritten" });
 
-		const result = await syncSharedSession([user("one"), cutOff, user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const result = await syncSharedSession([user("one"), cutOff, user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 
 		assert.equal(result.sync.forked, 1, "only the prompt before the reply is copied");
 		const chain = mainChain(sessionRecords(result.sessionId));
@@ -629,12 +629,12 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		};
 		writeOldTranscript();
 		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
-		const unrelated = await syncSharedSession([...piPriors({ prompt1: "Run echo two." }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const unrelated = await syncSharedSession([...piPriors({ prompt1: "Run echo two." }), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 		fullImport(sessionRecords(unrelated.sessionId));
 		assert.equal(unrelated.sync.forked, undefined);
 
 		setSharedSession({ sessionId: "99999999-2222-4333-8444-555555555555", cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
-		const missing = await syncSharedSession([...piPriors(), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const missing = await syncSharedSession([...piPriors(), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 		fullImport(sessionRecords(missing.sessionId));
 	});
 
@@ -643,7 +643,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		setSharedSession({ sessionId: OLD, cursor: 3, cwd, needsRebuild: true, rebuildReason: "history-rewritten" });
 		const forks = gateForks();
 
-		const pending = syncSharedSession([...piPriors(), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const pending = syncSharedSession([...piPriors(), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 		assert.equal(forks.started(), true, "the rebuild forks the old transcript");
 		assert.equal(readFileSync(old.path, "utf8"), old.text, "the old transcript is intact while the fork runs");
 		assert.deepEqual(readdirSync(getProjectDir(cwd, claudeDir)), [`${OLD}.jsonl`]);
@@ -657,27 +657,12 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		assert.deepEqual(mainChain(sessionRecords(result.sessionId)).slice(0, kept.length).map(rendered), kept.map(rendered));
 	});
 
-	it("reads and writes a managed account's config dir, never the process env's", async () => {
-		const accountDir = join(root, "account-a");
-		const old = writeOldTranscript(accountDir);
-		const scope = { accountProfileId: "a", claudeConfigDir: accountDir };
-		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true, ...scope });
-
-		const result = await syncSharedSession([...piPriors(), user("next")], cwd, TOOL_NAMES, MODEL_ID, scope, { customToolNameToPi: PI_TOOL_NAMES });
-
-		assert.equal(result.sync.forked, 7);
-		const kept = nativeThrough(old.records, old.coveredEnd);
-		assert.deepEqual(mainChain(sessionRecords(result.sessionId, accountDir)).slice(0, kept.length).map(rendered), kept.map(rendered));
-		assert.equal(existsSync(claudeDir), false, "nothing is read from or written under CLAUDE_CONFIG_DIR");
-		assert.equal(getSharedSession().claudeConfigDir, accountDir);
-	});
-
 	it("imports all of Pi's history when the fork fails", async () => {
 		writeOldTranscript();
 		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
 		__testSetForkSession(async () => { throw new Error("fork refused"); });
 
-		const result = await syncSharedSession([...piPriors(), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const result = await syncSharedSession([...piPriors(), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 
 		assert.equal(result.sync.forked, undefined);
 		const records = sessionRecords(result.sessionId);
@@ -693,7 +678,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		const old = writeOldTranscript(claudeDir, { offChainText: "text Pi no longer has" });
 		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
 
-		const result = await syncSharedSession([...piPriors(), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const result = await syncSharedSession([...piPriors(), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 
 		assert.equal(result.sync.forked, 1, "only the first prompt, which ends before the off-chain record");
 		const records = sessionRecords(result.sessionId);
@@ -723,7 +708,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		syncBuiltinESMExports();
 		try {
 			await assert.rejects(
-				Promise.resolve(syncSharedSession([...piPriors(), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES })),
+				Promise.resolve(syncSharedSession([...piPriors(), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES })),
 				{ code: "ENOSPC" },
 			);
 		} finally {
@@ -748,7 +733,7 @@ describe("a same-account rebuild forks Claude Code's transcript", () => {
 		});
 
 		await assert.rejects(
-			Promise.resolve(syncSharedSession([...piPriors(), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES })),
+			Promise.resolve(syncSharedSession([...piPriors(), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES })),
 			{ code: "EEXIST" },
 		);
 
@@ -781,7 +766,7 @@ describe("a forked Pi session", () => {
 		mkdirSync(childCwd);
 		startChild(await parentMarkers(piPriors()), piPriors(), childCwd);
 
-		const result = await syncSharedSession([...piPriors(), user("child task")], childCwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const result = await syncSharedSession([...piPriors(), user("child task")], childCwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 		await __testRetirementsSettled();
 		assert.equal(result.sync.forked, 7);
 		assert.notEqual(result.sessionId, OLD);
@@ -792,14 +777,14 @@ describe("a forked Pi session", () => {
 	it("never removes its parent's transcript, whether it copies from it or imports Pi's history", async () => {
 		const old = writeOldTranscript();
 		startChild(await parentMarkers(piPriors()), piPriors(), cwd);
-		const copied = await syncSharedSession([...piPriors(), user("child task")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const copied = await syncSharedSession([...piPriors(), user("child task")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 		await __testRetirementsSettled();
 		assert.equal(copied.sync.forked, 7);
 		assert.equal(readFileSync(old.path, "utf8"), old.text);
 
 		const other = piPriors({ prompt1: "Run echo two." });
 		startChild(await parentMarkers(other), other, cwd);
-		const imported = await syncSharedSession([...other, user("child task")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const imported = await syncSharedSession([...other, user("child task")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 		await __testRetirementsSettled();
 		assert.equal(imported.sync.forked, undefined, "nothing to copy: the history differs");
 		assert.equal(readFileSync(old.path, "utf8"), old.text);
@@ -823,7 +808,7 @@ describe("a forked Pi session", () => {
 		appendFileSync(old.path, '{"parentUuid":null,"type":"assist');
 		startChild(await parentMarkers(piPriors()), piPriors(), cwd);
 
-		const result = await syncSharedSession([...piPriors(), user("child task")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const result = await syncSharedSession([...piPriors(), user("child task")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 		assert.equal(result.sync.forked, 7);
 	});
 });
@@ -850,7 +835,7 @@ describe("a copied Pi session file", () => {
 		const old = writeOldTranscript();
 		openFile(await markersIn(join(root, "original.jsonl"), piPriors()), piPriors(), join(root, "copy.jsonl"));
 
-		const result = await syncSharedSession([...piPriors(), user("replayed prompt")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		const result = await syncSharedSession([...piPriors(), user("replayed prompt")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 		await __testRetirementsSettled();
 		assert.equal(result.sync.forked, 7);
 		assert.notEqual(result.sessionId, OLD);
@@ -873,7 +858,7 @@ describe("a transcript written after the record's last query", () => {
 	const lastReply = (records) => records.filter((record) => record.type === "assistant").at(-1).uuid;
 	const reuse = (leaf) => {
 		setSharedSession({ sessionId: OLD, cursor: piPriors().length, cwd, transcriptLeaf: leaf });
-		return syncSharedSession([...piPriors(), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		return syncSharedSession([...piPriors(), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 	};
 	const line = (record) => `${JSON.stringify({ parentUuid: null, isSidechain: false, sessionId: OLD, cwd, timestamp: "2026-01-02T00:00:00.000Z", ...record })}\n`;
 
@@ -943,7 +928,7 @@ describe("the transcript a rotated rebuild replaced", () => {
 			const old = writeOldTranscript();
 			setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "idle-timeout", forceRotate: true });
 
-			const result = await syncSharedSession([...piPriors(), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES, fork });
+			const result = await syncSharedSession([...piPriors(), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES, fork });
 			assert.equal(Boolean(result.sync.forked), fork);
 			assert.equal(existsSync(old.path), true, "its writer may still be running");
 			await __testRetirementsSettled();
@@ -958,7 +943,7 @@ describe("the transcript a rotated rebuild replaced", () => {
 		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
 		const queryClosed = noteQueryRunning();
 
-		await syncSharedSession([...piPriors(), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+		await syncSharedSession([...piPriors(), user("next")], cwd, TOOL_NAMES, MODEL_ID, { customToolNameToPi: PI_TOOL_NAMES });
 		const retired = __testRetirementsSettled();
 		await new Promise((resolve) => setTimeout(resolve, 20));
 		assert.equal(existsSync(old.path), true, "the query's child may still write it");

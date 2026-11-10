@@ -4,12 +4,12 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { PROVIDER_ID, lastConversationIndex } from "./convert.ts";
 import { FAILED_REPLY_RETRY_PROMPT } from "./user-prompt.ts";
 import { systemPromptNotes } from "./system-notes.ts";
-import { buildModels, modelDisplayName } from "./models.ts";
+import { buildModels } from "./models.ts";
 import { ctx, deleteQueryLane, isForkLane, laneInUse, openForkLane, peekCtx, releaseForkLane, requestLaneFor, sessionQueryContexts } from "./query-state.ts";
 import { answerOrphanedResults, deliverToolResults, extractAllToolResults, onPiHistoryReplaced, restartContext, resultIdsOf, takeFailedReplyRetry } from "./tool-result-callback.ts";
 import { resolveMcpTools } from "./mcp-tool-handlers.ts";
-import { awaitForkedRebuild, startFreshQuery, type FreshQuery, type RotationRequestState } from "./query-run.ts";
-import { loadConfig, recordProjectTrust } from "./config.ts";
+import { awaitForkedRebuild, startFreshQuery, type FreshQuery, type RequestRetryState } from "./query-run.ts";
+import { loadConfig, recordProjectTrust, retiredAccountKeys } from "./config.ts";
 import { hasClaudeCredentials } from "./auth-presence.ts";
 import { buildNativeProvider } from "./native-provider.ts";
 import { debug, moduleInstanceId } from "./debug.ts";
@@ -23,11 +23,8 @@ import { cancelScheduledSessionPersistence, isForeignConversation, persistedClau
 import { noteUnsavedLane } from "./session-ledger.ts";
 import { endPiSessionLane, retireLaneSessions } from "./session-retirement.ts";
 import { scheduleRetirementJournalSweep } from "./retirement-journal.ts";
-import { updateTurnResponseModel } from "./assistant-stream.ts";
-import { accountSessionScope, RetryEventBuffer, unmanagedClaudeEnv, type ClaudeAccountRoute } from "./account-router.ts";
-import { resolveClaudeAccountRouter } from "./account-pool.ts";
+import { unmanagedClaudeEnv } from "./child-env.ts";
 import { registerBridgeCommands } from "./bridge-commands.ts";
-import { emitRateLimitEvent } from "./consume-query.ts";
 import { outboundSystemPrompt } from "./query-options.ts";
 import { currentRequestLaneId, runInRequestLane } from "./request-lane.ts";
 import { isLivePiSession, piSessionCwd, systemPromptOrigin } from "./pi-sessions.ts";
@@ -60,15 +57,29 @@ export { __testSetSdkQueryFactory } from "./sdk-query.ts";
 // upsert flow.
 const PRIMARY_INSTANCE_KEY = Symbol.for("claude-bridge:primaryInstance");
 const ACTIVE_STREAM_SIMPLE_KEY = Symbol.for("claude-bridge:activeStreamSimple");
-// Deliberately NOT Symbol.for: rotation state rides options between the retry
+// Deliberately NOT Symbol.for: retry state rides options between the resend
 // re-entry and the original call within ONE module instance only.
-const ROTATION_STATE_KEY = Symbol("claude-bridge:rotationState");
+const RETRY_STATE_KEY = Symbol("claude-bridge:retryState");
 
 type BridgeStreamOptions = SimpleStreamOptions & {
-	[ROTATION_STATE_KEY]?: RotationRequestState;
+	[RETRY_STATE_KEY]?: RequestRetryState;
 };
 
 const MODELS = buildModels(getBuiltinModels("anthropic"));
+
+// Process-wide, since parent and in-process child agents load separate copies:
+// the leftover account keys are told once per Pi process.
+const RETIRED_ACCOUNT_KEYS_TOLD = Symbol.for("pi-claude-bridge.retired-account-keys-told.v1");
+
+/** Tell the user, once per process, that the account keys their config still
+ *  sets do nothing: the bridge runs one Claude login per folder. */
+function noteRetiredAccountKeys(): void {
+	const keys = retiredAccountKeys();
+	const host = globalThis as Record<symbol, unknown>;
+	if (keys.length === 0 || host[RETIRED_ACCOUNT_KEYS_TOLD]) return;
+	host[RETIRED_ACCOUNT_KEYS_TOLD] = true;
+	safeNotify(`Pi Claude: claude-bridge.json still sets ${keys.join(" and ")}, which the bridge ignores. It uses one Claude login; magpie (https://usemagpie.ai) or another outside account switcher moves that login between accounts.`, "warning");
+}
 
 // --- Provider: streaming function ---
 //
@@ -148,13 +159,12 @@ function applyProviderRegistration(trigger: string): void {
 		debug(`${trigger}: registration noop — non-primary instance (module=${moduleInstanceId})`);
 		return;
 	}
-	const credentialed = hasDirectClaudeLogin(process.cwd()) || Boolean(resolveClaudeAccountRouter());
+	const credentialed = hasDirectClaudeLogin(process.cwd());
 	debug(`${trigger}: native registration upsert, credentialed=${credentialed} (module=${moduleInstanceId})`);
 	// Start the connector inventory now, not on the first turn: the query path
 	// can only read a synchronous snapshot, so priming here is what gets the
 	// declarations in place before turn 1. Fire and forget —
-	// registration must not wait on the network. Primes the DEFAULT credential
-	// scope only; managed profiles are primed per request in their own scope.
+	// registration must not wait on the network.
 	if (hasDirectClaudeLogin(process.cwd()) && connectorsEnabledFor(loadConfig(process.cwd()))) primeConnectorServers();
 	// Claim ordering: stream guard BEFORE registerProvider so a concurrent
 	// subagent can never observe a registered provider without an owner.
@@ -164,9 +174,7 @@ function applyProviderRegistration(trigger: string): void {
 			MODELS,
 			streamClaudeAgentSdk as (...args: unknown[]) => unknown,
 			process.env,
-			// Availability includes configured accounts (provider.accounts): their
-			// logins are in folders the direct existence probes do not check.
-			() => hasDirectClaudeLogin(process.cwd()) || Boolean(resolveClaudeAccountRouter()),
+			() => hasDirectClaudeLogin(process.cwd()),
 		);
 		(pi.registerProvider as (provider: unknown) => void)(nativeProviderInstance);
 	} catch (err) {
@@ -180,7 +188,7 @@ function applyProviderRegistration(trigger: string): void {
 
 /** Provider entry point. Pi calls this for each prompt and each tool result.
  *  Two cases: tool result delivery (active query) or fresh query. Exported for
- *  the rotation-stream unit tests, which drive it with a fake SDK factory.
+ *  the stream unit tests, which drive it with a fake SDK factory.
  *  The request joins its lane's running query only as that query's own
  *  callback; anything else runs as a query of its own (requestLaneFor).
  *  A one-shot (cacheRetention "none") under a live Pi session's id, as Pi's
@@ -237,8 +245,6 @@ function openSessionFork(sessionId: string | undefined): string {
 			rebuildReason: "inherited",
 			inherited: true,
 			...(record.systemNotes === true ? { systemNotes: true } : {}),
-			...(record.accountProfileId ? { accountProfileId: record.accountProfileId } : {}),
-			...(record.claudeConfigDir ? { claudeConfigDir: record.claudeConfigDir } : {}),
 		}));
 	}
 	return forkLane;
@@ -255,7 +261,7 @@ function runningQueryRecord(): SessionState | null {
 	return { ...queryCtx.claudeSession, cursor: queryCtx.latestCursor, ...(queryCtx.systemNotesFor ? { systemNotes: true } : {}) };
 }
 
-/** `inherited`: a re-entry (restart, account retry) answers on another
+/** `inherited`: a re-entry (restart, resend) answers on another
  *  request's Pi stream, so its phases go to that request's timing record. */
 function streamClaudeAgentSdkInLane(model: Model<any>, context: Context, options?: SimpleStreamOptions, inherited?: RequestTiming): AssistantMessageEventStream {
 	// The lane this request runs in, for callbacks that fire OUTSIDE it: an
@@ -276,7 +282,7 @@ function streamClaudeAgentSdkInLane(model: Model<any>, context: Context, options
 		}
 	};
 	// Every exit of this provider call asks to release; only the lane's last
-	// owner gets it. A restart or account retry replaces this call's query in
+	// owner gets it. A restart or resend replaces this call's query in
 	// the same lane, and this call's pipeline ends as soon as it has forwarded
 	// the replacement's Pi stream, which ends at a tool-use turn while the
 	// replacement still waits for the result. The replacement's own teardown
@@ -320,7 +326,7 @@ function streamRequestInLane(
 
 	// Pi retrying a turn after it replaced the history (historyReplacedAfterQuery)
 	// restarts it the way a running query restarts on replaced history. The
-	// prompt rides on the context, so an account retry of this request repeats it.
+	// prompt rides on the context, so a resend of this request repeats it.
 	if (ctx().historyReplacedAfterQuery && context.messages[lastConversationIndex(context.messages)]?.role === "toolResult" && !options?.signal?.aborted) {
 		debug("provider: a tool result after Pi replaced the history of an ended query; restarting the turn on the new history");
 		context = restartContext(context);
@@ -339,13 +345,13 @@ function streamRequestInLane(
 	// tool-result delivery of an in-flight query, handled above, where creds were
 	// valid at start and failing mid-turn would break tool pairing). This bounds
 	// the logout-visibility window from "next session boundary" to "first use":
-	// if neither a direct Claude login nor configured accounts exist,
+	// if no Claude login exists,
 	// (a) re-upsert the provider (primary-only) so pi's availability recompute
 	// hides the models, and (b) fail this request with a clear, actionable
 	// message instead of letting the SDK spawn die with a generic error. The
 	// check is cheap (existsSync, env and bridge-config reads only, no
 	// credential contents).
-	if (!hasDirectClaudeLogin(cwd) && !resolveClaudeAccountRouter()) {
+	if (!hasDirectClaudeLogin(cwd)) {
 		try { applyProviderRegistration("pre-spawn"); } catch { /* best effort */ }
 		const message = "Claude account not connected — connect an account (or run `claude login`) and retry.";
 		debug(`provider: pre-spawn credential check failed; failing fast: ${message}`);
@@ -374,99 +380,12 @@ function streamRequestInLane(
 	// so a failure of its own is retried the same way.
 	ctx().startQuery(model, context, stream, continuesFailedReply ? resultIdsOf(extractAllToolResults(context)) : new Set());
 
-	// --- Account routing (optional) ---
-	// Rotation state rides the options object so a retry re-entry excludes the
-	// profiles that already failed this request.
-	const router = resolveClaudeAccountRouter();
-	const rotationOptions = options as BridgeStreamOptions | undefined;
-	const rotationState: RotationRequestState = rotationOptions?.[ROTATION_STATE_KEY] ?? {
-		excludedProfileIds: new Set<string>(),
-		attempts: 0,
-	};
-	let account: ClaudeAccountRoute | undefined;
-	if (router) {
-		let lastReplyAtMs: number | undefined;
-		for (let i = context.messages.length - 1; i >= 0; i--) {
-			const message = context.messages[i];
-			if (message.role !== "assistant") continue;
-			lastReplyAtMs = message.timestamp;
-			break;
-		}
-		try {
-			account = router.acquire({
-				modelId: model.id,
-				sessionId: options?.sessionId,
-				lastProfileId: getSharedSession()?.accountProfileId,
-				lastReplyAtMs,
-				excludedProfileIds: [...rotationState.excludedProfileIds],
-			});
-			rotationState.attempts += 1;
-		} catch (error) {
-			// No profile is available (all cooling down / none configured). Fail
-			// the request before spawning anything, carrying the router's reset
-			// hint so pi-qol can schedule an auto-resume.
-			const message = error instanceof Error ? error.message : String(error);
-			const resetAtMs = Number((error as { resetAtMs?: unknown })?.resetAtMs);
-			const rateLimitType = (error as { rateLimitType?: unknown })?.rateLimitType;
-			if (ctx().turnOutput) {
-				ctx().turnOutput.stopReason = "error";
-				ctx().turnOutput.errorMessage = message;
-				if (Number.isFinite(resetAtMs)) {
-					Object.assign(ctx().turnOutput as AssistantMessage & Record<string, unknown>, { resetAtMs, rateLimitType });
-				}
-			}
-			if (Number.isFinite(resetAtMs)) {
-				emitRateLimitEvent({
-					model: model.id,
-					provider: model.provider,
-					rateLimitType: rateLimitType ?? "all_accounts",
-					reason: message,
-					resetAt: new Date(resetAtMs).toISOString(),
-					resetAtMs,
-					source: "claude-bridge",
-					status: "rejected",
-				});
-			}
-			const errorOutput = ctx().turnOutput!;
-			queueMicrotask(() => {
-				stream.push({ type: "error", reason: "error", error: errorOutput });
-				stream.end();
-				releaseEphemeralLane();
-			});
-			return stream;
-		}
-	}
-	const queryModel = account?.modelId && account.modelId !== model.id
-		? { ...model, id: account.modelId, name: modelDisplayName(account.modelId) }
-		: model;
-	if (queryModel.id !== model.id) {
-		// Stamp the response model on EVERY attempt (each retry resets turn state),
-		// but toast each distinct model at most once per request: with up to 16
-		// rotation attempts, every retry re-enters this block and would otherwise
-		// repeat an identical switch notice. A DIFFERENT model first selected
-		// mid-rotation still announces itself.
-		updateTurnResponseModel(queryModel.id);
-		if (rotationState.announcedModelId !== queryModel.id) {
-			rotationState.announcedModelId = queryModel.id;
-			safeNotify(
-				account?.fallbackReason === "fable-quota"
-					? `Every ready account rejected Claude Fable; using ${modelDisplayName(queryModel.id)}.`
-					: `Pi Claude switched to ${modelDisplayName(queryModel.id)}.`,
-				"info",
-			);
-		}
-	}
-	// Buffer protocol setup events until the first visible output so a failed
-	// pre-output attempt can be retried on another profile without leaking a
-	// duplicate `start` frame into Pi. The query context is captured ONCE here:
-	// commit can fire after a quarantine handed the lane to a new context, and
-	// stamping the live ctx() then would mark the WRONG query as committed and
-	// leave this one replayable after visible output.
+	// A resend after a login change (query-run.ts requestLoginRetry) carries
+	// the retry state on its options, so it is sent again only once.
+	const retryState: RequestRetryState = (options as BridgeStreamOptions | undefined)?.[RETRY_STATE_KEY] ?? {};
+	// Captured ONCE: completion and teardown can run after a quarantine handed
+	// the lane to a new context.
 	const attemptCtx = ctx();
-	const attemptBuffer = account
-		? new RetryEventBuffer(stream, () => attemptCtx.markOutputCommitted())
-		: undefined;
-	if (attemptBuffer) attemptCtx.currentPiStream = attemptBuffer as unknown as AssistantMessageEventStream;
 
 	const { mcpTools, customToolNameToSdk, customToolNameToPi } = resolveMcpTools(context);
 
@@ -479,32 +398,31 @@ function streamRequestInLane(
 	const claudeExecutable = resolveClaudeExecutable(providerSettings.pathToClaudeCodeExecutable);
 	const claudeExecutablePreflight = claudeExecutable ? preflightClaudeExecutable(claudeExecutable, cwd) : undefined;
 
-	const accountScope = accountSessionScope(account);
 	const cursorBeforeSync = getSharedSession()?.cursor ?? null;
 	// The system prompt this request would send for a history, for the notes
 	// that carry Pi's later system messages (system-notes.ts).
 	const renderSystemPrompt = (messages: Context["messages"]): string => outboundSystemPrompt({
-		queryModel, bridgeConfig, systemPrompt: getCurrentSystemPrompt(messages), systemPromptOrigin: systemPromptOrigin(messages, options),
+		queryModel: model, bridgeConfig, systemPrompt: getCurrentSystemPrompt(messages), systemPromptOrigin: systemPromptOrigin(messages, options),
 	}).prompt;
 	const systemNotes = systemPromptNotes(context.messages, renderSystemPrompt);
 	const fresh: FreshQuery = {
-		model, context, promptContext, continuesFailedReply, options, laneId, releaseEphemeralLane, stream, timing, cwd, lastMsg, router, rotationState, account,
-		queryModel, attemptCtx, attemptBuffer, mcpTools, customToolNameToPi, bridgeConfig, providerSettings, claudeExecutable,
-		claudeExecutablePreflight, accountScope, cursorBeforeSync, systemNotes, renderSystemPrompt,
+		model, context, promptContext, continuesFailedReply, options, laneId, releaseEphemeralLane, stream, timing, cwd, lastMsg, retryState,
+		attemptCtx, mcpTools, customToolNameToPi, bridgeConfig, providerSettings, claudeExecutable,
+		claudeExecutablePreflight, cursorBeforeSync, systemNotes, renderSystemPrompt,
 		// Re-entries continue THIS lane's conversation: never re-select it
 		// (requestLaneFor), which could move a fork's retry elsewhere.
 		startAgain: (againModel, againContext, againOptions, againTiming) =>
 			runInRequestLane(laneId, () => streamClaudeAgentSdkInLane(againModel, againContext, againOptions, againTiming)),
 		retry: () => runInRequestLane(laneId, () => streamClaudeAgentSdkInLane(model, context, {
 			...(options ?? {}),
-			[ROTATION_STATE_KEY]: rotationState,
+			[RETRY_STATE_KEY]: retryState,
 		} as BridgeStreamOptions, timing)),
 	};
 	// A forked rebuild awaits the SDK: by then the request may be cancelled, or
 	// a session shutdown may have ended its lane (a new context replaced this
 	// request's).
 	const requestEnded = (): boolean => options?.signal?.aborted === true || peekCtx() !== attemptCtx;
-	const synced = syncSharedSession(promptContext.messages, cwd, customToolNameToSdk, queryModel.id, accountScope, {
+	const synced = syncSharedSession(promptContext.messages, cwd, customToolNameToSdk, model.id, {
 		cancelled: requestEnded,
 		customToolNameToPi,
 		systemNotes,
@@ -570,9 +488,11 @@ export default function (pi: ExtensionAPI) {
 		// magpie's Connect moves Pi's default model onto magpie's own Claude
 		// bridge (magpie-notice.ts). Only a session with UI claims the notice.
 		const magpieNotice = ctx.hasUI ? magpieModelNotice(ctx.model, MODELS.map((model) => model.id)) : undefined;
-		if (magpieNotice && (hasDirectClaudeLogin(ctx.cwd) || Boolean(resolveClaudeAccountRouter())) && claimMagpieModelNotice()) {
+		if (magpieNotice && hasDirectClaudeLogin(ctx.cwd) && claimMagpieModelNotice()) {
 			safeNotify(magpieNotice, "info");
 		}
+		// Only a session with UI is told about leftover account keys.
+		if (ctx.hasUI) noteRetiredAccountKeys();
 	}));
 	pi.on("session_shutdown", async (event, ctx) => {
 		const sessionId = takeStartedLane(ctx.sessionManager) ?? ctx.sessionManager.getSessionId();

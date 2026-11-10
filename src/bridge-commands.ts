@@ -1,10 +1,7 @@
 // The /pi-claude command surface: settings/status UI and the deterministic
 // connector-inventory report. Extracted from index.ts (pure move).
 
-import { type Model } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
-import { accountSessionScope } from "./account-router.ts";
-import { AccountPool, resolveClaudeAccountRouter } from "./account-pool.ts";
 import { loadConfig } from "./config.ts";
 import { listAccountConnectors, resolveClaudeOAuth } from "./connector-inventory.ts";
 import { connectorCredentialEnv, readCredentialFile } from "./connector-runtime.ts";
@@ -18,13 +15,8 @@ function commandCwd(ctx: unknown): string {
 
 function showBridgeStatus(ctx: { ui: ExtensionUIContext; cwd?: string }): void {
 	const config = loadConfig(commandCwd(ctx));
-	const router = resolveClaudeAccountRouter();
 	ctx.ui.notify([
 		`Pi Claude: ${config.enabled === false ? "disabled" : "enabled"}`,
-		...(router instanceof AccountPool ? [
-			`Claude accounts, ${router.mode === "balanced" ? "balanced (new conversations go to the one with the most usage left)" : "primary-first (in list order)"}:`,
-			...router.statusLines().map((line) => `  ${line}`),
-		] : []),
 		"Claude account billing settings (including Extra Usage) are managed in Claude.",
 	].join("\n"), "info");
 }
@@ -32,17 +24,8 @@ function showBridgeStatus(ctx: { ui: ExtensionUIContext; cwd?: string }): void {
 // Deterministic connector enumeration for the host app. Reports the
 // failure reason rather than an empty list, so "no connectors" and "could not
 // check" stay distinguishable.
-async function reportConnectorInventory(ctx: {
-	ui: ExtensionUIContext;
-	model?: Model<any>;
-	sessionManager?: { getSessionId?: () => string };
-}): Promise<void> {
-	// With a router active, enumerate the CURRENT route's account rather than
-	// whatever the process env points at.
-	const account = ctx.model
-		? resolveClaudeAccountRouter()?.current(ctx.model.id, ctx.sessionManager?.getSessionId?.())
-		: undefined;
-	const credentials = resolveClaudeOAuth(readCredentialFile, connectorCredentialEnv(account ? accountSessionScope(account).claudeConfigDir : undefined));
+async function reportConnectorInventory(ctx: { ui: ExtensionUIContext }): Promise<void> {
+	const credentials = resolveClaudeOAuth(readCredentialFile, connectorCredentialEnv());
 	if (!credentials) {
 		ctx.ui.notify("Pi Claude: no Claude OAuth credentials found — cannot enumerate connectors.", "error");
 		return;

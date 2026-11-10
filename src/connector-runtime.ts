@@ -59,10 +59,8 @@ function scopeLogin(claudeConfigDir: string | undefined): string | undefined {
 	return claudeLoginFileEmail((claudeConfigDir ?? process.env.CLAUDE_CONFIG_DIR)?.trim() || undefined);
 }
 
-// Credential resolution env for a selected scope: managed requests always pass
-// their RESOLVED dir (accountSessionScope), so the parent's CLAUDE_CONFIG_DIR
-// never leaks into another profile's lookup; legacy passes undefined and keeps
-// the process-env rule.
+// Credential resolution env for a scope: its folder, else the process's
+// CLAUDE_CONFIG_DIR rule.
 export function connectorCredentialEnv(claudeConfigDir: string | undefined = process.env.CLAUDE_CONFIG_DIR): NodeJS.ProcessEnv {
 	const env = { ...process.env };
 	if (claudeConfigDir?.trim()) env.CLAUDE_CONFIG_DIR = claudeConfigDir.trim();

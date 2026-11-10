@@ -11,7 +11,7 @@
 //     and shows one short notice;
 //   - a query that failed on a usage limit before any of its reply reached Pi
 //     is sent again once when the folder's login has changed since that query
-//     started (query-run.ts requestRotation);
+//     started (query-run.ts requestLoginRetry);
 //   - a conversation resumes in the same folder as before. Claude Code keeps
 //     sessions per folder, not per account; only the prompt cache, which
 //     belongs to one account, misses once.
@@ -40,7 +40,7 @@ function seenLogins(): Map<string, string> {
 	return seen;
 }
 
-/** The CLAUDE_CONFIG_DIR an unmanaged child runs with: the process's, or
+/** The CLAUDE_CONFIG_DIR the child runs with: the process's, or
  *  undefined for the default folder. */
 export function defaultLoginConfigDir(env: NodeJS.ProcessEnv = process.env): string | undefined {
 	return env.CLAUDE_CONFIG_DIR?.trim() || undefined;

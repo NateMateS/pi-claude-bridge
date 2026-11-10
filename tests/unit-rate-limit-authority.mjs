@@ -6,7 +6,7 @@
 // installed (PI_GLOBAL_AI_DIR, else Homebrew's global Pi), for the Pi the
 // owner runs. A rejection the attempt recovers from (Claude Code's own
 // fallback model answering) completes normally; that is covered in
-// unit-account-rotation-stream.mjs.
+// unit-request-failures.mjs.
 import "./lib/debug-env.mjs";
 
 import assert from "node:assert/strict";

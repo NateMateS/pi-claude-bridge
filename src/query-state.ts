@@ -97,8 +97,8 @@ export class QueryContext {
 	 *  (stream-idle-watchdog.ts) and consumeQuery gives it a short settle
 	 *  grace to end the query. Reset when consumeQuery starts a query. */
 	resultSeen = false;
-	/** A rejected rate_limit_event of the SDK query being consumed, on a
-	 *  route with no account router. A successful result clears it; a failure
+	/** A rejected rate_limit_event of the SDK query being consumed. A
+	 *  successful result clears it; a failure
 	 *  of the attempt is reported as that limit
 	 *  (consume-query.ts rejectedLimitFailureMessage). Reset when consumeQuery
 	 *  starts a query. */
@@ -263,10 +263,10 @@ export class QueryContext {
 	runSignals(): Set<AbortSignal> {
 		return new Set(this.abortSignals.keys());
 	}
-	// Once visible text/thinking, a complete tool call, or a child-executed
-	// connector/foreign-MCP dispatch reaches Pi, the request must never be
-	// replayed on another account (duplicate side effects). Query-scoped, not per-turn:
-	// resetTurnState must not clear it.
+	// A child-executed connector or foreign-MCP dispatch happened: the request
+	// must never be sent again (duplicate side effects), and a result after a
+	// failure counts as recovered. Query-scoped, not per-turn: resetTurnState
+	// must not clear it.
 	committedOutput = false;
 	/** The account this query's child reported for its default login folder
 	 *  (claude-login.ts). Query-scoped like committedOutput. */
@@ -352,10 +352,10 @@ export class QueryContext {
 	 *  guessing. */
 	childSessionId: string | undefined;
 	/** The Claude Code session this query runs in, as the bridge started it:
-	 *  the id it resumes or chose, its cwd and account. A fork request copies
+	 *  the id it resumes or chose, and its cwd. A fork request copies
 	 *  from it while the lane's first query runs, before the lane has a record
 	 *  (index.ts openSessionFork). */
-	claudeSession: { sessionId: string; cwd: string; accountProfileId?: string; claudeConfigDir?: string } | undefined;
+	claudeSession: { sessionId: string; cwd: string } | undefined;
 	/** Anthropic content-block indexes of the current assistant message that carry
 	 *  a child-executed tool_use. Scoped to one message: cleared at message_start,
 	 *  and an index is released as soon as another block starts there. */
@@ -589,11 +589,11 @@ export class QueryContext {
 	noteChildExecutedToolCall(id: string | undefined, rawName: string, streamIndex?: number): void {
 		if (isConnectorTool(rawName)) {
 			// A connector call is an account-visible side effect the child may run
-			// before any Pi-visible event; crossing it permanently forbids account
-			// replay even when the result or a later text delta never arrives.
+			// before any Pi-visible event; crossing it permanently forbids a
+			// resend even when the result or a later text delta never arrives.
 			// Child-internal built-ins (ToolSearch et al.) are pure plumbing and
-			// deliberately do NOT commit — an early ToolSearch must not make the
-			// whole turn non-rotatable.
+			// deliberately do NOT commit — an early ToolSearch must not rule out
+			// a resend.
 			this.markOutputCommitted();
 		}
 		if (id && isConnectorTool(rawName)) {
@@ -892,7 +892,7 @@ export function sessionQueryContexts(sessionId: string): QueryContext[] {
 }
 
 /** Whether lane `laneId` is still in use: a query in it is running (the
- *  original one, or a restart or account retry that replaced it), a fresh
+ *  original one, or a restart or resend that replaced it), a fresh
  *  request waits for its forked rebuild before starting one
  *  (QueryContext.forkSyncPending), or its ended query holds a terminal
  *  failure for a tool-result callback that has not arrived yet

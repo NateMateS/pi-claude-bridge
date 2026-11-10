@@ -93,8 +93,8 @@ export function connectorServerNamespace(connectorName: string): string {
 
 // Candidate credential files, in precedence order. When CLAUDE_CONFIG_DIR is
 // set, only that root is probed: falling through to `~/.claude`/$HOME would
-// borrow the default account's token for a profile whose own credentials are
-// missing (see the token-scoping note above). Both file names are probed under
+// borrow the default folder's token for a login folder whose own credentials
+// are missing (see the token-scoping note above). Both file names are probed under
 // each root because the token and the org UUID do not reliably share a file.
 export function credentialCandidatePaths(env: NodeJS.ProcessEnv = process.env): string[] {
 	const roots: string[] = [];

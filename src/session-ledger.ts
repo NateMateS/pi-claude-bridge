@@ -3,7 +3,7 @@
 // (bridge-state.ts SessionState) names one Claude session per lane at a time;
 // the ledger keeps the ones that drop out of it, so they are retired
 // (session-retirement.ts) instead of forgotten: a session a rebuild rotated
-// or replaced, one whose record a failure dropped, an attempt an account retry
+// or replaced, one whose record a failure dropped, an attempt a resend
 // replaced, a foreign one-shot's, an ephemeral lane's.
 //
 // A record registers its session (setSharedSession), and so does a fresh
@@ -62,8 +62,8 @@ function ledger(): SessionLedgerV1 {
 }
 
 /** Records Claude session `sessionId` as the current lane's, unless the
- *  ledger already holds it. `claudeDir` is the record's (undefined for the
- *  default profile). `creating`: a query that resumes nothing starts it under
+ *  ledger already holds it. `claudeDir` is the folder it lives in
+ *  (undefined: CLAUDE_CONFIG_DIR's). `creating`: a query that resumes nothing starts it under
  *  this id, and calls sessionCreated once it has closed. */
 export function ownSession(sessionId: string, cwd: string, claudeDir: string | undefined, opts: { restored?: boolean; creating?: boolean } = {}): OwnedSession {
 	const { sessions } = ledger();

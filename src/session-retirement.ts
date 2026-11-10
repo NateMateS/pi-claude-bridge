@@ -8,8 +8,7 @@
 //   flushing it.
 // - When a query closes, every session of its lane that no record holds any
 //   more is retired (retireUnheldSessions): one whose record a failure
-//   dropped, an attempt an account retry replaced, a foreign one-shot's, one
-//   another account's rebuild replaced.
+//   dropped, an attempt a resend replaced, a foreign one-shot's.
 // - An ephemeral lane's sessions go when the lane is released
 //   (retireLaneSessions).
 // - A Pi session's end retires its lane's sessions (endPiSessionLane): all of

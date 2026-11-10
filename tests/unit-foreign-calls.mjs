@@ -31,7 +31,6 @@ import * as sessionPersistence from "../src/session-persistence.ts";
 // without fork lanes (the fail-before proof runs it on the parent commit).
 const forkLaneCount = () => queryState.__testForkLaneCount?.() ?? 0;
 import { runInRequestLane } from "../src/request-lane.ts";
-import { __testSetAccountRouter } from "../src/account-pool.ts";
 import { connectMcpClient, tick, useClaudeDirTestEnv, waitFor } from "./lib/stream-harness.mjs";
 import { model } from "./lib/model.mjs";
 
@@ -847,79 +846,13 @@ describe("a foreign query's held failure when no callback ever comes", () => {
 
 // --- A lane lives as long as the query that owns it ---
 //
-// An account retry or a restart replaces a query inside its lane, and the
+// A restart or a resend replaces a query inside its lane, and the
 // failed attempt forwards the replacement's Pi stream. That stream ends at a
 // tool-use turn while the replacement query keeps waiting for the result, so
 // the forwarding attempt finishing must not release the lane: the genuine
 // tool-result callback has to find the replacement query there.
 
-/** An account router with profiles `a` and `b`: an attempt that excluded `a`
- *  gets `b`. */
-function installTwoAccountRouter() {
-	__testSetAccountRouter({
-		acquire({ excludedProfileIds = [] }) {
-			const id = excludedProfileIds.includes("a") ? "b" : "a";
-			return { profileId: id, label: id };
-		},
-		recordIdentity() {}, recordUsage() {},
-		recordRateLimit() { return Date.now() + 60_000; },
-		recordFailure() {}, recordSuccess() {}, current() {},
-	});
-	return () => __testSetAccountRouter(undefined);
-}
-
 describe("a replacement query keeps its lane until it ends", () => {
-	it("a foreign request's account retry that hands Pi a tool call still gets that call's result", BOUNDED, async () => {
-		let attempts = 0;
-		const observed = installFakeClaudeCode((prompt) => {
-			if (prompt === PARENT_PROMPT) return async function* ({ tools, text }) {
-				yield* tools([{ id: "parent-call", tool: SLOW.name, args: { id: "parent" } }]);
-				yield* text("parent done");
-				yield { type: "result", subtype: "success" };
-			};
-			if (prompt === "FOREIGN") {
-				attempts += 1;
-				// Account a: rate-limited before any output, so the request rotates.
-				if (attempts === 1) return async function* () {
-					yield { type: "result", subtype: "error_during_execution", errors: ["API Error: 429 rate limit exceeded"] };
-				};
-				return async function* ({ tools, text }) {
-					yield* tools([{ id: "foreign-call", tool: SLOW.name, args: { id: "foreign" } }]);
-					yield* text("foreign done");
-					yield { type: "result", subtype: "success" };
-				};
-			}
-		});
-		const run = new AbortController();
-		const parent = [systemMessage("parent", [SLOW]), user(PARENT_PROMPT)];
-		const parentFirst = await collect(streamClaudeAgentSdk(model, { messages: parent }, { sessionId: "MAIN", signal: run.signal }));
-		await tick(10);
-		const baseline = { query: __testQueryLaneCount(), shared: __testSharedSessionLaneCount() };
-		const removeRouter = installTwoAccountRouter();
-		try {
-			const foreign = [systemMessage("foreign", [SLOW]), user("FOREIGN")];
-			const first = await collect(streamClaudeAgentSdk(model, { messages: foreign }, { sessionId: "MAIN", signal: run.signal }));
-			assert.deepEqual(lastEvent(first), ["done", "toolUse"], "the retry on account b handed Pi its tool call");
-			assert.equal(attempts, 2);
-			// Let the failed attempt's pipeline finish forwarding and clean up.
-			await tick(30);
-			const laneHeld = forkLaneCount() === 1;
-			const done = await collect(streamClaudeAgentSdk(model, { messages: [...foreign, first.at(-1).message, toolResult("foreign-call")] }, { sessionId: "MAIN", signal: run.signal }));
-			assert.deepEqual(lastEvent(done), ["done", "stop"]);
-			assert.equal(textOf(done), "foreign done", "the retried query received the result and answered");
-			assert.deepEqual(observed.queries.at(-1).results, { "foreign-call": "result foreign-call" });
-			assert.ok(laneHeld, "the retry's lane was still there while its query waited on the tool");
-		} finally {
-			removeRouter();
-		}
-		await tick(30);
-		assert.equal(__testQueryLaneCount(), baseline.query, "the retry's lane is released once its query ends");
-		assert.equal(__testSharedSessionLaneCount(), baseline.shared);
-		assert.equal(forkLaneCount(), 0);
-		const parentDone = await collect(streamClaudeAgentSdk(model, { messages: [...parent, parentFirst.at(-1).message, toolResult("parent-call")] }, { sessionId: "MAIN", signal: run.signal }));
-		assert.equal(textOf(parentDone), "parent done", "the parent completes untouched");
-	});
-
 	it("a cacheRetention:none lane's restart that hands Pi a tool call still gets that call's result", BOUNDED, async () => {
 		// Pi replaces the history while the query waits on a tool; the callback
 		// restarts the query on the new history, and the restarted query asks
@@ -1067,39 +1000,6 @@ describe("a request that throws before its query exists releases its lane", () =
 		assert.deepEqual(parentState("MAIN"), before, "the parent is untouched");
 		const done = await collect(streamClaudeAgentSdk(model, { messages: [...parent, first.at(-1).message, toolResult("parent-call")] }, { sessionId: "MAIN" }));
 		assert.equal(textOf(done), "parent done", "the parent completes");
-	});
-
-	it("guard: a foreign account retry whose SDK construction throws surfaces the error and releases its fork", BOUNDED, async () => {
-		// The retry re-enters inside the failed attempt's pipeline, so its
-		// throw ends in that pipeline's error path and final release.
-		let foreignAttempts = 0;
-		const boom = new Error("spawn claude ENOENT on account b");
-		installFakeClaudeCode(
-			(prompt) => {
-				if (prompt === PARENT_PROMPT) return parkedParentScript;
-				if (prompt === "FOREIGN") return async function* () {
-					yield { type: "result", subtype: "error_during_execution", errors: ["API Error: 429 rate limit exceeded"] };
-				};
-			},
-			{ construct: (index) => { if (index > 0 && ++foreignAttempts === 2) throw boom; } },
-		);
-		const parent = [systemMessage("parent", [SLOW]), user(PARENT_PROMPT)];
-		const first = await collect(streamClaudeAgentSdk(model, { messages: parent }, { sessionId: "MAIN" }));
-		await tick(10);
-		const baseline = laneCounts();
-		const removeRouter = installTwoAccountRouter();
-		try {
-			const events = await collect(streamClaudeAgentSdk(model, { messages: [systemMessage("foreign"), user("FOREIGN")] }, { sessionId: "MAIN" }));
-			assert.deepEqual(lastEvent(events), ["error", "error"]);
-			assert.equal(events.at(-1).error.errorMessage, boom.message);
-			assert.equal(foreignAttempts, 2);
-		} finally {
-			removeRouter();
-		}
-		await tick(30);
-		assert.deepEqual(laneCounts(), baseline, "the retried fork is released");
-		const done = await collect(streamClaudeAgentSdk(model, { messages: [...parent, first.at(-1).message, toolResult("parent-call")] }, { sessionId: "MAIN" }));
-		assert.equal(textOf(done), "parent done");
 	});
 });
 

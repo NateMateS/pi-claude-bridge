@@ -74,11 +74,11 @@ export interface Config {
 		 */
 		connectorWriteMode?: ConnectorWriteMode;
 		/**
-		 * Let an unmanaged Claude Code child inherit ANTHROPIC_BASE_URL,
-		 * ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN from the environment, for
-		 * an intentional gateway or API-key setup. Off by default, and ignored
-		 * for managed account profiles. Resolved from USER-scope config only
-		 * (see USER_SCOPE_ONLY_PROVIDER_KEYS).
+		 * Let the Claude Code child inherit ANTHROPIC_BASE_URL,
+		 * ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN from the environment and
+		 * its user settings, for an intentional gateway or API-key setup. Off
+		 * by default. Resolved from USER-scope config only (see
+		 * USER_SCOPE_ONLY_PROVIDER_KEYS).
 		 */
 		inheritAnthropicEnv?: boolean;
 		/**
@@ -88,32 +88,8 @@ export interface Config {
 		 * only (see USER_SCOPE_ONLY_PROVIDER_KEYS).
 		 */
 		allowUsageCredits?: boolean;
-		/**
-		 * Claude subscription accounts to switch between. Each is a Claude Code
-		 * login folder (`CLAUDE_CONFIG_DIR`). A conversation stays on its
-		 * account until that account hits a limit or fails, or the conversation
-		 * sits idle past the prompt cache's hour; then `accountMode` picks again
-		 * (src/account-pool.ts).
-		 * Resolved from USER-scope config only: a project could otherwise point
-		 * requests at another login.
-		 */
-		accounts?: ConfiguredAccount[];
-		/**
-		 * How a conversation picks among `accounts`. "balanced" (default): the
-		 * ready account with the most plan usage left, as Claude Code last
-		 * reported it. "primary-first": the first ready account in list order.
-		 * Resolved from USER-scope config only, like `accounts`.
-		 */
-		accountMode?: AccountMode;
 	};
 }
-
-export interface ConfiguredAccount {
-	name: string;
-	configDir: string;
-}
-
-export type AccountMode = "balanced" | "primary-first";
 
 type SettingsRecord = Record<string, unknown>;
 
@@ -341,7 +317,20 @@ function tryParseJson(path: string): Partial<Config> {
 // resolve from USER scope and the env vars only, mirroring the
 // settingSourcesForQuery rationale — whoever writes user scope already owns
 // the process.
-const USER_SCOPE_ONLY_PROVIDER_KEYS = ["enableConnectors", "connectorWriteMode", "inheritAnthropicEnv", "allowUsageCredits", "accounts", "accountMode"] as const;
+const USER_SCOPE_ONLY_PROVIDER_KEYS = ["enableConnectors", "connectorWriteMode", "inheritAnthropicEnv", "allowUsageCredits"] as const;
+
+// Keys of the built-in account switching the bridge no longer has. A config
+// that still sets one is ignored there, and the user is told once
+// (retiredAccountKeys, index.ts): magpie or another outside switcher moves
+// the one Claude login between accounts now (claude-login.ts).
+const RETIRED_ACCOUNT_KEYS = ["accounts", "accountMode"] as const;
+
+/** The retired account keys the user claude-bridge.json still sets, as
+ *  `provider.<key>`. A project's file never set them (user scope only). */
+export function retiredAccountKeys(): string[] {
+	const provider = asRecord(asRecord(tryParseJson(join(piUserDir(), "claude-bridge.json")))?.provider);
+	return provider ? RETIRED_ACCOUNT_KEYS.filter((key) => provider[key] !== undefined).map((key) => `provider.${key}`) : [];
+}
 
 function stripUserScopeOnlyProviderKeys(config: Partial<Config>): Partial<Config> {
 	if (!config.provider) return config;
@@ -427,29 +416,8 @@ function normalizeProviderConfig(provider: Config["provider"] | undefined): Conf
 	if (connectorWriteMode) out.connectorWriteMode = connectorWriteMode;
 	else delete out.connectorWriteMode;
 	if (typeof raw.inheritAnthropicEnv !== "boolean") delete out.inheritAnthropicEnv;
-	const accounts = normalizeAccounts(raw.accounts);
-	if (accounts) out.accounts = accounts;
-	else delete out.accounts;
-	if (raw.accountMode !== "balanced" && raw.accountMode !== "primary-first") delete out.accountMode;
+	for (const key of RETIRED_ACCOUNT_KEYS) delete (out as SettingsRecord)[key];
 	return out;
-}
-
-/** `provider.accounts` with blank, nameless or duplicate entries dropped and
- *  `~` expanded; undefined when none is left. */
-function normalizeAccounts(value: unknown): ConfiguredAccount[] | undefined {
-	if (!Array.isArray(value)) return undefined;
-	const accounts: ConfiguredAccount[] = [];
-	for (const entry of value) {
-		const raw = asRecord(entry);
-		const name = raw ? stringFrom(raw, "name") : undefined;
-		const dir = raw ? stringFrom(raw, "configDir") : undefined;
-		if (!name || !dir || accounts.some((account) => account.name === name)) {
-			debug(`config: ignoring provider.accounts entry ${JSON.stringify(entry)}`);
-			continue;
-		}
-		accounts.push({ name, configDir: resolve(expandHome(dir)) });
-	}
-	return accounts.length > 0 ? accounts : undefined;
 }
 
 function configFile(path: string): Partial<Config> {
