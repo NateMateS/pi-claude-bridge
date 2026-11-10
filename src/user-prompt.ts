@@ -86,8 +86,12 @@ export function extractUserPrompt(messages: Context["messages"], notes?: SystemN
 /** Whether a user message's text comes in pieces: two or more text blocks
  *  that hold more than whitespace. A caller split it on purpose (a shared
  *  opening, then a task of its own), and only separate blocks let Anthropic
- *  find a cache entry that ends at the opening, written by a request whose
- *  prompt was that opening alone. */
+ *  find a cache entry that ends at the opening. That entry must be written by
+ *  a request that marks the opening and sends more after it: on Opus, Sonnet
+ *  and Haiku 5.x Claude Code marks only a system message it sends after the
+ *  user's text, so a request whose prompt is the opening alone writes an
+ *  entry that ends with the whole message, which nothing reads. The sibling
+ *  warm-up does that (query-run.ts::WARMUP_TAIL). */
 function splitText(content: unknown): boolean {
 	if (!Array.isArray(content)) return false;
 	let pieces = 0;

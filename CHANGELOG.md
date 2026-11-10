@@ -32,6 +32,12 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
   - **Before:** finished work was fast-forwarded onto main and pushed, so the night's eleven commits showed up with no PR to say what changed or why.
   - **Now:** AGENTS.md says every change goes through a PR that is squash-merged once CI passes, and a local pre-push hook refuses a direct push to main. Bridge behavior is unchanged.
 
+### Fixed
+
+- **Subagents that share a brief read it from the cache on Opus, Sonnet and Haiku 5.x too.**
+  - **Before:** on 5.x models the warm-up saved nothing. Claude Code moves its cache mark out of the user message there: it sends the environment reminders as a separate message after the user's text and marks only that, so the warm-up's cache entry ended with its whole prompt, and the members, whose brief is followed by their own task, never matched it. Through Claude Code 2.1.322 on Haiku 5.5, three subagents sharing a 20,000-character brief each read only the tools and system prompt (2,276 tokens) and wrote the brief again (6,618); Opus 5.5 sends the same request. Haiku 4.5 was unaffected.
+  - **Now:** the warm-up marks the end of the brief itself and adds a short line after it, so its brief ends inside the message as the members' does. Each member then reads it: 8,402 tokens read and 473 written on Haiku 5.5, 7,534 read and 448 written on Opus 5.5 (17,000-character brief), and Haiku 4.5 as before. The members' own prompts carry no mark, so their later turns are unchanged. The mark's lifetime follows the cache Claude Code uses for the members (five minutes under `FORCE_PROMPT_CACHING_5M`, the value of `CLAUDE_CODE_PROMPT_CACHE_TTL` when that is set, else one hour, which the warm-up asks for through `CLAUDE_CODE_PROMPT_CACHE_TTL` so a `promptCacheTtl` setting cannot shorten Claude Code's own marks there), because Anthropic refuses a one-hour mark after a five-minute one. With `DISABLE_PROMPT_CACHING`, or the per-model switch of the members' model family (`DISABLE_PROMPT_CACHING_HAIKU`, `_SONNET`, `_OPUS`, `_FABLE`, `_MYTHOS`), long prompts no longer wait for a warm-up that could not write anything. A warm-up the API refuses lets the members go unsplit as before, and the debug log now names the status and the field.
+
 ## 2026-11-09
 
 ### Added

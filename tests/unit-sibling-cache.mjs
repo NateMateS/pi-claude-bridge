@@ -77,8 +77,8 @@ const logSize = () => { try { return statSync(process.env.CLAUDE_BRIDGE_DEBUG_PA
 const debugSince = (offset) => readFileSync(process.env.CLAUDE_BRIDGE_DEBUG_PATH, "utf8").slice(offset);
 
 const gated = (...names) => new Map(names.map((name) => [name, deferred()]));
-const start = (sessionId, text, { sys = system(), signal } = {}) =>
-	collect(streamClaudeAgentSdk(model, { messages: [sys, user(text)] }, { sessionId, ...(signal ? { signal } : {}) }));
+const start = (sessionId, text, { sys = system(), signal, cacheRetention } = {}) =>
+	collect(streamClaudeAgentSdk(model, { messages: [sys, user(text)] }, { sessionId, ...(signal ? { signal } : {}), ...(cacheRetention ? { cacheRetention } : {}) }));
 const doneReason = (events) => events.find((event) => event.type === "done")?.reason ?? events.find((event) => event.type === "error")?.reason;
 
 describe("fresh queries started side by side", () => {
@@ -227,14 +227,27 @@ describe("fresh queries started side by side", () => {
 
 // Fresh queries whose first prompts open with the same long text (a shared
 // brief, then each one's own task) wait a short window for each other; then
-// one warm-up query whose prompt is that opening alone goes first, and its
-// first message_start releases them with their prompts split into
-// [opening][own task], so each reads the opening the warm-up wrote. The fake
-// Claude Code names each query by its prompt: "warm-up" for the brief alone,
-// else the prompt's last word.
+// one warm-up query whose prompt is that opening, cache-marked, and a short
+// tail goes first, and its first message_start releases them with their
+// prompts split into [opening][own task], so each reads the opening the
+// warm-up wrote. The fake Claude Code names each query by its prompt:
+// "warm-up" for a brief alone or a prompt with a cache mark, else the
+// prompt's last word.
 const BRIEF = `# Shared brief\n${"Every reviewer reads this paragraph before its own task.\n".repeat(300)}`;
 const OTHER_BRIEF = `# Another brief\n${"An unrelated paragraph that opens a different job.\n".repeat(340)}`;
 const task = (word, brief = BRIEF) => `${brief}Task: ${word}`;
+const API_REFUSAL = "messages.1.content.0.cache_control.ttl: a ttl='1h' cache_control block must not come after a ttl='5m' cache_control block.";
+const HOUR = { type: "ephemeral", ttl: "1h" };
+
+/** A warm-up's prompt: `opening` with the cache mark `mark`, then one more
+ *  text block, so the opening ends inside the message as a member's does. */
+function assertWarmupPrompt(content, opening, mark = HOUR) {
+	assert.ok(Array.isArray(content), "the warm-up's prompt goes as blocks");
+	assert.deepEqual(content[0], { type: "text", text: opening, cache_control: mark }, "it opens with the marked opening");
+	assert.equal(content.length, 2, "and one block after it");
+	assert.equal(content[1].type, "text");
+	assert.ok(content[1].text.trim().length > 0 && !content[1].cache_control, "an unmarked text after the opening");
+}
 
 async function firstPromptContent(prompt) {
 	for await (const message of prompt) return message.message.content;
@@ -244,7 +257,9 @@ async function firstPromptContent(prompt) {
 function installSharingFake({ gates = new Map() } = {}) {
 	const log = [];
 	const queries = [];
-	const name = (text) => text === BRIEF || text === OTHER_BRIEF ? "warm-up" : text.slice(text.lastIndexOf(" ") + 1);
+	const name = (content, text) => text === BRIEF || text === OTHER_BRIEF || (Array.isArray(content) && content.some((block) => block.cache_control))
+		? "warm-up"
+		: text.slice(text.lastIndexOf(" ") + 1);
 	__testSetSdkQueryFactory(({ prompt, options }) => {
 		const entry = { options, content: undefined, label: undefined, stopped: false, at: undefined };
 		queries.push(entry);
@@ -257,11 +272,17 @@ function installSharingFake({ gates = new Map() } = {}) {
 			entry.content = content;
 			entry.at = Date.now();
 			const text = typeof content === "string" ? content : content.map((block) => block.text).join("");
-			const label = entry.label = name(text);
+			const label = entry.label = name(content, text);
 			log.push(`prompt ${label}`);
 			const gate = gates.get(label);
 			const opened = gate ? await Promise.race([gate.promise, stopped.promise]) : "open";
 			if (opened === "throw") throw new Error("Claude Code failed");
+			if (opened === "api400") {
+				// What Claude Code and the SDK report when the API refuses the request.
+				const refusal = `API Error: 400 ${API_REFUSAL}`;
+				yield { type: "result", subtype: "success", is_error: true, result: refusal, session_id: sessionId };
+				throw new Error(`Claude Code returned an error result: ${refusal}`);
+			}
 			if (opened !== "open") return;
 			log.push(`response ${label}`);
 			yield { type: "stream_event", event: { type: "message_start", message: { id: `m-${label}`, model: model.id, usage: { input_tokens: 1 } } } };
@@ -302,10 +323,13 @@ describe("fresh queries whose prompts open with the same long text", () => {
 		assert.deepEqual(fake.log, ["prompt warm-up"], "the members wait for the warm-up");
 		const warmup = fake.query("warm-up");
 		assert.ok(warmup.at - startedAt >= 140, "the warm-up went once the window closed");
-		assert.equal(warmup.content, BRIEF, "the warm-up's prompt is the shared opening alone");
+		assertWarmupPrompt(warmup.content, BRIEF);
 		assert.equal(fake.queries.length, 4, "three members and one warm-up");
 		const member = fake.queries.find((entry) => entry !== warmup);
-		assert.equal(shaping(warmup.options), shaping(member.options), "the warm-up runs with the members' options");
+		const { CLAUDE_CODE_PROMPT_CACHE_TTL: warmupTtl, ...warmupEnv } = warmup.options.env;
+		assert.equal(warmupTtl, "1h", "the warm-up asks Claude Code for one-hour marks, as its own mark is");
+		assert.equal(member.options.env.CLAUDE_CODE_PROMPT_CACHE_TTL, undefined, "a member keeps Claude Code's policy");
+		assert.equal(shaping({ ...warmup.options, env: warmupEnv }), shaping(member.options), "the warm-up runs with the members' options");
 		assert.equal(warmup.options.cwd, member.options.cwd);
 		const sessionIds = new Set(fake.queries.map((entry) => entry.options.sessionId));
 		assert.equal(sessionIds.size, 4, "the warm-up has a Claude session of its own");
@@ -379,7 +403,7 @@ describe("fresh queries whose prompts open with the same long text", () => {
 		const fake = installSharingFake({ gates: gated("warm-up") });
 		const members = [start("lane-1", task("alpha")), start("lane-2", task("other", OTHER_BRIEF)), start("lane-3", task("bravo"))];
 		await waitFor(() => fake.log.includes("prompt warm-up") && fake.log.includes("prompt other"), "the warm-up and the unrelated member delivered");
-		assert.equal(fake.query("warm-up").content, BRIEF, "the opening is the related members' whole brief");
+		assertWarmupPrompt(fake.query("warm-up").content, BRIEF);
 		assert.deepEqual(fake.query("other").content, whole("other", OTHER_BRIEF), "the unrelated member goes unsplit, as the group's leader");
 		fake.gates.get("warm-up").resolve("open");
 		for (const events of await Promise.all(members)) assert.equal(doneReason(events), "stop");
@@ -410,6 +434,76 @@ describe("fresh queries whose prompts open with the same long text", () => {
 		});
 	}
 
+	it("release the members unsplit when the API refuses the warm-up's request, and log the status and the field it names", async () => {
+		const fake = installSharingFake({ gates: gated("warm-up") });
+		const logStart = logSize();
+		const members = [start("lane-1", task("alpha")), start("lane-2", task("bravo"))];
+		await waitFor(() => fake.log.includes("prompt warm-up"), "the warm-up delivered");
+		fake.gates.get("warm-up").resolve("api400");
+		for (const events of await Promise.all(members)) assert.equal(doneReason(events), "stop");
+		assert.deepEqual(fake.query("alpha").content, whole("alpha"));
+		assert.deepEqual(fake.query("bravo").content, whole("bravo"));
+		const lines = debugSince(logStart);
+		assert.match(lines, /warm-up query [0-9a-f]{8} ended with an error result: API status 400, field messages\.1\.content\.0\.cache_control\.ttl\n/);
+		assert.match(lines, /warm-up query [0-9a-f]{8} failed: Error, API status 400, field messages\.1\.content\.0\.cache_control\.ttl\n/);
+		assert.match(lines, /warm-up of group [0-9a-f]{8} ended without a response/);
+		assert.ok(!lines.includes("must not come after"), "nothing else of the API's text");
+	});
+
+	/** Runs `body` with `vars` in the bridge's process environment. */
+	async function withEnv(vars, body) {
+		Object.assign(process.env, vars);
+		try {
+			return await body();
+		} finally {
+			for (const key of Object.keys(vars)) delete process.env[key];
+		}
+	}
+
+	const FIVE_MINUTES = { type: "ephemeral" };
+	// The members here run on Haiku (tests/lib/model.mjs).
+	for (const [what, cacheRetention, inherited, mark, added] of [
+		["the request asks for the five-minute cache", "short", {}, FIVE_MINUTES, {}],
+		["the bridge's process forces it, over a request for the one-hour cache", "long", { FORCE_PROMPT_CACHING_5M: "true" }, FIVE_MINUTES, {}],
+		["CLAUDE_CODE_PROMPT_CACHE_TTL asks for five minutes, over a request for the one-hour cache", "long", { CLAUDE_CODE_PROMPT_CACHE_TTL: "5m" }, FIVE_MINUTES, {}],
+		["CLAUDE_CODE_PROMPT_CACHE_TTL asks for one hour", undefined, { CLAUDE_CODE_PROMPT_CACHE_TTL: " 1h " }, HOUR, {}],
+		["CLAUDE_CODE_PROMPT_CACHE_TTL holds a value Claude Code ignores", undefined, { CLAUDE_CODE_PROMPT_CACHE_TTL: "2h" }, HOUR, { CLAUDE_CODE_PROMPT_CACHE_TTL: "1h" }],
+		["only another model's caching is off", undefined, { DISABLE_PROMPT_CACHING_OPUS: "1" }, HOUR, { CLAUDE_CODE_PROMPT_CACHE_TTL: "1h" }],
+	]) {
+		it(`mark the warm-up's opening for ${mark.ttl ? "one hour" : "five minutes"} when ${what}`, () => withEnv(inherited, async () => {
+			const fake = installSharingFake();
+			const members = [start("lane-1", task("alpha"), { cacheRetention }), start("lane-2", task("bravo"), { cacheRetention })];
+			for (const events of await Promise.all(members)) assert.equal(doneReason(events), "stop");
+			const warmup = fake.query("warm-up");
+			assertWarmupPrompt(warmup.content, BRIEF, mark);
+			assert.deepEqual(warmup.options.env, { ...fake.query("alpha").options.env, ...added }, "the warm-up's child differs from a member's only by the lifetime it asks for");
+			assert.deepEqual(fake.query("alpha").content, split("alpha"));
+			assert.deepEqual(fake.query("bravo").content, split("bravo"));
+		}));
+	}
+
+	for (const [what, vars] of [
+		["prompt caching is off", { DISABLE_PROMPT_CACHING: "1" }],
+		["prompt caching is off for the members' model family", { DISABLE_PROMPT_CACHING_HAIKU: "Yes" }],
+	]) {
+		it(`send long prompts with no window and no warm-up when ${what}`, () => withEnv(vars, async () => {
+			const fake = installSharingFake();
+			const logStart = logSize();
+			const startedAt = Date.now();
+			const events = await Promise.all([start("lane-1", task("alpha"), { cacheRetention: "long" }), start("lane-2", task("bravo"), { cacheRetention: "long" })]);
+			for (const each of events) assert.equal(doneReason(each), "stop");
+			assert.equal(fake.queries.length, 2, "no warm-up");
+			assert.ok(fake.query("alpha").at - startedAt < 140, "the first went at once");
+			// A leader's prompt goes as a string, a held one's as one block.
+			const asBlocks = (content) => typeof content === "string" ? [{ type: "text", text: content }] : content;
+			assert.deepEqual(asBlocks(fake.query("alpha").content), whole("alpha"), "unsplit");
+			assert.deepEqual(asBlocks(fake.query("bravo").content), whole("bravo"), "unsplit");
+			const lines = debugSince(logStart);
+			assert.match(lines, /sibling cache: prompt caching is off for this query, so its opening is not shared/);
+			assert.doesNotMatch(lines, /collect/);
+		}));
+	}
+
 	it("split a member's first text block and keep its image after it, and send a member whose own part starts with a slash unsplit", async () => {
 		const fake = installSharingFake();
 		const image = { type: "image", data: "aW1hZ2U=", mimeType: "image/png" };
@@ -420,7 +514,7 @@ describe("fresh queries whose prompts open with the same long text", () => {
 			start("lane-3", `${BRIEF}/review slashed`),
 		];
 		for (const events of await Promise.all(members)) assert.equal(doneReason(events), "stop");
-		assert.equal(fake.query("warm-up").content, BRIEF);
+		assertWarmupPrompt(fake.query("warm-up").content, BRIEF);
 		assert.deepEqual(fake.query("alpha").content, split("alpha"));
 		assert.deepEqual(fake.query("picture").content, [...split("picture"), { type: "image", source: { type: "base64", media_type: "image/png", data: "aW1hZ2U=" } }], "the image stays after the split text");
 		assert.deepEqual(fake.query("slashed").content, [{ type: "text", text: `${BRIEF}/review slashed` }], "a rest that starts with a slash would make the prompt slash-led");

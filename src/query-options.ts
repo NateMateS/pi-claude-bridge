@@ -121,13 +121,44 @@ export function outboundSystemPrompt(
  *  without this Claude Code wrote them at a subscription's one-hour price.
  *  "short" and "long" are the five-minute and one-hour caches. A request
  *  without it (a session's own turns) keeps Claude Code's policy. A switch the
- *  bridge's process inherits still applies: FORCE_PROMPT_CACHING_5M beats
- *  ENABLE_PROMPT_CACHING_1H, and DISABLE_PROMPT_CACHING beats both. */
+ *  bridge's process inherits, or a setting, still applies. Claude Code 2.1.322
+ *  turns caching off for DISABLE_PROMPT_CACHING, or for a per-model switch
+ *  (DISABLE_PROMPT_CACHING_HAIKU, _SONNET, _OPUS, _FABLE, _MYTHOS) naming the
+ *  request's model. Otherwise it takes the main conversation's lifetime from
+ *  the first of: FORCE_PROMPT_CACHING_5M, CLAUDE_CODE_PROMPT_CACHE_TTL ("5m"
+ *  or "1h"), the `promptCacheTtl` setting, an agent's frontmatter,
+ *  ENABLE_PROMPT_CACHING_1H, its own default (one hour on a subscription
+ *  within its limits). So "long" yields to a setting of "5m". */
 export function cacheRetentionEnv(retention: CacheRetention | undefined): Record<string, string> {
 	if (retention === "none") return { DISABLE_PROMPT_CACHING: "1" };
 	if (retention === "short") return { FORCE_PROMPT_CACHING_5M: "1" };
 	if (retention === "long") return { ENABLE_PROMPT_CACHING_1H: "1" };
 	return {};
+}
+
+/** How a warm-up (sibling-cache.ts) of `model` marks the opening it writes,
+ *  read from the child environment it shares with its members: the request's
+ *  cacheRetention switch and those the bridge's process inherits, in Claude
+ *  Code's order (cacheRetentionEnv). Anthropic refuses a request whose
+ *  one-hour mark comes after a five-minute one, so the opening's mark takes
+ *  the lifetime of Claude Code's own marks around it. Caching off, by
+ *  DISABLE_PROMPT_CACHING or the per-model switch of the model's family: no
+ *  warm-up (null). (Claude Code applies the Haiku, Sonnet and Opus switches
+ *  only to its default model of that name, so a switch can cost a warm-up
+ *  that would have been read, never one refused.) FORCE_PROMPT_CACHING_5M: a
+ *  five-minute mark. CLAUDE_CODE_PROMPT_CACHE_TTL of "5m" or "1h": that.
+ *  Otherwise a one-hour mark, with CLAUDE_CODE_PROMPT_CACHE_TTL=1h in the
+ *  warm-up's child (never a member's), which outranks a `promptCacheTtl`
+ *  setting, so Claude Code's own marks there are one hour too. */
+export function warmupCacheMark(env: Record<string, string | undefined> | undefined, model: string): { ttl: "5m" | "1h"; env: Record<string, string> } | null {
+	// Claude Code's reading of a switch: these values, any case, trimmed.
+	const on = (key: string): boolean => ["1", "true", "yes", "on"].includes((env?.[key] ?? "").trim().toLowerCase());
+	const family = /\b(haiku|sonnet|opus|fable|mythos)\b/.exec(model.toLowerCase())?.[1];
+	if (on("DISABLE_PROMPT_CACHING") || (family && on(`DISABLE_PROMPT_CACHING_${family.toUpperCase()}`))) return null;
+	if (on("FORCE_PROMPT_CACHING_5M")) return { ttl: "5m", env: {} };
+	const ttl = env?.CLAUDE_CODE_PROMPT_CACHE_TTL?.trim();
+	if (ttl === "5m" || ttl === "1h") return { ttl, env: {} };
+	return { ttl: "1h", env: { CLAUDE_CODE_PROMPT_CACHE_TTL: "1h" } };
 }
 
 export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): BuiltClaudeQueryOptions {

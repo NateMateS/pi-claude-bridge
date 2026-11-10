@@ -44,7 +44,7 @@ import { markAuthoritativeManifest } from "./tool-mapping.ts";
 import { ABORTED_MESSAGE, endStreamForFailure, finalizeCurrentStream, markContinuationStart, retractMessages, terminalMessage, updateTurnResponseModel, type FailureEnding } from "./assistant-stream.ts";
 import { classifyClaudeFailure } from "./claude-failure.ts";
 import { consumeQuery, emitRateLimitEvent, rejectedLimitFailureMessage, type ClaudeAttemptFailure } from "./consume-query.ts";
-import { buildClaudeQueryOptions } from "./query-options.ts";
+import { buildClaudeQueryOptions, warmupCacheMark } from "./query-options.ts";
 import { sdkQuery as startSdkQuery } from "./sdk-query.ts";
 import { runInRequestLane } from "./request-lane.ts";
 import { systemPromptOrigin } from "./pi-sessions.ts";
@@ -133,7 +133,7 @@ function shareableText(text: string, blocks: ContentBlockParam[] | null): string
 
 /** The prompt as blocks with its shareable text split into [opening][rest],
  *  so a cache entry that ends at the opening, written by a warm-up whose
- *  prompt was the opening alone, is found at that block boundary. The joined
+ *  prompt marked it there, is found at that block boundary. The joined
  *  text is unchanged. The prompt as it is (null: its own form) when nothing
  *  of that text follows the opening, which then already ends a block, or when
  *  it does not start with the opening. Also as it is when the rest starts
@@ -174,20 +174,42 @@ const WARMUP_TOOL_RESULT: McpResult = { content: [{ type: "text", text: "Claude 
 
 const WARMUP_ABANDONED = Symbol("warm-up abandoned");
 
+/** What follows the opening in a warm-up's prompt. On Claude Opus, Sonnet
+ *  and Haiku 5.x, Claude Code sends the environment reminders as a system
+ *  message after the user's text and marks only that message, and the cache
+ *  entry it writes ends with the user's message. An opening that ends the
+ *  message is not a prefix of a member's opening followed by its own task
+ *  (Claude Code 2.1.322: members read only the tools and system prompt, even
+ *  with the same mark on their opening). So the warm-up's opening is marked
+ *  and followed by this, as a member's is by its task. Nothing reads it: the
+ *  warm-up is cut off when its response starts. */
+const WARMUP_TAIL = "Reply with OK.";
+
+/** Why a warm-up failed, for the debug log: the HTTP status of an API error
+ *  and the request field it names (a cache mark the API refused, say), never
+ *  the rest of its text. */
+function warmupFailure(text: string): string {
+	const status = /\bAPI Error: (\d{3})\b/.exec(text)?.[1];
+	const field = /\b[\w.]*cache_control[\w.]*/.exec(text)?.[0];
+	return [status && `API status ${status}`, field && `field ${field}`].filter(Boolean).join(", ") || "no API status";
+}
+
 /** How a fresh query's group starts a warm-up with this query's options
- *  (sibling-cache.ts): a query of its own whose prompt is the shared opening
- *  alone, so its request equals the members' up to the end of that opening.
- *  Everything that shapes the request before the prompt is this query's
+ *  (sibling-cache.ts): a query of its own whose prompt is the shared opening,
+ *  with a cache mark of `mark`'s lifetime, then WARMUP_TAIL, so its request
+ *  equals the members' up to the end of that opening and writes a cache entry
+ *  that ends there. Its child also gets `mark.env`. Everything else that
+ *  shapes the request before the prompt is this query's
  *  (the group key compares exactly that): the same cwd, which Claude Code
- *  writes into the system prompt and the environment reminder ahead of the
- *  user's text, model, effort, system prompt, child environment and
+ *  writes into the system prompt and the environment reminder, model,
+ *  effort, system prompt, child environment and
  *  settings, and the same tools, served by a server of its own. It runs in
  *  this query's lane under a new Claude session id, which the ledger holds
  *  from before its child starts and which is retired, like any session no
  *  record holds, once it closed; the retirement journal has it from the
  *  start, so a later process deletes it if this one dies first. It never
  *  touches a Pi stream, a session record or a marker. */
-function warmupLauncher(queryOptions: QueryRun["queryOptions"], mcpTools: FreshQuery["mcpTools"], cwd: string, laneId: string | undefined): WarmupLauncher {
+function warmupLauncher(queryOptions: QueryRun["queryOptions"], mcpTools: FreshQuery["mcpTools"], cwd: string, laneId: string | undefined, mark: NonNullable<ReturnType<typeof warmupCacheMark>>): WarmupLauncher {
 	return (opening, { responded, ended }) => runInRequestLane(laneId, () => {
 		const sessionId = randomUUID();
 		const servedTools = mcpTools.length > 0 ? new ServedToolServer(MCP_SERVER_NAME, mcpTools, () => async () => WARMUP_TOOL_RESULT) : null;
@@ -195,7 +217,12 @@ function warmupLauncher(queryOptions: QueryRun["queryOptions"], mcpTools: FreshQ
 		// flagged warm-up just ends (its response has started by then).
 		const { sessionId: _ownSession, mcpServers, onUserDialog: _dialog, supportedDialogKinds: _kinds, ...shaping } = queryOptions;
 		const servers = servedTools ? { ...mcpServers, [MCP_SERVER_NAME]: servedTools.config } : mcpServers;
-		const options = { ...shaping, ...(servers ? { mcpServers: servers } : {}), sessionId, ...makeCliDebugOptions("warmup") };
+		const env = { ...(shaping.env ?? process.env), ...mark.env };
+		const options = { ...shaping, env, ...(servers ? { mcpServers: servers } : {}), sessionId, ...makeCliDebugOptions("warmup") };
+		const prompt: ContentBlockParam[] = [
+			{ type: "text", text: opening, cache_control: mark.ttl === "1h" ? { type: "ephemeral", ttl: "1h" } : { type: "ephemeral" } },
+			{ type: "text", text: WARMUP_TAIL },
+		];
 		const entry = ownSession(sessionId, cwd, undefined, { creating: true });
 		if (!entry.journal && journalSession(sessionId, entry)) entry.journal = "created";
 		const closed = noteQueryRunning();
@@ -206,12 +233,12 @@ function warmupLauncher(queryOptions: QueryRun["queryOptions"], mcpTools: FreshQ
 		};
 		let sdkQuery: ReturnType<typeof startSdkQuery>;
 		try {
-			sdkQuery = startSdkQuery({ prompt: queryPrompt(opening, null), options });
+			sdkQuery = startSdkQuery({ prompt: queryPrompt(opening, prompt), options });
 		} catch (error) {
 			done();
 			throw error;
 		}
-		debug(`provider: warm-up query, session=${sessionId.slice(0, 8)}`);
+		debug(`provider: warm-up query, session=${sessionId.slice(0, 8)}, opening marked for ${mark.ttl}`);
 		void (async () => {
 			const iterator = sdkQuery[Symbol.asyncIterator]();
 			const abandoned = sdkQueryAbandoned(sdkQuery).then((): typeof WARMUP_ABANDONED => WARMUP_ABANDONED);
@@ -219,14 +246,18 @@ function warmupLauncher(queryOptions: QueryRun["queryOptions"], mcpTools: FreshQ
 				for (;;) {
 					const next = await Promise.race([iterator.next(), abandoned]);
 					if (next === WARMUP_ABANDONED || next.done) break;
-					const message = next.value as { type?: unknown; event?: { type?: unknown; message?: { usage?: Record<string, unknown> } } };
+					const message = next.value as { type?: unknown; is_error?: unknown; result?: unknown; event?: { type?: unknown; message?: { usage?: Record<string, unknown> } } };
+					if (message.type === "result" && message.is_error === true) {
+						debug(`provider: warm-up query ${sessionId.slice(0, 8)} ended with an error result: ${warmupFailure(typeof message.result === "string" ? message.result : "")}`);
+						continue;
+					}
 					if (message.type !== "stream_event" || message.event?.type !== "message_start") continue;
 					const usage = message.event.message?.usage;
 					debug(`provider: warm-up query ${sessionId.slice(0, 8)} responded: cacheWrite=${usage?.cache_creation_input_tokens ?? "?"} cacheRead=${usage?.cache_read_input_tokens ?? "?"} input=${usage?.input_tokens ?? "?"}`);
 					responded();
 				}
 			} catch (error) {
-				debug(`provider: warm-up query ${sessionId.slice(0, 8)} failed: ${parseErrorShape(error)}`);
+				debug(`provider: warm-up query ${sessionId.slice(0, 8)} failed: ${parseErrorShape(error)}, ${warmupFailure(error instanceof Error ? error.message : "")}`);
 			}
 		})().finally(() => runInRequestLane(laneId, () => {
 			closeSdkQuery(sdkQuery);
@@ -443,11 +474,16 @@ class QueryRun {
 		// started just before it has no response yet, so it reads the cache
 		// that sibling writes; a long prompt may wait for a warm-up of the
 		// opening it shares with others and go split there (sibling-cache.ts).
+		// With prompt caching off a warm-up writes nothing, so its prompt never
+		// waits for one.
 		let sibling: SiblingParticipant | null = null;
 		if (this.takesPartAsSibling()) {
 			const shareable = shareableText(promptText, promptBlocks);
-			const share = shareable !== undefined && shareable.length >= SHARE_MIN_CHARS
-				? { text: shareable, launchWarmup: warmupLauncher(this.queryOptions, mcpTools, cwd, laneId) }
+			const long = shareable !== undefined && shareable.length >= SHARE_MIN_CHARS;
+			const mark = warmupCacheMark(this.queryOptions.env, this.queryOptions.model ?? model.id);
+			if (long && !mark) debug("sibling cache: prompt caching is off for this query, so its opening is not shared");
+			const share = long && mark
+				? { text: shareable, launchWarmup: warmupLauncher(this.queryOptions, mcpTools, cwd, laneId, mark) }
 				: undefined;
 			sibling = joinSiblingGroup(siblingGroupKey(siblingKeyParts(this.queryOptions, mcpTools)), share);
 		}

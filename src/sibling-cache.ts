@@ -16,7 +16,8 @@
 // share (SHARE_MIN_CHARS) waits a short window for others of its group
 // instead of leading. When the window closes, the members that share a long
 // enough opening form a cluster, and the cluster sends one warm-up query whose
-// prompt is that opening alone; its first `message_start` releases the
+// prompt is that opening, cache-marked, and a short tail; its first
+// `message_start` releases the
 // members with their prompts split into [opening][own rest], and they read the
 // opening from the cache it wrote. The warm-up leads the group as a leader
 // would, and is cut off once its response started. A later participant whose
@@ -71,8 +72,8 @@ export interface PromptRelease {
 	opening?: string;
 }
 
-/** Starts a warm-up query whose prompt is `opening` alone, with the options of
- *  the query that offers it. It calls `responded` at the query's first
+/** Starts a warm-up query whose prompt opens with `opening`, with the options
+ *  of the query that offers it. It calls `responded` at the query's first
  *  `message_start` and `ended` once the query has ended, either way; `stop`
  *  cuts it off without waiting on its child. */
 export type WarmupLauncher = (opening: string, events: { responded(): void; ended(): void }) => { stop(): void };
