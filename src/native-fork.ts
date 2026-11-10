@@ -147,12 +147,15 @@ function sameContent(native: unknown, candidates: unknown[]): boolean {
 
 /** Pi user messages as the bridge sends them as one query's prompt
  *  (user-prompt.ts, as query-run.ts QueryRun.start calls it), with the notes
- *  for the system messages among them when it sent those. */
-function promptForm(messages: PiMessage[], notes?: SystemNotes): unknown {
-	const blocks = messages.some((message) => Array.isArray(message.content) && (message.content as unknown[]).some((block) => isObject(block) && block.type === "image"))
-		? extractUserPromptBlocks(messages, notes)
-		: null;
-	return blocks ?? extractUserPrompt(messages, notes);
+ *  for the system messages among them when it sent those. A prompt without
+ *  an image that goes as blocks, because a message's text comes in pieces,
+ *  went as one string before 2026-11-10, and a transcript written then holds
+ *  that string: both forms match. */
+function promptForms(messages: PiMessage[], notes?: SystemNotes): unknown[] {
+	const blocks = extractUserPromptBlocks(messages, notes);
+	const text = extractUserPrompt(messages, notes);
+	if (!blocks) return [text];
+	return blocks.some((block) => block.type === "image") ? [blocks] : [blocks, text];
 }
 
 /** A failed result's text as Claude Code stores it (`fu` in claude 2.1.308):
@@ -296,7 +299,7 @@ function placedLike(stored: unknown, form: unknown, transcriptPath: string): [un
 // A prompt either came from Claude Code's query (the prompt form) or from an
 // earlier rebuild's import (the import form).
 function promptMatches(record: TranscriptRecord, message: PiMessage): boolean {
-	return sameContent(recordMessage(record).content, [promptForm([message]), userMessageToAnthropic(message).content]);
+	return sameContent(recordMessage(record).content, [...promptForms([message]), userMessageToAnthropic(message).content]);
 }
 
 // Claude Code stores a successful MCP result as its content blocks and a
@@ -545,7 +548,7 @@ export function planNativePrefix(
 			if (message.role === "system") continue;
 			if (message.role !== "user") break;
 			run.push(message);
-			if (sameContent(prompt, [promptForm(run)])) return index + 1;
+			if (sameContent(prompt, promptForms(run))) return index + 1;
 		}
 		return undefined;
 	};
@@ -592,7 +595,7 @@ export function planNativePrefix(
 		const run = priors.slice(index, end);
 		const noted = notes !== undefined && run.some((message) => notes.has(message));
 		if (run.filter((message) => message.role !== "system").length < (noted ? 1 : 2) || end === priors.length) return undefined;
-		if (!sameContent(content, noted ? [promptForm(run, notes), promptForm(run)] : [promptForm(run)])) return undefined;
+		if (!sameContent(content, noted ? [...promptForms(run, notes), ...promptForms(run)] : promptForms(run))) return undefined;
 		return trailing(at + 1, at, end);
 	};
 

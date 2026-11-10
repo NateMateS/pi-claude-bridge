@@ -397,6 +397,30 @@ describe("a rebuild forks Claude Code's transcript", () => {
 		], "then only Pi's aborted turn");
 	});
 
+	// A Pi message whose text comes in pieces goes to Claude Code as those
+	// pieces; a bridge before 2026-11-10 glued them into one string, and a
+	// transcript it wrote must keep its prefix too.
+	const pieces = [{ type: "text", text: "Shared brief for every reviewer." }, { type: "text", text: "Own task: the risks." }];
+	const glued = pieces.map((block) => block.text).join("\n");
+	for (const [what, prompt2, forked, sent] of [
+		["a message in pieces, sent as its pieces", undefined, 7, pieces],
+		["a message in pieces, sent glued into one string", undefined, 7, glued],
+		["a message in pieces and the next one, sent as blocks", NOTICE_2, 8, [...pieces, { type: "text", text: "\n\n" }, { type: "text", text: NOTICE_2 }]],
+		["a message in pieces and the next one, sent glued into one string", NOTICE_2, 8, `${glued}\n\n${NOTICE_2}`],
+	]) {
+		it(`forks past the prompt of ${what}`, async () => {
+			const old = writeOldTranscript(claudeDir, { prompt2: sent });
+			setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
+
+			const result = await syncSharedSession([...piPriors({ prompt2: [user(pieces), ...(prompt2 ? [prompt2] : [])] }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+
+			assert.equal(result.sync.forked, forked, "Claude Code's prompt record covers Pi's messages");
+			const chain = mainChain(sessionRecords(result.sessionId));
+			const kept = nativeThrough(old.records, old.coveredEnd);
+			assert.deepEqual(chain.slice(0, kept.length).map(rendered), kept.map(rendered), "the prefix carries Claude Code's prompt record as it was");
+		});
+	}
+
 	for (const [what, restart1] of [["restarted on history Pi rewrote", HISTORY_REPLACED_PROMPT], ["that continued a turn Pi retried", FAILED_REPLY_RETRY_PROMPT]]) {
 		it(`forks past the prompt of a query ${what}, which Pi does not hold, with the records Claude Code wrote after it`, async () => {
 			const old = writeOldTranscript(claudeDir, { restart1 });
@@ -592,6 +616,25 @@ describe("a rebuild forks Claude Code's transcript", () => {
 		const kept = nativeThrough(old.records, old.coveredEnd);
 		assert.deepEqual(mainChain(records).slice(0, kept.length).map(rendered), kept.map(rendered));
 	});
+
+	for (const [what, sent] of [
+		["as its pieces", [{ type: "text", text: "steer brief" }, { type: "text", text: "steer task" }]],
+		["glued into one string, as a bridge before 2026-11-10 sent it", "steer brief\nsteer task"],
+	]) {
+		it(`forks past a turn whose steer came in pieces and Claude Code delivered ${what}`, async () => {
+			const old = writeOldTranscript(claudeDir, { parallel: true, steer: { text: sent, under: "chain" } });
+			setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
+			const steer = [{ type: "text", text: "steer brief" }, { type: "text", text: "steer task" }];
+
+			const result = await syncSharedSession([...piPriors({ parallel: true, steer }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+
+			assert.equal(result.sync.forked, 11, "the queued_command is the user message Pi holds after the batch");
+			const records = sessionRecords(result.sessionId);
+			assert.deepEqual(records.filter((record) => JSON.stringify(record).includes("steer task")).map((record) => record.attachment?.type), ["queued_command"], "the steer is in the file once, as Claude Code's record");
+			const kept = nativeThrough(old.records, old.coveredEnd);
+			assert.deepEqual(mainChain(records).slice(0, kept.length).map(rendered), kept.map(rendered));
+		});
+	}
 
 	it("ends the prefix before a steer on the main chain that matches none of Pi's user messages", async () => {
 		const steer = "steer Pi does not hold";

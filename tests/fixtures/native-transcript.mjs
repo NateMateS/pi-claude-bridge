@@ -75,7 +75,8 @@ export function piPriors({ prompt1 = PROMPT_1, command1 = "echo one", result1 = 
  *  queued_command attachment, off the main chain beneath the last call
  *  (`under: "call"`) or beneath the first, off-chain result
  *  (`under: "result"`), or on the chain after the last result, where Claude
- *  Code writes one it delivered (`under: "chain"`). `tiedResult` parents the off-chain result on the
+ *  Code writes one it delivered (`under: "chain"`); its `text` is the
+ *  steer's prompt, a string or content blocks. `tiedResult` parents the off-chain result on the
  *  record before the turn instead, so only its call's id ties it to it.
  *  `thinkingTail` ends every thinking block's text, as Claude often ends one
  *  with "\n\n" that Pi's copy can lack; `signature1` replaces the first
@@ -95,7 +96,8 @@ export function piPriors({ prompt1 = PROMPT_1, command1 = "echo one", result1 = 
  *  `noteResult1` adds that
  *  text after the first tool's output, as a note the bridge sent with it. `prompt2`
  *  replaces the second prompt's text, as when the bridge joined several of
- *  Pi's user messages into it. `failure2` replaces the failed read's stored
+ *  Pi's user messages into it, or its content when it is an array of
+ *  blocks. `failure2` replaces the failed read's stored
  *  text. `restart1` is the prompt a query restarted after the first tool
  *  result sent, which Pi does not hold: the import's synthetic interrupt
  *  record, that prompt, and the attachments Claude Code wrote after it. */
@@ -112,7 +114,7 @@ export function nativeTranscript(sessionId, cwd, { offChainText, parallel = fals
 	};
 	const meta = (record) => records.push({ ...record, sessionId });
 	const reminder = (attachment, text, renderedRole = "system") => chain({ type: "attachment", attachment, rendered: [{ content: `<system-reminder>\n${text}\n</system-reminder>` }], renderedRole });
-	const prompt = (text) => chain({ type: "user", promptId: "prompt-fixture", message: { role: "user", content: [{ type: "text", text }] }, permissionMode: "bypassPermissions", promptSource: "sdk" });
+	const prompt = (text) => chain({ type: "user", promptId: "prompt-fixture", message: { role: "user", content: Array.isArray(text) ? text : [{ type: "text", text }] }, permissionMode: "bypassPermissions", promptSource: "sdk" });
 	const assistant = (id, block, stop) => chain({
 		type: "assistant",
 		requestId: `req_${id}`,
@@ -179,7 +181,7 @@ export function nativeTranscript(sessionId, cwd, { offChainText, parallel = fals
 		const queuedRecord = steer && {
 			type: "attachment", renderedRole: "system",
 			attachment: { type: "queued_command", prompt: steer.text, source_uuid: "00000000-0000-4000-8000-0000000000aa", commandMode: "prompt", timestamp: base().timestamp },
-			rendered: [{ content: `<system-reminder>\nThe user sent a new message while you were working:\n${steer.text}\n</system-reminder>` }],
+			rendered: [{ content: `<system-reminder>\nThe user sent a new message while you were working:\n${Array.isArray(steer.text) ? steer.text.map((block) => block.text).join("") : steer.text}\n</system-reminder>` }],
 		};
 		const queued = (parentUuid) => sibling({ parentUuid, ...queuedRecord });
 		if (steer?.under === "call") queued(p2);

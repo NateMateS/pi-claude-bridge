@@ -98,8 +98,8 @@ async function* wrapPromptStream(content: string | ContentBlockParam[]): AsyncIt
 	};
 }
 
-/** A query's prompt: images need blocks, and a slash-led text needs a
- *  streamed message to carry `client_composed` (slashLed). */
+/** A query's prompt: images and text in pieces need blocks, and a slash-led
+ *  text needs a streamed message to carry `client_composed` (slashLed). */
 function queryPrompt(text: string, blocks: ContentBlockParam[] | null | undefined): string | AsyncIterable<SDKUserMessage> {
 	return blocks || slashLed(text) ? wrapPromptStream(blocks ?? text) : text;
 }

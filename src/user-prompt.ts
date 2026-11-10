@@ -83,14 +83,36 @@ export function extractUserPrompt(messages: Context["messages"], notes?: SystemN
 	return parts.map((content) => typeof content === "string" ? content : messageContentToText(content) || "").join("\n\n");
 }
 
-/** Combine consecutive user messages as ContentBlockParam[] while preserving images.
- *  Returns null if no images — caller should fall back to the string prompt.
- *  Same N-into-1 merge as extractUserPrompt (see its comment for why). */
+/** Whether a user message's text comes in pieces: two or more text blocks
+ *  that hold more than whitespace. A caller split it on purpose (a shared
+ *  opening, then a task of its own), and only separate blocks let Anthropic
+ *  find a cache entry that ends at the opening, written by a request whose
+ *  prompt was that opening alone. */
+function splitText(content: unknown): boolean {
+	if (!Array.isArray(content)) return false;
+	let pieces = 0;
+	for (const block of content) {
+		if (block?.type === "text" && typeof block.text === "string" && block.text.trim()) pieces++;
+	}
+	return pieces >= 2;
+}
+
+/** Combine consecutive user messages as ContentBlockParam[], for a prompt
+ *  that needs blocks: one with an image, or with a user message whose text
+ *  comes in pieces (splitText). Returns null otherwise, and the caller sends
+ *  the string prompt. Each text block goes as its own block with exactly its
+ *  text, so the import form (convert.ts userMessageToAnthropic) of a single
+ *  message is the same bytes; a "\n\n" text block separates messages and
+ *  notes, which Claude Code drops before the API (whitespace only). No block
+ *  carries a cache mark: Claude Code stores a user block's mark in its
+ *  transcript and sends it again. Same N-into-1 merge as extractUserPrompt
+ *  (see its comment for why). */
 export function extractUserPromptBlocks(messages: Context["messages"], notes?: SystemNotes): ContentBlockParam[] | null {
 	const parts = promptParts(messages, notes);
 	if (!parts) return null;
 
 	let hasImage = false;
+	const split = parts.some(splitText);
 	const blocks: ContentBlockParam[] = [];
 	for (let partIndex = 0; partIndex < parts.length; partIndex++) {
 		const content = parts[partIndex];
@@ -121,5 +143,5 @@ export function extractUserPromptBlocks(messages: Context["messages"], notes?: S
 			}
 		}
 	}
-	return hasImage ? blocks : null;
+	return hasImage || split ? blocks : null;
 }

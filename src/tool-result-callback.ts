@@ -47,8 +47,9 @@ export interface DeferredUserReplayPlan {
 	// null when there is nothing usable to replay (no fresh users, or all-empty
 	// text with no image blocks).
 	prompt: string | null;
-	// Present when the run carries image blocks — the replay must send these
-	// (via wrapPromptStream) or the images are silently lost.
+	// Present when the run carries image blocks or a message whose text comes
+	// in pieces (user-prompt.ts extractUserPromptBlocks) — the replay must send
+	// these (via wrapPromptStream) or the images are silently lost.
 	blocks: ContentBlockParam[] | null;
 	// Indexes of the fresh user messages the prompt/blocks were built from.
 	freshIndexes: number[];

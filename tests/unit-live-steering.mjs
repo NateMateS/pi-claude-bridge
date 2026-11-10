@@ -225,6 +225,17 @@ it("sends an image steer as blocks", async () => {
 	assert.equal(observed.results.t1, "result t1");
 });
 
+it("sends a steer whose text comes in pieces as those pieces", async () => {
+	const observed = installFakeClaudeCode([["t1"]]);
+	const start = [system, user("start")];
+	const first = await startToolTurn(start);
+	const pieces = user([{ type: "text", text: "shared brief" }, { type: "text", text: "own task" }]);
+	await collect(streamClaudeAgentSdk(model, { messages: [...start, first, toolResult("t1"), pieces] }, { sessionId: LANE }));
+	assert.deepEqual(observed.inputs[0].message.content, [{ type: "text", text: "shared brief" }, { type: "text", text: "own task" }]);
+	assert.equal(observed.inputs[0].client_composed, undefined);
+	assert.equal(observed.results.t1, "result t1");
+});
+
 it("sends a steer that starts with a slash as client-composed, so Claude Code does not hold it as a command", async () => {
 	const observed = installFakeClaudeCode([["t1"]]);
 	const start = [system, user("start")];
