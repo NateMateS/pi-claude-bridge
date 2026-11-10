@@ -13,6 +13,10 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ### Added
 
+- **A host can draw the flagged-request question itself; Fable falls back to Opus 5.5 when overloaded.**
+  - **Before:** the question was always Pi's plain select, which a desktop host shows as a modal over the chat, apart from the failure it is about. Fable's overload fallback was Opus 4.8. A refusal's `claude_refusal` diagnostic could name the fallback model an earlier turn's question offered.
+  - **Now:** the bridge first offers the question on Pi's event bus (`pi-claude:refusal-question`); a host that claims it answers it, and the select opens only when none does. Its wording is shorter: "Answer with <fallback>", "Switch chat to <fallback>", "Stop". Fable moves to Opus 5.5 when overloaded or unavailable (a refusal's fallback is Claude Code's, per category, and unchanged). A question belongs to the query that asked it.
+
 - **A refusal that stands says, as data, which model could answer instead.**
   - **Before:** once the user stopped at the question (or nobody could be asked), the turn ended with Claude Code's refusal text alone. A host that wanted to offer the fallback model again had to read it out of that prose, which names no model.
   - **Now:** the error message carries a `claude_refusal` diagnostic with the model that declined, the refusal category and, when Claude Code offered one, the fallback model. A host can then offer "switch the chat to <fallback>" on its failure card. Thanks to [@NateMateS](https://github.com/NateMateS) for #55.

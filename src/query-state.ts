@@ -482,6 +482,7 @@ export class QueryContext {
 	 *  reply), else empty. */
 	startQuery(model: Model<any>, context: Context, stream: AssistantMessageEventStream, callbackResultIds: Set<string>): void {
 		this.currentPiStream = stream;
+		this.forgetUserQuestions();
 		this.calls.resetQuery();
 		this.connectorCallAudit.clear();
 		this.foreignMcpCalls.clear();
@@ -571,7 +572,17 @@ export class QueryContext {
 	 * to the continuation's child messages as they report (`currentMessageUsage`).
 	 * Per-query flags reset so a streamless continuation is not mistaken for the
 	 * prior reply. */
+	/** A question to the user belongs to the Claude Code query that asked it:
+	 *  what it offered never describes a later query's refusal, and a retry it
+	 *  granted is reported by that query alone. The open count and the hooks
+	 *  stay (the hooks are this lane's, set as each query is built). */
+	forgetUserQuestions(): void {
+		delete this.userDialogs.lastQuestion;
+		delete this.userDialogs.retriesChosen;
+	}
+
 	prepareContinuation(): void {
+		this.forgetUserQuestions();
 		this.turnSawStreamEvent = false;
 		this.turnSawToolCall = false;
 		this.handledTerminalError = false;

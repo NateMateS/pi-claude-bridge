@@ -75,18 +75,14 @@ export function refusalDialogText(payload: RefusalDialogPayload, { canSwitchChat
 	const guidance = typeof payload.guidanceText === "string" && payload.guidanceText.trim() ? payload.guidanceText.trim() : undefined;
 	const lines = [
 		`${original} declined this request`,
-		`Its safety classifier flagged the request${category ? ` (${category})` : ""}.`,
-		canSwitchChat
-			? `${fallback} can answer it, for this turn only or for the rest of this chat.`
-			: `${fallback} can answer it, for this turn only.`,
-		`Stop ends the turn; you can then edit your message or retry.`,
+		`Its safety classifier flagged it${category ? ` (${category})` : ""}. ${fallback} can answer instead.`,
 		...(guidance ? [guidance] : []),
 	];
 	return {
 		title: lines.join("\n"),
-		thisTurn: `Answer this with ${fallback}`,
-		...(canSwitchChat ? { wholeChat: `Switch this chat to ${fallback}` } : {}),
-		stop: `Stop here`,
+		thisTurn: `Answer with ${fallback}`,
+		...(canSwitchChat ? { wholeChat: `Switch chat to ${fallback}` } : {}),
+		stop: `Stop`,
 	};
 }
 
@@ -109,8 +105,70 @@ export interface UserDialogs {
 	lastQuestion?: { originalModel?: string; fallbackModel?: string; category?: string | null };
 }
 
+/** The Pi event bus channel on which the bridge offers its question to a
+ *  host before asking through Pi's plain select. */
+export const REFUSAL_QUESTION_EVENT = "pi-claude:refusal-question";
+
+/** How the user answered: the fallback model answers this turn, it answers
+ *  and the chat stays on it, or the refusal stands. */
+export type RefusalAnswer = "answer" | "switch-chat" | "decline";
+
+/**
+ * What a host listening on REFUSAL_QUESTION_EVENT receives. A host that draws
+ * the question itself calls `claim()` while handling the event (the bus
+ * delivers it synchronously) and later answers through the function it
+ * returns; once claimed, the bridge does not open Pi's select. `signal`
+ * aborts when Claude Code withdraws the question (the run stopped): the host
+ * takes its question down, and an answer after that changes nothing.
+ */
+export interface RefusalQuestion {
+	version: 1;
+	/** The Pi session the question is for. */
+	sessionId: string | undefined;
+	originalModel?: string;
+	/** The model Claude Code offers, by id. */
+	fallbackModel?: string;
+	category?: string | null;
+	/** Whether "switch-chat" is an answer here. */
+	canSwitchChat: boolean;
+	signal: AbortSignal;
+	claim(): (answer: RefusalAnswer) => void;
+}
+
+/** Where the bridge offers its question before Pi's select. */
+export interface RefusalQuestionHost {
+	emit?: (channel: string, data: unknown) => void;
+	sessionId?: string;
+}
+
+/** Offer the question on the bus; a host's answer, or undefined when no
+ *  host claimed it. */
+function askHost(host: RefusalQuestionHost | undefined, facts: Omit<RefusalQuestion, "version" | "sessionId" | "signal" | "claim">, signal: AbortSignal): Promise<RefusalAnswer> | undefined {
+	if (!host?.emit) return undefined;
+	let answered: ((answer: RefusalAnswer) => void) | undefined;
+	const answer = new Promise<RefusalAnswer>((resolve) => {
+		answered = resolve;
+		if (signal.aborted) resolve("decline");
+		else signal.addEventListener("abort", () => resolve("decline"), { once: true });
+	});
+	let claimed = false;
+	const question: RefusalQuestion = {
+		version: 1,
+		sessionId: host.sessionId,
+		...facts,
+		signal,
+		claim: () => {
+			claimed = true;
+			return (choice) => answered?.(choice === "answer" || choice === "switch-chat" ? choice : "decline");
+		},
+	};
+	try { host.emit(REFUSAL_QUESTION_EVENT, question); }
+	catch (error) { debug("refusal dialog: offering the question to a host failed:", error); }
+	return claimed ? answer : undefined;
+}
+
 /** The `onUserDialog` a query passes to Claude Code when it asks. */
-export function refusalDialogHandler(ui: DialogUI, waiting: UserDialogs): OnUserDialog {
+export function refusalDialogHandler(ui: DialogUI, waiting: UserDialogs, host?: RefusalQuestionHost): OnUserDialog {
 	return async (request, { signal }) => {
 		// Only the declared kind arrives; anything else gets Claude Code's default.
 		if (request.dialogKind !== REFUSAL_FALLBACK_DIALOG) return { behavior: "cancelled" };
@@ -127,10 +185,24 @@ export function refusalDialogHandler(ui: DialogUI, waiting: UserDialogs): OnUser
 		waiting.open++;
 		waiting.onChange?.();
 		try {
-			const options = [text.thisTurn, ...(text.wholeChat ? [text.wholeChat] : []), text.stop];
-			const choice = await ui.select(text.title, options, { signal });
-			const answer = signal.aborted ? "withdrawn" : choice === text.thisTurn ? "this turn" : choice !== undefined && choice === text.wholeChat ? "whole chat" : choice === text.stop ? "stop" : "dismissed";
-			debug(`refusal dialog: ${answer}`);
+			const canSwitchChat = Boolean(text.wholeChat);
+			const hosted = askHost(host, {
+				...(originalModel ? { originalModel } : {}),
+				...(fallbackModel ? { fallbackModel } : {}),
+				...(waiting.lastQuestion?.category !== undefined ? { category: waiting.lastQuestion.category } : {}),
+				canSwitchChat,
+			}, signal);
+			let answer: "this turn" | "whole chat" | "stop" | "dismissed" | "withdrawn";
+			if (hosted) {
+				const choice = await hosted;
+				answer = signal.aborted ? "withdrawn" : choice === "answer" ? "this turn" : choice === "switch-chat" && canSwitchChat ? "whole chat" : "stop";
+				debug(`refusal dialog: answered by the host: ${answer}`);
+			} else {
+				const options = [text.thisTurn, ...(text.wholeChat ? [text.wholeChat] : []), text.stop];
+				const choice = await ui.select(text.title, options, { signal });
+				answer = signal.aborted ? "withdrawn" : choice === text.thisTurn ? "this turn" : choice !== undefined && choice === text.wholeChat ? "whole chat" : choice === text.stop ? "stop" : "dismissed";
+				debug(`refusal dialog: ${answer}`);
+			}
 			if (answer !== "this turn" && answer !== "whole chat") return { behavior: "cancelled" };
 			if (answer === "whole chat" && fallbackModel) waiting.switchChat?.(fallbackModel);
 			waiting.retriesChosen = (waiting.retriesChosen ?? 0) + 1;

@@ -107,9 +107,10 @@ describe("MODELS projection", () => {
 });
 
 describe("model fallback pairing", () => {
-	it("configures Opus 4.8 safety fallback for the models whose classifiers decline", () => {
-		assert.equal(fallbackModelForPrimaryModel(FABLE_MODEL_ID), FABLE_FALLBACK_MODEL_ID);
-		assert.equal(fallbackModelForPrimaryModel(FABLE_5_1_MODEL_ID), FABLE_FALLBACK_MODEL_ID);
+	it("configures the overload fallback: Fable to Opus 5.5, the Opus models to Opus 4.8", () => {
+		// Fable falls back to the most capable Opus when overloaded.
+		assert.equal(fallbackModelForPrimaryModel(FABLE_MODEL_ID), OPUS_5_5_MODEL_ID);
+		assert.equal(fallbackModelForPrimaryModel(FABLE_5_1_MODEL_ID), OPUS_5_5_MODEL_ID);
 		assert.equal(fallbackModelForPrimaryModel(OPUS_5_MODEL_ID), FABLE_FALLBACK_MODEL_ID);
 		assert.equal(fallbackModelForPrimaryModel(OPUS_5_5_MODEL_ID), FABLE_FALLBACK_MODEL_ID);
 		assert.equal(fallbackModelForPrimaryModel(FABLE_FALLBACK_MODEL_ID), undefined);

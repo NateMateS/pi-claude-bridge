@@ -4,9 +4,10 @@
 export const FABLE_MODEL_ID = "claude-fable-5-2";
 // Fable 5.1 stays selectable after 5.2, so a session on it keeps its model.
 export const FABLE_5_1_MODEL_ID = "claude-fable-5-1";
-// Opus 4.8 is both a selectable model and the safety-fallback target for the
-// primaries whose classifiers can decline a turn (Fable 5.2, Fable 5.1,
-// Opus 5.5, Opus 5).
+// Opus 4.8: the model the Opus models move to when overloaded or unavailable.
+// Not the model a safety refusal moves to: Claude Code picks that per refusal
+// category (Opus 4.8 for cybersecurity, Opus 5 for biology), whatever
+// `fallbackModel` the query sets (checked against Claude Code 2.1.322).
 export const FABLE_FALLBACK_MODEL_ID = "claude-opus-4-8";
 export const OPUS_5_5_MODEL_ID = "claude-opus-5-5";
 export const OPUS_5_MODEL_ID = "claude-opus-5";
@@ -14,10 +15,11 @@ const SONNET_5_5_MODEL_ID = "claude-sonnet-5-5";
 export const SONNET_5_MODEL_ID = "claude-sonnet-5";
 const HAIKU_5_5_MODEL_ID = "claude-haiku-5-5";
 
+/** The model a request moves to when its model is overloaded or unavailable:
+ *  Fable to the most capable Opus, Opus 5.5 and Opus 5 to Opus 4.8. */
 export function fallbackModelForPrimaryModel(modelId: string): string | undefined {
-	return modelId === FABLE_MODEL_ID || modelId === FABLE_5_1_MODEL_ID || modelId === OPUS_5_5_MODEL_ID || modelId === OPUS_5_MODEL_ID
-		? FABLE_FALLBACK_MODEL_ID
-		: undefined;
+	if (modelId === FABLE_MODEL_ID || modelId === FABLE_5_1_MODEL_ID) return OPUS_5_5_MODEL_ID;
+	return modelId === OPUS_5_5_MODEL_ID || modelId === OPUS_5_MODEL_ID ? FABLE_FALLBACK_MODEL_ID : undefined;
 }
 
 export const MODEL_IDS_IN_ORDER = [

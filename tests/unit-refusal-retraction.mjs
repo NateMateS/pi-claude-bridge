@@ -99,7 +99,7 @@ describe("a refusal in the middle of a reply", () => {
 		assert.deepEqual(texts(message), ["Hello from claude-opus-4-8."]);
 	});
 
-	for (const answer of ["Answer this with Claude Opus 4.8", "Stop here"]) {
+	for (const answer of ["Answer with Claude Opus 4.8", "Stop"]) {
 		it(`asks the person at the session, and on "${answer}" the reply holds what Claude Code kept`, async () => {
 			const lane = `lane-asked-${answer.length}`;
 			const asked = [];
@@ -143,8 +143,8 @@ describe("a refusal in the middle of a reply", () => {
 				assert.equal(options.settings.switchModelsOnFlag, false);
 				assert.deepEqual(options.supportedDialogKinds, ["refusal_fallback_prompt"]);
 				assert.equal(asked.length, 1);
-				assert.deepEqual(asked[0].options, ["Answer this with Claude Opus 4.8", "Switch this chat to Claude Opus 4.8", "Stop here"]);
-				if (answer === "Stop here") {
+				assert.deepEqual(asked[0].options, ["Answer with Claude Opus 4.8", "Switch chat to Claude Opus 4.8", "Stop"]);
+				if (answer === "Stop") {
 					assert.equal(message.stopReason, "error");
 					assert.deepEqual(texts(message), [FIRST], "the declined attempt's partial leaves the reply");
 					const refusal = message.diagnostics?.find((d) => d.type === "claude_refusal");
@@ -159,6 +159,53 @@ describe("a refusal in the middle of a reply", () => {
 			}
 		});
 	}
+
+	it("never carries an earlier question's fallback model into a later refusal on the same lane", async () => {
+		const lane = "lane-two-refusals";
+		recordLaneDialogUI(lane, { select: async () => "Stop" }, true);
+		const notice = "API Error: Fable 5.2's safeguards flagged this message (https://www.anthropic.com/legal/aup).";
+		const refusedEnd = [
+			{ type: "assistant", message: { id: "synthetic", role: "assistant", model: "<synthetic>", content: [{ type: "text", text: notice }], stop_reason: "refusal" }, error: "invalid_request", parent_tool_use_id: null, session_id: SESSION, uuid: "err" },
+			{ type: "result", subtype: "success", is_error: true, result: notice, stop_reason: "refusal", session_id: SESSION, uuid: "r" },
+		];
+		let calls = 0;
+		__testSetSdkQueryFactory((input) => {
+			const first = calls++ === 0;
+			let closed = false;
+			return {
+				async *[Symbol.asyncIterator]() {
+					yield init;
+					if (first) {
+						// Asked, offering Opus 4.8; the user stops.
+						await input.options.onUserDialog(
+							{ dialogKind: "refusal_fallback_prompt", payload: { originalModel: "claude-fable-5-2", fallbackModel: "claude-opus-4-8", apiRefusalCategory: "cyber", retractedMessageUuids: [] } },
+							{ signal: new AbortController().signal, requestId: "d1" },
+						);
+					} else {
+						// A later refusal with no model to move to, and no question.
+						yield { type: "system", subtype: "model_refusal_no_fallback", original_model: "claude-fable-5-2", api_refusal_category: "bio", content: "", session_id: SESSION, uuid: "nofb" };
+					}
+					if (closed) return;
+					yield* refusedEnd;
+					throw new Error(`Claude Code returned an error result: ${notice}`);
+				},
+				close() { closed = true; },
+				async interrupt() { closed = true; },
+				async accountInfo() { return {}; },
+			};
+		});
+		try {
+			const firstMessage = doneMessage(await collect(streamClaudeAgentSdk(fable, context, { sessionId: lane })));
+			assert.equal(firstMessage.diagnostics?.find((d) => d.type === "claude_refusal")?.details?.fallbackModel, "claude-opus-4-8");
+			const later = { messages: [...context.messages, firstMessage, { role: "user", content: "Explain how ribosomes work.", timestamp: Date.now() }] };
+			const second = doneMessage(await collect(streamClaudeAgentSdk(fable, later, { sessionId: lane })));
+			assert.equal(calls, 2, "the second turn ran its own query");
+			assert.equal(second.stopReason, "error");
+			assert.deepEqual(second.diagnostics?.find((d) => d.type === "claude_refusal")?.details, { originalModel: "claude-fable-5-2", category: "bio" }, "no fallback model: the first turn's offer is not this refusal's");
+		} finally {
+			forgetLaneDialogUI(lane);
+		}
+	});
 
 	it("ends with the refusal, keeps what Claude Code kept, and keeps the Claude session for the next turn", async () => {
 		const notice = "API Error: Fable 5.2's safeguards flagged this message (https://www.anthropic.com/legal/aup). Claude Code can't respond to this message with Fable 5.2.";

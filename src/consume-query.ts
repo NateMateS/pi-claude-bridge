@@ -339,7 +339,9 @@ export async function consumeQuery(
 				// it, and the next turn would rebuild with a cold prompt cache.
 				if ((message as any).is_error && (message as any).stop_reason === "refusal") {
 					if (!failure) holdFailure({ message: String((message as any).result || "Claude declined this request.") });
-					const refusal = queryCtx.userDialogs.lastQuestion ?? refusalWithoutFallback;
+					// Claude Code's own word on this refusal first: no fallback model,
+					// whatever was asked before. Else the question this query asked.
+					const refusal = refusalWithoutFallback ?? queryCtx.userDialogs.lastQuestion;
 					if (refusal && failure) holdFailure({ ...failure, refusal });
 					refusalStop = true;
 					break;

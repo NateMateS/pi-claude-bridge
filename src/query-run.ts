@@ -29,7 +29,7 @@ import { ServedToolServer } from "./served-tools.ts";
 import { contentShape, debug, diagDump, makeCliDebugOptions, parseErrorShape } from "./debug.ts";
 import { noteAnomaly } from "./agent-notice.ts";
 import type { preflightClaudeExecutable, resolveClaudeExecutable } from "./claude-executable.ts";
-import { getSharedSession, laneDialogUI, markSessionForRebuild, requestModelSwitch, reportToolResultMismatch, setSharedSession, type RebuildMark, type SessionState } from "./bridge-state.ts";
+import { getExtensionApi, getSharedSession, laneDialogUI, markSessionForRebuild, requestModelSwitch, reportToolResultMismatch, setSharedSession, type RebuildMark, type SessionState } from "./bridge-state.ts";
 import { refusalDialogHandler } from "./refusal-dialog.ts";
 import { defaultLoginConfigDir, loginRetryDue } from "./claude-login.ts";
 import { claudeLoginFileEmail } from "./claude-state-file.ts";
@@ -457,7 +457,7 @@ class QueryRun {
 			resumeSessionId,
 			mcpServers,
 			claudeExecutable,
-			...(dialogUI ? { refusalDialog: refusalDialogHandler(dialogUI, queryCtx.userDialogs) } : {}),
+			...(dialogUI ? { refusalDialog: refusalDialogHandler(dialogUI, queryCtx.userDialogs, { sessionId: laneId, emit: (channel, data) => getExtensionApi()?.events?.emit?.(channel, data) }) } : {}),
 		});
 		this.queryOptions = built.queryOptions;
 		noteSentSystemPrompt({ prompt: built.systemPrompt, model: modelKey });

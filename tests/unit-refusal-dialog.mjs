@@ -15,7 +15,7 @@ import { buildClaudeQueryOptions } from "../src/query-options.ts";
 import { loadConfig } from "../src/config.ts";
 import { forgetLaneDialogUI, laneDialogUI, recordLaneDialogUI, requestModelSwitch, takeModelSwitch } from "../src/bridge-state.ts";
 import { createStreamIdleWatchdog } from "../src/stream-idle-watchdog.ts";
-import { REFUSAL_FALLBACK_DIALOG, flaggedRequestMode, refusalDialogHandler, refusalDialogText } from "../src/refusal-dialog.ts";
+import { REFUSAL_FALLBACK_DIALOG, REFUSAL_QUESTION_EVENT, flaggedRequestMode, refusalDialogHandler, refusalDialogText } from "../src/refusal-dialog.ts";
 
 const MODELS = buildModels(getBuiltinModels("anthropic")).map((m) => ({ ...m, api: "claude-bridge", provider: "pi-claude" }));
 const fable = MODELS.find((m) => m.id === "claude-fable-5-2");
@@ -66,8 +66,8 @@ describe("which queries ask", () => {
 		assert.equal(built.queryOptions.settings.switchModelsOnFlag, false);
 		assert.deepEqual(built.queryOptions.supportedDialogKinds, ["refusal_fallback_prompt"]);
 		assert.equal(built.queryOptions.onUserDialog, dialog);
-		// The overload fallback is unchanged.
-		assert.equal(built.queryOptions.fallbackModel, "claude-opus-4-8");
+		// The overload fallback is unchanged by asking: Fable's is Opus 5.5.
+		assert.equal(built.queryOptions.fallbackModel, "claude-opus-5-5");
 	});
 
 	it("lets Claude Code switch on its own, with no dialog declared, when nobody can answer", () => {
@@ -127,31 +127,28 @@ describe("the question", () => {
 		const text = refusalDialogText(PAYLOAD, { canSwitchChat: true });
 		const [heading, ...body] = text.title.split("\n");
 		assert.equal(heading, "Claude Fable 5.2 declined this request");
-		assert.match(body.join(" "), /safety classifier flagged the request \(cybersecurity\)/);
-		assert.match(body.join(" "), /Claude Opus 4\.8 can answer it, for this turn only or for the rest of this chat\./);
-		assert.match(body.join(" "), /Stop ends the turn; you can then edit your message or retry\./);
-		assert.equal(text.thisTurn, "Answer this with Claude Opus 4.8");
-		assert.equal(text.wholeChat, "Switch this chat to Claude Opus 4.8");
-		assert.equal(text.stop, "Stop here");
+		assert.equal(body.join(" "), "Its safety classifier flagged it (cybersecurity). Claude Opus 4.8 can answer instead.");
+		assert.equal(text.thisTurn, "Answer with Claude Opus 4.8");
+		assert.equal(text.wholeChat, "Switch chat to Claude Opus 4.8");
+		assert.equal(text.stop, "Stop");
 	});
 
 	it("offers no chat switch where the session's model can't be changed", () => {
 		const text = refusalDialogText(PAYLOAD);
 		assert.equal(text.wholeChat, undefined);
-		assert.match(text.title, /Claude Opus 4\.8 can answer it, for this turn only\.\n/);
 	});
 
 	it("words the biology fallback to Opus 5, and adds Claude Code's guidance when it sends some", () => {
 		const text = refusalDialogText({ originalModel: "claude-opus-5-5", fallbackModel: "claude-opus-5", apiRefusalCategory: "bio", guidanceText: "Try a new session." });
 		assert.match(text.title, /^Claude Opus 5\.5 declined this request\n/);
 		assert.match(text.title, /\(biology\)/);
-		assert.equal(text.thisTurn, "Answer this with Claude Opus 5");
+		assert.equal(text.thisTurn, "Answer with Claude Opus 5");
 		assert.match(text.title, /\nTry a new session\.$/);
 	});
 
 	it("still reads when Claude Code sends no category or an unknown model", () => {
 		const text = refusalDialogText({ originalModel: "claude-new-9", fallbackModel: "claude-opus-4-8", apiRefusalCategory: null });
-		assert.match(text.title, /^claude-new-9 declined this request\nIts safety classifier flagged the request\.\n/);
+		assert.equal(text.title, "claude-new-9 declined this request\nIts safety classifier flagged it. Claude Opus 4.8 can answer instead.");
 	});
 });
 
@@ -162,7 +159,7 @@ describe("the answer Claude Code gets", () => {
 		const result = await refusalDialogHandler(ui, waiting)(request(), { signal: new AbortController().signal, requestId: "r1" });
 		assert.deepEqual(result, { behavior: "completed", result: "retry_fallback" });
 		assert.equal(waiting.retriesChosen, 1, "the switch the user chose is not announced back to them");
-		assert.deepEqual(ui.asked[0].options, ["Answer this with Claude Opus 4.8", "Stop here"]);
+		assert.deepEqual(ui.asked[0].options, ["Answer with Claude Opus 4.8", "Stop"]);
 		assert.ok(ui.asked[0].signal, "Claude Code's signal reaches Pi's dialog, so a withdrawn question closes");
 	});
 
@@ -171,7 +168,7 @@ describe("the answer Claude Code gets", () => {
 		const waiting = { open: 0, switchChat: (id) => switched.push(id) };
 		const ui = fakeUI(({ options }) => options[1]);
 		const result = await refusalDialogHandler(ui, waiting)(request(), { signal: new AbortController().signal, requestId: "r2" });
-		assert.deepEqual(ui.asked[0].options, ["Answer this with Claude Opus 4.8", "Switch this chat to Claude Opus 4.8", "Stop here"]);
+		assert.deepEqual(ui.asked[0].options, ["Answer with Claude Opus 4.8", "Switch chat to Claude Opus 4.8", "Stop"]);
 		assert.deepEqual(result, { behavior: "completed", result: "retry_fallback" });
 		assert.deepEqual(switched, ["claude-opus-4-8"]);
 		// This turn only: no switch.
@@ -226,6 +223,64 @@ describe("the answer Claude Code gets", () => {
 		await pending;
 		assert.equal(waiting.open, 0);
 		assert.equal(waiting.changes, 2);
+	});
+});
+
+describe("a host that draws the question itself", () => {
+	const bus = () => {
+		const listeners = new Map();
+		return {
+			on: (channel, fn) => listeners.set(channel, fn),
+			emit: (channel, data) => listeners.get(channel)?.(data),
+		};
+	};
+
+	it("answers through the host's claim, with Pi's select never opened", async () => {
+		const events = bus();
+		const seen = [];
+		events.on(REFUSAL_QUESTION_EVENT, (question) => {
+			seen.push(question);
+			const answer = question.claim();
+			setTimeout(() => answer("switch-chat"), 5);
+		});
+		const ui = fakeUI(() => { throw new Error("Pi's select must not open"); });
+		const switched = [];
+		const waiting = { open: 0, switchChat: (id) => switched.push(id) };
+		const result = await refusalDialogHandler(ui, waiting, { emit: events.emit, sessionId: "lane-host" })(request(), { signal: new AbortController().signal, requestId: "h1" });
+		assert.deepEqual(result, { behavior: "completed", result: "retry_fallback" });
+		assert.deepEqual(switched, ["claude-opus-4-8"]);
+		assert.equal(ui.asked.length, 0);
+		assert.equal(seen[0].version, 1);
+		assert.equal(seen[0].sessionId, "lane-host");
+		assert.equal(seen[0].originalModel, "claude-fable-5-2");
+		assert.equal(seen[0].fallbackModel, "claude-opus-4-8");
+		assert.equal(seen[0].category, "cyber");
+		assert.equal(seen[0].canSwitchChat, true);
+	});
+
+	it("asks through Pi's select when no host claims it", async () => {
+		const events = bus();
+		events.on(REFUSAL_QUESTION_EVENT, () => { /* sees it, does not claim */ });
+		const ui = fakeUI(({ options }) => options[0]);
+		const result = await refusalDialogHandler(ui, { open: 0 }, { emit: events.emit, sessionId: "lane-tui" })(request(), { signal: new AbortController().signal, requestId: "h2" });
+		assert.deepEqual(result, { behavior: "completed", result: "retry_fallback" });
+		assert.equal(ui.asked.length, 1);
+	});
+
+	it("lets the refusal stand when the host declines, or when Claude Code withdraws the question", async () => {
+		const events = bus();
+		events.on(REFUSAL_QUESTION_EVENT, (question) => { const answer = question.claim(); setTimeout(() => answer("decline"), 5); });
+		const declined = await refusalDialogHandler(fakeUI(() => "x"), { open: 0 }, { emit: events.emit })(request(), { signal: new AbortController().signal, requestId: "h3" });
+		assert.deepEqual(declined, { behavior: "cancelled" });
+		const quiet = bus();
+		let held;
+		quiet.on(REFUSAL_QUESTION_EVENT, (question) => { held = question; question.claim(); });
+		const controller = new AbortController();
+		const pending = refusalDialogHandler(fakeUI(() => "x"), { open: 0 }, { emit: quiet.emit })(request(), { signal: controller.signal, requestId: "h4" });
+		await new Promise((r) => setImmediate(r));
+		controller.abort();
+		assert.deepEqual(await pending, { behavior: "cancelled" });
+		assert.equal(held.signal.aborted, true, "the host sees the question withdrawn");
 	});
 });
 
