@@ -141,11 +141,11 @@ Before the first request:
 - Extra Usage must be turned off on the Claude account. With it on, a request Anthropic treats as a third-party app is billed to Extra Usage instead of failing, and the bridge does not check.
 - Setting `systemPrompt.replacement` in `claude-bridge.json` is recommended (see [Settings](#settings)). Pi 1.5's default main prompt no longer carries the two clauses Anthropic refuses, but a prompt can still pick them up from a context file or an extension.
 
-Claude Sonnet 5.5 (`pi-claude/claude-sonnet-5-5`) requires [Claude Code 2.1.284 or later](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md#21284). Claude Opus 5.5 (`pi-claude/claude-opus-5-5`) requires [Claude Code 2.1.280 or later](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md#21280). Fable 5.1 requires [Claude Code 2.1.255 or later](https://code.claude.com/docs/en/model-config#work-with-fable). These requirements apply to an executable chosen through `provider.pathToClaudeCodeExecutable` or found on `PATH`, which takes precedence over the SDK's bundled CLI. Account access and usage-credit requirements still apply.
+Claude Sonnet 5.5 (`pi-claude/claude-sonnet-5-5`) requires [Claude Code 2.1.284 or later](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md#21284). Claude Opus 5.5 (`pi-claude/claude-opus-5-5`) requires [Claude Code 2.1.280 or later](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md#21280). Fable 5.2 (`pi-claude/claude-fable-5-2`) requires [Claude Code 2.1.321 or later](https://code.claude.com/docs/en/model-config#work-with-fable), and Fable 5.1 requires 2.1.255 or later. These requirements apply to an executable chosen through `provider.pathToClaudeCodeExecutable` or found on `PATH`, which takes precedence over the SDK's bundled CLI. Account access and usage-credit requirements still apply.
 
 ## Features
 
-- Select Claude models from Pi's model menu, including `pi-claude/claude-opus-5-5` and `pi-claude/claude-fable-5-1`.
+- Select Claude models from Pi's model menu, including `pi-claude/claude-opus-5-5` and `pi-claude/claude-fable-5-2`.
 - Run Pi tool calls during Claude conversations.
 - Steer Claude while a Pi tool runs.
 - Resume the Claude conversation across Pi turns.

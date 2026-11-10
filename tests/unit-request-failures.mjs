@@ -450,7 +450,7 @@ describe("the model Pi selected", () => {
 	it("reaches Claude Code's options with its fallback model", async () => {
 		const provider = buildNativeProvider(buildModels(getBuiltinModels("anthropic")), streamClaudeAgentSdk);
 		const fableModel = provider.getModels()[0];
-		assert.equal(fableModel.name, "Claude Fable 5.1");
+		assert.equal(fableModel.name, "Claude Fable 5.2");
 		let queryOptions;
 		__testSetSdkQueryFactory((input) => {
 			queryOptions = input.options;
@@ -461,7 +461,7 @@ describe("the model Pi selected", () => {
 		});
 
 		await collect(provider.streamSimple(fableModel, context, { sessionId: "fable-ready" }));
-		assert.equal(queryOptions.model, "claude-fable-5-1");
-		assert.equal(queryOptions.fallbackModel, fallbackModelForPrimaryModel("claude-fable-5-1"));
+		assert.equal(queryOptions.model, "claude-fable-5-2");
+		assert.equal(queryOptions.fallbackModel, fallbackModelForPrimaryModel("claude-fable-5-2"));
 	});
 });

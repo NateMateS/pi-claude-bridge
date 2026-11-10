@@ -1,9 +1,12 @@
 // Canonical selection + display order for the model picker.
 // Extracted from index.ts so tests can import without activating the extension.
 
-export const FABLE_MODEL_ID = "claude-fable-5-1";
+export const FABLE_MODEL_ID = "claude-fable-5-2";
+// Fable 5.1 stays selectable after 5.2, so a session on it keeps its model.
+export const FABLE_5_1_MODEL_ID = "claude-fable-5-1";
 // Opus 4.8 is both a selectable model and the safety-fallback target for the
-// primaries whose classifiers can decline a turn (Fable 5.1, Opus 5.5, Opus 5).
+// primaries whose classifiers can decline a turn (Fable 5.2, Fable 5.1,
+// Opus 5.5, Opus 5).
 export const FABLE_FALLBACK_MODEL_ID = "claude-opus-4-8";
 export const OPUS_5_5_MODEL_ID = "claude-opus-5-5";
 export const OPUS_5_MODEL_ID = "claude-opus-5";
@@ -12,13 +15,14 @@ export const SONNET_5_MODEL_ID = "claude-sonnet-5";
 const HAIKU_5_5_MODEL_ID = "claude-haiku-5-5";
 
 export function fallbackModelForPrimaryModel(modelId: string): string | undefined {
-	return modelId === FABLE_MODEL_ID || modelId === OPUS_5_5_MODEL_ID || modelId === OPUS_5_MODEL_ID
+	return modelId === FABLE_MODEL_ID || modelId === FABLE_5_1_MODEL_ID || modelId === OPUS_5_5_MODEL_ID || modelId === OPUS_5_MODEL_ID
 		? FABLE_FALLBACK_MODEL_ID
 		: undefined;
 }
 
 export const MODEL_IDS_IN_ORDER = [
 	FABLE_MODEL_ID,
+	FABLE_5_1_MODEL_ID,
 	OPUS_5_5_MODEL_ID,
 	OPUS_5_MODEL_ID,
 	FABLE_FALLBACK_MODEL_ID,
@@ -46,6 +50,15 @@ type BridgeModelMetadata = {
 const FALLBACK_MODELS: Record<string, BridgeModelMetadata> = {
 	[FABLE_MODEL_ID]: {
 		id: FABLE_MODEL_ID,
+		name: "Claude Fable 5.2",
+		reasoning: true,
+		thinkingLevelMap: { off: null, xhigh: "xhigh", max: "max" },
+		input: ["text", "image"],
+		contextWindow: 1000000,
+		maxTokens: 128000,
+	},
+	[FABLE_5_1_MODEL_ID]: {
+		id: FABLE_5_1_MODEL_ID,
 		name: "Claude Fable 5.1",
 		reasoning: true,
 		thinkingLevelMap: { off: null, xhigh: "xhigh", max: "max" },
@@ -109,7 +122,7 @@ const FALLBACK_MODELS: Record<string, BridgeModelMetadata> = {
 	},
 };
 
-// Human label for the safety-fallback notice. Every id Claude Code 2.1.284
+// Human label for the safety-fallback notice. Every id Claude Code 2.1.322
 // reroutes from or to has an entry above; the raw id is the last-resort label.
 export function modelDisplayName(modelId: string): string {
 	return FALLBACK_MODELS[modelId]?.name ?? modelId;
