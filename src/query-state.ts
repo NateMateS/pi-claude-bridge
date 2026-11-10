@@ -566,12 +566,6 @@ export class QueryContext {
 		// assistant message boundary calls resetToolTracking() explicitly.
 	}
 
-	/** Start another SDK query within the same live Pi request. Unlike
-	 * resetTurnState, keeps the accumulated Pi message: deferred replay can add
-	 * several Claude replies before Pi's single terminal event. Its usage moves on
-	 * to the continuation's child messages as they report (`currentMessageUsage`).
-	 * Per-query flags reset so a streamless continuation is not mistaken for the
-	 * prior reply. */
 	/** A question to the user belongs to the Claude Code query that asked it:
 	 *  what it offered never describes a later query's refusal, and a retry it
 	 *  granted is reported by that query alone. The open count and the hooks
@@ -581,6 +575,12 @@ export class QueryContext {
 		delete this.userDialogs.retriesChosen;
 	}
 
+	/** Start another SDK query within the same live Pi request. Unlike
+	 * resetTurnState, keeps the accumulated Pi message: deferred replay can add
+	 * several Claude replies before Pi's single terminal event. Its usage moves on
+	 * to the continuation's child messages as they report (`currentMessageUsage`).
+	 * Per-query flags reset so a streamless continuation is not mistaken for the
+	 * prior reply. */
 	prepareContinuation(): void {
 		this.forgetUserQuestions();
 		this.turnSawStreamEvent = false;
