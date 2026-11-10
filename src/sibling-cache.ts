@@ -46,14 +46,16 @@ const SIBLING_HOLD_CAP_MS = 10_000;
  *  still there. A sibling of a warm group goes at once and leads nothing. */
 const WARM_MS = 5 * 60_000;
 
-/** The shortest prompt text, and shared opening, worth a warm-up: 16,384
- *  characters, about 4,096 tokens at four characters per token. That is the
- *  largest minimum cacheable prompt of any current Claude model, so the
- *  warm-up's prefix always qualifies for a cache entry however short the
- *  system prompt is, and each member's read saves at least that much at 0.9 of
- *  the input price, well above the warm-up's overhead. A shorter prompt never
- *  waits for the window. */
-export const SHARE_MIN_CHARS = 16_384;
+/** The shortest prompt text, and shared opening, worth a warm-up: 4,096
+ *  characters, about 1,000 tokens at four characters per token. The cache
+ *  minimum is not what limits it: that applies to the whole prefix (tools,
+ *  system prompt, then the opening), and Claude Code's tools and system prompt
+ *  alone pass it. The limit is the trade: every long prompt waits the window
+ *  and its reply comes about half a second later, and each extra member saves
+ *  about 1.2 times the opening's input price against a warm-up that re-reads
+ *  the cached tools and system prompt, which pays from about this length. A
+ *  shorter prompt never waits for the window. */
+export const SHARE_MIN_CHARS = 4_096;
 
 /** How long a collecting group waits after its latest arrival. Children
  *  launched together in one process start their first queries within a few to

@@ -28,6 +28,10 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ### Changed
 
+- **Prompts that open with the same brief share it from 4,096 characters instead of 16,384.**
+  - **Before:** a new conversation's prompt waited for others and shared its opening only from 16,384 characters (about 4,000 tokens), sized as the largest minimum a cached prompt must reach. That minimum applies to the whole prefix the cache entry covers (tools, system prompt, then the opening), and Claude Code's tools and system prompt alone pass it, so subagents sharing a brief of 4,000 to 16,000 characters each wrote it to the cache in full for no reason.
+  - **Now:** a prompt of at least 4,096 characters (about 1,000 tokens) waits the 150 ms window, and members that share an opening of that length get the warm-up and read it from the cache. That is about where each extra member's saving outweighs the wait and the warm-up's cost. On Opus 5.5, three subagents sharing a 6,080-character brief each read 4,341 tokens and wrote 446, after a warm-up that wrote 3,430; before, a brief that size was not shared. Shorter prompts still never wait. Nothing else in the sharing changes.
+
 - **Changes reach main only through a PR.**
   - **Before:** finished work was fast-forwarded onto main and pushed, so the night's eleven commits showed up with no PR to say what changed or why.
   - **Now:** AGENTS.md says every change goes through a PR that is squash-merged once CI passes, and a local pre-push hook refuses a direct push to main. Bridge behavior is unchanged.

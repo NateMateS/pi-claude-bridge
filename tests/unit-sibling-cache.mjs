@@ -233,9 +233,12 @@ describe("fresh queries started side by side", () => {
 // warm-up wrote. The fake Claude Code names each query by its prompt:
 // "warm-up" for a brief alone or a prompt with a cache mark, else the
 // prompt's last word.
-const BRIEF = `# Shared brief\n${"Every reviewer reads this paragraph before its own task.\n".repeat(300)}`;
-const OTHER_BRIEF = `# Another brief\n${"An unrelated paragraph that opens a different job.\n".repeat(340)}`;
+// Prompts share from 4,096 characters; these briefs are about 5,700.
+const BRIEF = `# Shared brief\n${"Every reviewer reads this paragraph before its own task.\n".repeat(100)}`;
+const OTHER_BRIEF = `# Another brief\n${"An unrelated paragraph that opens a different job.\n".repeat(110)}`;
 const task = (word, brief = BRIEF) => `${brief}Task: ${word}`;
+/** A brief of exactly `length` characters, ending in a line break. */
+const briefOf = (length) => `${"# Sized brief\n".padEnd(length - 1, "Every member reads this line.\n")}\n`;
 const API_REFUSAL = "messages.1.content.0.cache_control.ttl: a ttl='1h' cache_control block must not come after a ttl='5m' cache_control block.";
 const HOUR = { type: "ephemeral", ttl: "1h" };
 
@@ -383,6 +386,35 @@ describe("fresh queries whose prompts open with the same long text", () => {
 		const lines = debugSince(logStart);
 		assert.doesNotMatch(lines, /collect/);
 		assert.match(lines, /sibling cache: leader of group/);
+	});
+
+	it("never wait for a window when the prompts hold 4,095 characters", async () => {
+		const brief = briefOf(4_095 - "Task: one".length);
+		const fake = installSharingFake();
+		const logStart = logSize();
+		const startedAt = Date.now();
+		const events = await Promise.all([start("lane-1", task("one", brief)), start("lane-2", task("two", brief))]);
+		for (const each of events) assert.equal(doneReason(each), "stop");
+		assert.equal(task("one", brief).length, 4_095);
+		assert.equal(fake.queries.length, 2, "no warm-up");
+		assert.ok(fake.query("one").at - startedAt < 140, "the first went at once");
+		assert.deepEqual(fake.query("two").content, whole("two", brief), "unsplit");
+		assert.deepEqual(fake.log, ["prompt one", "response one", "prompt two", "response two"], "the second waited for the first's response, as before");
+		assert.doesNotMatch(debugSince(logStart), /collect/);
+	});
+
+	it("share an opening of 4,096 characters between two members", async () => {
+		const brief = briefOf(4_096);
+		const fake = installSharingFake();
+		const logStart = logSize();
+		const events = await Promise.all([start("lane-1", task("alpha", brief)), start("lane-2", task("bravo", brief))]);
+		for (const each of events) assert.equal(doneReason(each), "stop");
+		assert.equal(brief.length, 4_096);
+		assert.equal(fake.queries.length, 3, "two members and one warm-up");
+		assertWarmupPrompt(fake.query("warm-up").content, brief);
+		assert.deepEqual(fake.query("alpha").content, split("alpha", brief));
+		assert.deepEqual(fake.query("bravo").content, split("bravo", brief));
+		assert.match(debugSince(logStart), /collected 2 long prompt\(s\) in \d+ ms: 2 sharing 4096 characters/);
 	});
 
 	it("send a lone long prompt unsplit after one window, with no warm-up", async () => {
