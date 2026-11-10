@@ -28,7 +28,8 @@ import { contentShape, debug, diagDump, makeCliDebugOptions, parseErrorShape } f
 import { noteAnomaly } from "./agent-notice.ts";
 import type { preflightClaudeExecutable, resolveClaudeExecutable } from "./claude-executable.ts";
 import { getSharedSession, markSessionForRebuild, reportToolResultMismatch, safeNotify, setSharedSession, type RebuildMark, type SessionState } from "./bridge-state.ts";
-import { claudeLoginFileEmail, defaultLoginConfigDir, loginRetryDue } from "./claude-login.ts";
+import { defaultLoginConfigDir, loginRetryDue } from "./claude-login.ts";
+import { claudeLoginFileEmail } from "./claude-state-file.ts";
 import { conversationFingerprint, type SyncResult } from "./session-persistence.ts";
 import { UNVERIFIED_HISTORY_DIGEST, deliveredAssistantDigest, historyDigest } from "./history-digest.ts";
 import { REPEATED_STALL_ERROR_MESSAGE, STREAM_IDLE_BACKOFF_HINT_MS, activeStreamIdleWatchdogs, buildStreamIdleTimeoutErrorMessage, createStreamIdleWatchdog, formatDurationShort, streamIdleTimeoutMsFromEnv } from "./stream-idle-watchdog.ts";

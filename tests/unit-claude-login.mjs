@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { streamClaudeAgentSdk } from "../src/index.ts";
 import { __testSetBridgeIntegrityState, setExtensionApi } from "../src/bridge-state.ts";
 import { __testClearClaudeLogins } from "../src/claude-login.ts";
+import { writeCachedConnectors } from "../src/connector-cache.ts";
 import { claimRateLimitNotice, __testClearRateLimitNotices } from "../src/rate-limit.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { resetStack } from "../src/query-state.ts";
@@ -73,6 +74,11 @@ function fakeQuery(email, messages) {
 		async interrupt() { closed = true; },
 		async accountInfo() { return { email, subscriptionType: "max" }; },
 	};
+}
+
+/** The claude.ai connector servers a query declared to its child. */
+function declaredConnectors(options) {
+	return Object.keys(options.mcpServers ?? {}).filter((name) => name.startsWith("claude.ai "));
 }
 
 const answered = (text) => [
@@ -182,5 +188,47 @@ describe("a usage limit", () => {
 		assert.equal(calls, 2);
 		assert.equal(errors(events).length, 1);
 		assert.match(errors(events)[0], /weekly limit/);
+	});
+});
+
+// claude.ai connectors belong to an account, and a declared one is held for at
+// child start (alwaysLoad). The on-disk inventory a previous query or process
+// wrote must not hand the old account's servers to the new account's child.
+describe("the old account's connectors", () => {
+	const SLACK = { name: "Slack", installedServerId: "id-slack", installState: "connected" };
+	beforeEach(() => { process.env.CLAUDE_BRIDGE_ENABLE_CONNECTORS = "1"; });
+	afterEach(() => { delete process.env.CLAUDE_BRIDGE_ENABLE_CONNECTORS; });
+
+	it("are not declared once the folder's state file names another account", { timeout: 10_000 }, async () => {
+		signIn("old@example.com");
+		// What an earlier process read for the old account.
+		writeCachedConnectors([SLACK], root, Date.now(), "old@example.com");
+		const declared = [];
+		__testSetSdkQueryFactory(({ options }) => {
+			declared.push(declaredConnectors(options));
+			return fakeQuery(declared.length === 1 ? "old@example.com" : "new@example.com", answered(`reply-${declared.length}`));
+		});
+
+		await collect(streamClaudeAgentSdk(model, context, { sessionId: "connectors-old" }));
+		signIn("new@example.com");
+		await collect(streamClaudeAgentSdk(model, context, { sessionId: "connectors-new" }));
+		assert.deepEqual(declared, [["claude.ai Slack"], []]);
+	});
+
+	it("are not declared after a child reported another account", { timeout: 10_000 }, async () => {
+		// No state file to tell the accounts apart: only the children's reports do.
+		writeCachedConnectors([SLACK], root);
+		const emails = ["one@example.com", "two@example.com", "two@example.com"];
+		const declared = [];
+		__testSetSdkQueryFactory(({ options }) => {
+			declared.push(declaredConnectors(options));
+			return fakeQuery(emails[declared.length - 1], answered(`reply-${declared.length}`));
+		});
+
+		for (const sessionId of ["reported-1", "reported-2", "reported-3"]) await collect(streamClaudeAgentSdk(model, context, { sessionId }));
+		// The second query's child is the first to report the new account, after
+		// its own servers were chosen; the query after it gets none of the old ones.
+		assert.deepEqual(declared[0], ["claude.ai Slack"]);
+		assert.deepEqual(declared[2], []);
 	});
 });

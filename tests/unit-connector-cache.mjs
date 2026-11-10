@@ -70,6 +70,16 @@ test("a file whose recorded scope disagrees with the requested one is rejected",
 	});
 });
 
+test("an entry belongs to the login it was read for, and names it only by digest", () => {
+	withStateDir(() => {
+		assert.equal(writeCachedConnectors([SLACK], "/scope/a", Date.now(), "old@example.com"), true);
+		assert.equal(readFileSync(connectorCachePath("/scope/a"), "utf8").includes("old@example.com"), false, "the email must not be written to disk");
+		assert.deepEqual(readCachedConnectors("/scope/a", Date.now(), "old@example.com"), [SLACK]);
+		assert.equal(readCachedConnectors("/scope/a", Date.now(), "new@example.com"), undefined, "another account's entry is not read");
+		assert.equal(readCachedConnectors("/scope/a"), undefined, "nor is it read when the folder names no account");
+	});
+});
+
 test("a version-1 file (raw scope path) is rejected wholesale", () => {
 	withStateDir(() => {
 		const path = connectorCachePath("/scope/a");

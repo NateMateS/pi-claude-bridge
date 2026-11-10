@@ -17,10 +17,10 @@
 //     belongs to one account, misses once.
 // The email appears only in the notice, never in a log line.
 
-import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { safeNotify } from "./bridge-state.ts";
+import { claudeLoginFileEmail } from "./claude-state-file.ts";
 import { scopeKeyFor } from "./connector-cache.ts";
 import { forgetConnectorServers } from "./connector-runtime.ts";
 import { debug } from "./debug.ts";
@@ -64,24 +64,10 @@ export function noteClaudeLogin(configDir: string | undefined, email: string | u
 	const previous = seen.get(scope);
 	seen.set(scope, email);
 	if (previous === undefined || previous === email) return;
-	debug(`claude login: the account signed in to ${scope} changed; dropping its connector inventory and shown rate-limit states`);
+	debug(`claude login: the account signed in to ${scope} changed; dropping its connector inventory (memory and disk) and shown rate-limit states`);
 	forgetConnectorServers(configDir);
 	forgetRateLimitNotices();
 	safeNotify(`Pi Claude: the Claude login in ${folderLabel(configDir)} is now ${email}.`, "info");
-}
-
-/** The account Claude Code's state file says the folder is signed in to:
- *  `oauthAccount.emailAddress` in `<CLAUDE_CONFIG_DIR>/.claude.json`, or in
- *  `~/.claude.json` for the default folder. An account switcher rewrites it
- *  when it switches. */
-export function claudeLoginFileEmail(configDir: string | undefined): string | undefined {
-	try {
-		const parsed = JSON.parse(readFileSync(join(configDir ?? homedir(), ".claude.json"), "utf8")) as { oauthAccount?: { emailAddress?: unknown } };
-		const email = parsed?.oauthAccount?.emailAddress;
-		return typeof email === "string" && email.trim() ? email.trim() : undefined;
-	} catch {
-		return undefined;
-	}
 }
 
 /** What decides a query's resend after a usage limit: the account its child

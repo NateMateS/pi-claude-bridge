@@ -7,7 +7,8 @@
 // nothing and connectors may race the first manifest, but the turn runs.
 
 import { readFileSync as nodeReadFileSync } from "node:fs";
-import { readCachedConnectors, scopeKeyFor, writeCachedConnectors } from "./connector-cache.ts";
+import { forgetCachedConnectors, readCachedConnectors, scopeKeyFor, writeCachedConnectors } from "./connector-cache.ts";
+import { claudeLoginFileEmail } from "./claude-state-file.ts";
 import { listAccountConnectors, resolveClaudeOAuth } from "./connector-inventory.ts";
 import { connectorMcpServers } from "./connectors.ts";
 import { debug } from "./debug.ts";
@@ -22,7 +23,9 @@ export function readCredentialFile(path: string): string | undefined {
 	}
 }
 
-const connectorServerCache = new Map<string, Record<string, unknown>>();
+// Each scope's servers with the account its folder was signed in to when they
+// were read (scopeLogin): another account's are never declared.
+const connectorServerCache = new Map<string, { servers: Record<string, unknown>; login: string | undefined }>();
 const connectorServerPending = new Set<string>();
 // Epoch ms of the last FAILED inventory attempt per scope, so a persistently
 // failing account cools down instead of issuing one HTTPS request per turn
@@ -49,6 +52,13 @@ function connectorScopeKey(claudeConfigDir: string | undefined = process.env.CLA
 	return scopeKeyFor(claudeConfigDir);
 }
 
+/** The account Claude Code's state file names for the scope's folder. An
+ *  outside switcher (magpie's switch of a spent account) changes it with the
+ *  login, so an inventory read for another account is not used. */
+function scopeLogin(claudeConfigDir: string | undefined): string | undefined {
+	return claudeLoginFileEmail((claudeConfigDir ?? process.env.CLAUDE_CONFIG_DIR)?.trim() || undefined);
+}
+
 // Credential resolution env for a selected scope: managed requests always pass
 // their RESOLVED dir (accountSessionScope), so the parent's CLAUDE_CONFIG_DIR
 // never leaks into another profile's lookup; legacy passes undefined and keeps
@@ -72,7 +82,11 @@ export function connectorCredentialEnv(claudeConfigDir: string | undefined = pro
 // per-scope cooldown so a failing account does not re-prime every turn.
 export function primeConnectorServers(claudeConfigDir?: string, overrides: PrimeConnectorOverrides = {}): void {
 	const key = connectorScopeKey(claudeConfigDir);
-	if (connectorServerCache.has(key) || connectorServerPending.has(key)) return;
+	const login = scopeLogin(claudeConfigDir);
+	const ready = connectorServerCache.get(key);
+	if (ready && ready.login !== login) connectorServerCache.delete(key);
+	else if (ready) return;
+	if (connectorServerPending.has(key)) return;
 	const now = overrides.now ?? Date.now;
 	const cooldownMs = overrides.failureCooldownMs ?? CONNECTOR_PRIME_FAILURE_COOLDOWN_MS;
 	const failedAt = connectorServerFailureAt.get(key);
@@ -103,12 +117,12 @@ export function primeConnectorServers(claudeConfigDir?: string, overrides: Prime
 			const servers = connectorMcpServers(inventory);
 			debug(`connectors: declaring ${Object.keys(servers).length} of ${inventory.connectors.length} installed`,
 				Object.keys(servers).join(", ") || "none");
-			connectorServerCache.set(key, servers);
+			connectorServerCache.set(key, { servers, login });
 			connectorServerFailureAt.delete(key);
 			// Persist so the NEXT cold process has this synchronously. Priming always
 			// loses the race against turn 1 in its own process; a cache written by an
 			// earlier run is the only thing turn 1 can read in time.
-			if (writeCachedConnectors(inventory.connectors, key)) {
+			if (writeCachedConnectors(inventory.connectors, key, Date.now(), login)) {
 				debug(`connectors: cached ${inventory.connectors.length} entries`);
 			}
 		} catch (error) {
@@ -121,26 +135,28 @@ export function primeConnectorServers(claudeConfigDir?: string, overrides: Prime
 	})();
 }
 
-/** Drop a scope's inventory once its login is another account
- *  (claude-login.ts): the next snapshot primes it again. */
+/** Drop a scope's inventory, in memory and on disk, once its login is
+ *  another account (claude-login.ts): the next snapshot primes it again. */
 export function forgetConnectorServers(claudeConfigDir?: string): void {
 	const key = connectorScopeKey(claudeConfigDir);
 	connectorServerCache.delete(key);
 	connectorServerFailureAt.delete(key);
+	forgetCachedConnectors(key);
 }
 
 /** Synchronous snapshot for the query path; `{}` until priming resolves. */
 export function connectorServersSnapshot(claudeConfigDir?: string): Record<string, unknown> {
 	const key = connectorScopeKey(claudeConfigDir);
+	const login = scopeLogin(claudeConfigDir);
 	const ready = connectorServerCache.get(key);
-	if (ready) return ready;
+	if (ready && ready.login === login) return ready.servers;
 	// Always start (or continue) the live fetch — the cache is a head start, not
 	// a replacement, and the refresh keeps the next process current.
 	primeConnectorServers(claudeConfigDir);
 	// Fall back to the previous run's inventory, read synchronously. This is the
 	// only thing that can populate turn 1 of a cold process, because priming
 	// cannot finish before the first query is built.
-	const cached = readCachedConnectors(key);
+	const cached = readCachedConnectors(key, Date.now(), login);
 	if (!cached) return {};
 	const servers = connectorMcpServers({ ok: true, complete: true, connectors: cached });
 	if (Object.keys(servers).length === 0) return {};

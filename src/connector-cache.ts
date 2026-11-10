@@ -16,11 +16,14 @@
 // The on-disk format has an external reader: a host re-implements the read
 // half (path `<piUserDir()>/connector-cache/<sha256(scope key).hex[0..16]>.json`,
 // payload `{version, scope, savedAt, connectors}` with `scope` the full sha256
-// hex of the scope key, 7-day max age). To change it, bump CACHE_VERSION so
-// their staleness check rejects rather than misreads, and say so in the
-// changelog. `unit-connector-cache.mjs` pins the path shape and payload keys.
+// hex of the scope key, 7-day max age; an optional `login`, the sha256 hex of
+// the account the folder was signed in to, is added and checked here only, so
+// a reader that ignores it still reads the format right). To change it, bump
+// CACHE_VERSION so their staleness check rejects rather than misreads, and say
+// so in the changelog. `unit-connector-cache.mjs` pins the path shape and
+// payload keys.
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { piUserDir } from "./config.ts";
 import { debug } from "./debug.ts";
@@ -47,6 +50,13 @@ export function scopeKeyFor(claudeConfigDir?: string): string {
 
 export function connectorCacheScopeKey(env: NodeJS.ProcessEnv = process.env): string {
 	return scopeKeyFor(env.CLAUDE_CONFIG_DIR);
+}
+
+// The login an entry belongs to, hashed like the scope: the account's email
+// does not belong in a state file either. Undefined when the folder's state
+// file names no account.
+function loginDigest(login: string | undefined): string | undefined {
+	return login ? createHash("sha256").update(`login\u0000${login}`).digest("hex") : undefined;
 }
 
 // Full sha256 hex of a scope key. The filename keeps only the first 16 chars;
@@ -76,6 +86,7 @@ export function connectorCachePath(scopeKey: string = connectorCacheScopeKey()):
 export function readCachedConnectors(
 	scopeKey: string = connectorCacheScopeKey(),
 	now: number = Date.now(),
+	login?: string,
 ): ConnectorEntry[] | undefined {
 	let raw: string;
 	try {
@@ -100,6 +111,10 @@ export function readCachedConnectors(
 	// the raw scope key — a config-dir path is account-identifying and the
 	// filename is already hashed for the same reason.
 	if (parsed?.scope !== connectorCacheScopeDigest(scopeKey)) return undefined;
+	// The connectors belong to the account the folder was signed in to when
+	// they were read. After an outside switcher signs it in to another account
+	// they are that old account's, so an entry for another login is not read.
+	if ((typeof parsed?.login === "string" ? parsed.login : undefined) !== loginDigest(login)) return undefined;
 	const savedAt = typeof parsed?.savedAt === "number" ? parsed.savedAt : 0;
 	if (!savedAt || now - savedAt > MAX_AGE_MS || savedAt > now) return undefined;
 	if (!Array.isArray(parsed?.connectors)) return undefined;
@@ -114,6 +129,7 @@ export function writeCachedConnectors(
 	connectors: ConnectorEntry[],
 	scopeKey: string = connectorCacheScopeKey(),
 	now: number = Date.now(),
+	login?: string,
 ): boolean {
 	if (!Array.isArray(connectors) || connectors.length === 0) return false;
 	const path = connectorCachePath(scopeKey);
@@ -121,7 +137,7 @@ export function writeCachedConnectors(
 		mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
 		writeFileSync(
 			path,
-			JSON.stringify({ version: CACHE_VERSION, scope: connectorCacheScopeDigest(scopeKey), savedAt: now, connectors }),
+			JSON.stringify({ version: CACHE_VERSION, scope: connectorCacheScopeDigest(scopeKey), ...(login ? { login: loginDigest(login) } : {}), savedAt: now, connectors }),
 			{ mode: 0o600 },
 		);
 		return true;
@@ -130,5 +146,15 @@ export function writeCachedConnectors(
 		// process re-loses the turn-1 race this cache exists to win — say so.
 		debug(`connector-cache: write failed ${path}:`, error instanceof Error ? error.message : String(error));
 		return false;
+	}
+}
+
+/** Delete a scope's entry: its login is another account now
+ *  (claude-login.ts). Best-effort, like the write. */
+export function forgetCachedConnectors(scopeKey: string = connectorCacheScopeKey()): void {
+	try {
+		rmSync(connectorCachePath(scopeKey), { force: true });
+	} catch (error) {
+		debug(`connector-cache: delete failed ${connectorCachePath(scopeKey)}:`, error instanceof Error ? error.message : String(error));
 	}
 }
