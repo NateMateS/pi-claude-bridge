@@ -29,7 +29,7 @@ import { ServedToolServer } from "./served-tools.ts";
 import { contentShape, debug, diagDump, makeCliDebugOptions, parseErrorShape } from "./debug.ts";
 import { noteAnomaly } from "./agent-notice.ts";
 import type { preflightClaudeExecutable, resolveClaudeExecutable } from "./claude-executable.ts";
-import { getSharedSession, laneDialogUI, markSessionForRebuild, reportToolResultMismatch, setSharedSession, type RebuildMark, type SessionState } from "./bridge-state.ts";
+import { getSharedSession, laneDialogUI, markSessionForRebuild, requestModelSwitch, reportToolResultMismatch, setSharedSession, type RebuildMark, type SessionState } from "./bridge-state.ts";
 import { refusalDialogHandler } from "./refusal-dialog.ts";
 import { defaultLoginConfigDir, loginRetryDue } from "./claude-login.ts";
 import { claudeLoginFileEmail } from "./claude-state-file.ts";
@@ -413,6 +413,7 @@ class QueryRun {
 		const dialogUI = laneDialogUI(laneId);
 		queryCtx.userDialogs.onChange = () => this.streamIdleWatchdog?.refresh();
 		queryCtx.userDialogs.onResolved = (uuids) => retractMessages(queryCtx, uuids, "the user answered the model-switch question");
+		queryCtx.userDialogs.switchChat = (modelId) => requestModelSwitch(laneId, modelId);
 		const built = buildClaudeQueryOptions({
 			cwd,
 			queryModel: model,

@@ -99,7 +99,7 @@ describe("a refusal in the middle of a reply", () => {
 		assert.deepEqual(texts(message), ["Hello from claude-opus-4-8."]);
 	});
 
-	for (const answer of ["Continue on Claude Opus 4.8", "Stop here"]) {
+	for (const answer of ["Answer this with Claude Opus 4.8", "Stop here"]) {
 		it(`asks the person at the session, and on "${answer}" the reply holds what Claude Code kept`, async () => {
 			const lane = `lane-asked-${answer.length}`;
 			const asked = [];
@@ -143,7 +143,7 @@ describe("a refusal in the middle of a reply", () => {
 				assert.equal(options.settings.switchModelsOnFlag, false);
 				assert.deepEqual(options.supportedDialogKinds, ["refusal_fallback_prompt"]);
 				assert.equal(asked.length, 1);
-				assert.deepEqual(asked[0].options, ["Continue on Claude Opus 4.8", "Stop here"]);
+				assert.deepEqual(asked[0].options, ["Answer this with Claude Opus 4.8", "Switch this chat to Claude Opus 4.8", "Stop here"]);
 				if (answer === "Stop here") {
 					assert.equal(message.stopReason, "error");
 					assert.deepEqual(texts(message), [FIRST], "the declined attempt's partial leaves the reply");

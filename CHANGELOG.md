@@ -6,6 +6,10 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ### Added
 
+- **The question about a flagged request can keep the chat on the fallback model.**
+  - **Before:** the question offered the fallback model for the rest of the turn, or stop. A flagged request stays in the conversation, so the next message to Fable could be declined again, and moving the chat to Opus meant finding it in `/model`.
+  - **Now:** a third choice, "Switch this chat to <fallback>", answers the same way and moves Pi's model to the fallback once the turn ends, so the next message reads the cache that answer wrote. The question also says what Stop leaves: editing the message, which takes the flagged request out of the conversation, or retrying.
+
 - **A request a safety classifier flags asks before it moves to another model.**
   - **Before:** when Fable, Opus 5.5, Sonnet 5.5 or Opus 5 declined a request twice, Claude Code moved it to a fallback model (Opus 4.8 or Opus 5) on its own, and the bridge only said so afterwards. A refusal that came after part of a reply left that refused text in the reply. A refusal that stood (no fallback model, or `switchModelsOnFlag` off) dropped the Claude session, so the next turn rebuilt it and re-wrote the conversation's prompt cache.
   - **Now:** a Pi session with a UI asks, through Pi's own dialog: continue on the fallback model for this turn, or stop with the refusal. The retry runs inside the same Claude Code request, and the next message goes to the selected model again. A session without a UI still switches on its own, and `provider.switchModelsOnFlag` (`true` always switch, `false` never without asking) chooses otherwise. A refused partial reply Claude Code retracts leaves the Pi reply, and a refusal that stands keeps the session, so the next turn reads the conversation before it from the cache.

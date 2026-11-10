@@ -13,7 +13,7 @@ import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
 import { buildModels } from "../src/models.ts";
 import { buildClaudeQueryOptions } from "../src/query-options.ts";
 import { loadConfig } from "../src/config.ts";
-import { forgetLaneDialogUI, laneDialogUI, recordLaneDialogUI } from "../src/bridge-state.ts";
+import { forgetLaneDialogUI, laneDialogUI, recordLaneDialogUI, requestModelSwitch, takeModelSwitch } from "../src/bridge-state.ts";
 import { createStreamIdleWatchdog } from "../src/stream-idle-watchdog.ts";
 import { REFUSAL_FALLBACK_DIALOG, flaggedRequestMode, refusalDialogHandler, refusalDialogText } from "../src/refusal-dialog.ts";
 
@@ -124,22 +124,28 @@ describe("which queries ask", () => {
 
 describe("the question", () => {
 	it("names both models, what was flagged, and what each choice does", () => {
-		const text = refusalDialogText(PAYLOAD);
+		const text = refusalDialogText(PAYLOAD, { canSwitchChat: true });
 		const [heading, ...body] = text.title.split("\n");
 		assert.equal(heading, "Claude Fable 5.2 declined this request");
 		assert.match(body.join(" "), /safety classifier flagged the request \(cybersecurity\)/);
-		assert.match(body.join(" "), /Claude Opus 4\.8 can answer it instead/);
-		assert.match(body.join(" "), /for the rest of this turn\. Your next message goes to Claude Fable 5\.2 again\./);
-		assert.match(body.join(" "), /Stop ends the turn with the refusal\./);
-		assert.equal(text.retry, "Continue on Claude Opus 4.8");
+		assert.match(body.join(" "), /Claude Opus 4\.8 can answer it, for this turn only or for the rest of this chat\./);
+		assert.match(body.join(" "), /Stop ends the turn; you can then edit your message or retry\./);
+		assert.equal(text.thisTurn, "Answer this with Claude Opus 4.8");
+		assert.equal(text.wholeChat, "Switch this chat to Claude Opus 4.8");
 		assert.equal(text.stop, "Stop here");
+	});
+
+	it("offers no chat switch where the session's model can't be changed", () => {
+		const text = refusalDialogText(PAYLOAD);
+		assert.equal(text.wholeChat, undefined);
+		assert.match(text.title, /Claude Opus 4\.8 can answer it, for this turn only\.\n/);
 	});
 
 	it("words the biology fallback to Opus 5, and adds Claude Code's guidance when it sends some", () => {
 		const text = refusalDialogText({ originalModel: "claude-opus-5-5", fallbackModel: "claude-opus-5", apiRefusalCategory: "bio", guidanceText: "Try a new session." });
 		assert.match(text.title, /^Claude Opus 5\.5 declined this request\n/);
 		assert.match(text.title, /\(biology\)/);
-		assert.equal(text.retry, "Continue on Claude Opus 5");
+		assert.equal(text.thisTurn, "Answer this with Claude Opus 5");
 		assert.match(text.title, /\nTry a new session\.$/);
 	});
 
@@ -156,12 +162,36 @@ describe("the answer Claude Code gets", () => {
 		const result = await refusalDialogHandler(ui, waiting)(request(), { signal: new AbortController().signal, requestId: "r1" });
 		assert.deepEqual(result, { behavior: "completed", result: "retry_fallback" });
 		assert.equal(waiting.retriesChosen, 1, "the switch the user chose is not announced back to them");
-		assert.deepEqual(ui.asked[0].options, ["Continue on Claude Opus 4.8", "Stop here"]);
+		assert.deepEqual(ui.asked[0].options, ["Answer this with Claude Opus 4.8", "Stop here"]);
 		assert.ok(ui.asked[0].signal, "Claude Code's signal reaches Pi's dialog, so a withdrawn question closes");
 	});
 
+	it("retries and keeps the chat on the fallback model when the user switches the chat", async () => {
+		const switched = [];
+		const waiting = { open: 0, switchChat: (id) => switched.push(id) };
+		const ui = fakeUI(({ options }) => options[1]);
+		const result = await refusalDialogHandler(ui, waiting)(request(), { signal: new AbortController().signal, requestId: "r2" });
+		assert.deepEqual(ui.asked[0].options, ["Answer this with Claude Opus 4.8", "Switch this chat to Claude Opus 4.8", "Stop here"]);
+		assert.deepEqual(result, { behavior: "completed", result: "retry_fallback" });
+		assert.deepEqual(switched, ["claude-opus-4-8"]);
+		// This turn only: no switch.
+		const once = { open: 0, switchChat: (id) => switched.push(id) };
+		await refusalDialogHandler(fakeUI(({ options }) => options[0]), once)(request(), { signal: new AbortController().signal, requestId: "r3" });
+		assert.deepEqual(switched, ["claude-opus-4-8"]);
+	});
+
+	it("keeps the switch the user chose for the session's next agent_end, once", () => {
+		requestModelSwitch("lane-switch", "claude-opus-4-8");
+		assert.equal(takeModelSwitch("lane-switch"), "claude-opus-4-8");
+		assert.equal(takeModelSwitch("lane-switch"), undefined);
+		requestModelSwitch(undefined, "claude-opus-4-8");
+		requestModelSwitch("lane-gone", "claude-opus-4-8");
+		forgetLaneDialogUI("lane-gone");
+		assert.equal(takeModelSwitch("lane-gone"), undefined, "a session that ended drops its switch");
+	});
+
 	it("leaves the refusal standing when the user stops, dismisses, or the question fails", async () => {
-		for (const answer of [({ options }) => options[1], () => undefined, () => { throw new Error("ui gone"); }]) {
+		for (const answer of [({ options }) => options.at(-1), () => undefined, () => { throw new Error("ui gone"); }]) {
 			const waiting = { open: 0 };
 			const result = await refusalDialogHandler(fakeUI(answer), waiting)(request(), { signal: new AbortController().signal, requestId: "r" });
 			assert.deepEqual(result, { behavior: "cancelled" });

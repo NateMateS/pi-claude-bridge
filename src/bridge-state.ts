@@ -206,6 +206,36 @@ export function laneDialogUI(laneId: string | undefined): ExtensionUIContext | u
 
 export function forgetLaneDialogUI(sessionId: string): void {
 	laneDialogUIStore().delete(sessionId);
+	pendingModelSwitchStore().delete(sessionId);
+}
+
+// A model the user chose, in the bridge's question, to keep the session on:
+// applied at the session's agent_end (index.ts), once the turn Claude Code
+// already moved to that model has ended. Changing Pi's model mid-turn would
+// send that turn's later tool-result calls under another model than the
+// Claude Code query still running.
+const PENDING_MODEL_SWITCH_SYMBOL = Symbol.for("kendex.pi.claude-bridge.pending-model-switch.v1");
+
+function pendingModelSwitchStore(): Map<string, string> {
+	const host = globalThis as Record<symbol, unknown>;
+	let store = host[PENDING_MODEL_SWITCH_SYMBOL] as Map<string, string> | undefined;
+	if (!store) {
+		store = new Map<string, string>();
+		host[PENDING_MODEL_SWITCH_SYMBOL] = store;
+	}
+	return store;
+}
+
+export function requestModelSwitch(laneId: string | undefined, modelId: string): void {
+	if (laneId !== undefined) pendingModelSwitchStore().set(laneId, modelId);
+}
+
+/** The model this session is to switch to, removed as it is read. */
+export function takeModelSwitch(laneId: string): string | undefined {
+	const store = pendingModelSwitchStore();
+	const modelId = store.get(laneId);
+	store.delete(laneId);
+	return modelId;
 }
 
 export function recordStartedLane(sessionManager: object, sessionId: string, cwd: string): void {

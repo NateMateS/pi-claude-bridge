@@ -56,15 +56,19 @@ export interface RefusalDialogPayload {
 
 export interface RefusalDialogText {
 	title: string;
-	retry: string;
+	/** The fallback model answers the rest of this turn. */
+	thisTurn: string;
+	/** The same, and the session stays on the fallback model; absent when
+	 *  the session's model cannot be changed. */
+	wholeChat?: string;
 	stop: string;
 }
 
-/** The question Pi shows: a heading line, then what happened and what each
- *  choice does. Pi's select has no separate body, so the lines after the
+/** The question Pi shows: a heading line, then what happened and what the
+ *  choices do. Pi's select has no separate body, so the lines after the
  *  first carry it; Pi's TUI and hosts that render a multi-line title show
  *  them under the heading. */
-export function refusalDialogText(payload: RefusalDialogPayload): RefusalDialogText {
+export function refusalDialogText(payload: RefusalDialogPayload, { canSwitchChat = false }: { canSwitchChat?: boolean } = {}): RefusalDialogText {
 	const original = typeof payload.originalModel === "string" ? modelDisplayName(payload.originalModel) : "The model";
 	const fallback = typeof payload.fallbackModel === "string" ? modelDisplayName(payload.fallbackModel) : "another model";
 	const category = typeof payload.apiRefusalCategory === "string" ? CATEGORY_WORDS[payload.apiRefusalCategory] ?? payload.apiRefusalCategory : undefined;
@@ -72,11 +76,18 @@ export function refusalDialogText(payload: RefusalDialogPayload): RefusalDialogT
 	const lines = [
 		`${original} declined this request`,
 		`Its safety classifier flagged the request${category ? ` (${category})` : ""}.`,
-		`${fallback} can answer it instead, for the rest of this turn. Your next message goes to ${original} again.`,
-		`Stop ends the turn with the refusal.`,
+		canSwitchChat
+			? `${fallback} can answer it, for this turn only or for the rest of this chat.`
+			: `${fallback} can answer it, for this turn only.`,
+		`Stop ends the turn; you can then edit your message or retry.`,
 		...(guidance ? [guidance] : []),
 	];
-	return { title: lines.join("\n"), retry: `Continue on ${fallback}`, stop: `Stop here` };
+	return {
+		title: lines.join("\n"),
+		thisTurn: `Answer this with ${fallback}`,
+		...(canSwitchChat ? { wholeChat: `Switch this chat to ${fallback}` } : {}),
+		stop: `Stop here`,
+	};
 }
 
 /** A query's questions to the user: how many are open, so the stream-idle
@@ -90,6 +101,9 @@ export interface UserDialogs {
 	/** The question was answered (any answer, or withdrawn): the partial
 	 *  answer it concerns leaves the reply, as Claude Code's payload asks. */
 	onResolved?: (retractedMessageUuids: unknown) => void;
+	/** Keep the session on this model once the turn ends; absent when the
+	 *  session's model cannot be changed from here. */
+	switchChat?: (modelId: string) => void;
 }
 
 /** The `onUserDialog` a query passes to Claude Code when it asks. */
@@ -97,14 +111,18 @@ export function refusalDialogHandler(ui: DialogUI, waiting: UserDialogs): OnUser
 	return async (request, { signal }) => {
 		// Only the declared kind arrives; anything else gets Claude Code's default.
 		if (request.dialogKind !== REFUSAL_FALLBACK_DIALOG) return { behavior: "cancelled" };
-		const text = refusalDialogText(request.payload as RefusalDialogPayload);
+		const fallbackModel = typeof request.payload.fallbackModel === "string" ? request.payload.fallbackModel : undefined;
+		const text = refusalDialogText(request.payload as RefusalDialogPayload, { canSwitchChat: Boolean(waiting.switchChat && fallbackModel) });
 		debug(`refusal dialog: asking (${JSON.stringify({ originalModel: request.payload.originalModel, fallbackModel: request.payload.fallbackModel, category: request.payload.apiRefusalCategory })})`);
 		waiting.open++;
 		waiting.onChange?.();
 		try {
-			const choice = await ui.select(text.title, [text.retry, text.stop], { signal });
-			debug(`refusal dialog: ${signal.aborted ? "withdrawn" : choice === text.retry ? "retry chosen" : choice === text.stop ? "stop chosen" : "dismissed"}`);
-			if (choice !== text.retry || signal.aborted) return { behavior: "cancelled" };
+			const options = [text.thisTurn, ...(text.wholeChat ? [text.wholeChat] : []), text.stop];
+			const choice = await ui.select(text.title, options, { signal });
+			const answer = signal.aborted ? "withdrawn" : choice === text.thisTurn ? "this turn" : choice !== undefined && choice === text.wholeChat ? "whole chat" : choice === text.stop ? "stop" : "dismissed";
+			debug(`refusal dialog: ${answer}`);
+			if (answer !== "this turn" && answer !== "whole chat") return { behavior: "cancelled" };
+			if (answer === "whole chat" && fallbackModel) waiting.switchChat?.(fallbackModel);
 			waiting.retriesChosen = (waiting.retriesChosen ?? 0) + 1;
 			return { behavior: "completed", result: "retry_fallback" };
 		} catch (error) {

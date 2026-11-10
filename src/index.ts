@@ -17,7 +17,7 @@ import { logVersions } from "./versions.ts";
 import { noteAnomaly, notePromptSource, takeAgentNotice } from "./agent-notice.ts";
 import { preflightClaudeExecutable, resolveClaudeExecutable } from "./claude-executable.ts";
 import { connectorsEnabledFor, settingSourcesForQuery } from "./connectors.ts";
-import { deleteSharedSessionLane, forgetLaneDialogUI, getExtensionApi, getSharedSession, noteReloadWithLiveWriter, recordLaneDialogUI, recordStartedLane, safeNotify, setExtensionApi, setPiUI, setSharedSession, takeReloadWithLiveWriter, takeStartedLane, type SessionState } from "./bridge-state.ts";
+import { deleteSharedSessionLane, forgetLaneDialogUI, getExtensionApi, getSharedSession, noteReloadWithLiveWriter, recordLaneDialogUI, recordStartedLane, safeNotify, setExtensionApi, setPiUI, setSharedSession, takeModelSwitch, takeReloadWithLiveWriter, takeStartedLane, type SessionState } from "./bridge-state.ts";
 import { primeConnectorServers } from "./connector-runtime.ts";
 import { cancelScheduledSessionPersistence, isForeignConversation, persistedClaudeSessionId, restoreSharedSessionFromPi, schedulePersistSharedSession, syncSharedSession } from "./session-persistence.ts";
 import { noteUnsavedLane } from "./session-ledger.ts";
@@ -495,6 +495,17 @@ export default function (pi: ExtensionAPI) {
 		// Only a session with UI is told about leftover account keys.
 		if (ctx.hasUI) noteRetiredAccountKeys();
 	}));
+	// The user chose, in the bridge's question about a flagged request, to
+	// keep this chat on the fallback model: Claude Code already moved the turn
+	// there, and Pi's model follows once the turn has ended (refusal-dialog.ts).
+	pi.on("agent_end", async (_event, ctx) => {
+		const modelId = takeModelSwitch(ctx.sessionManager.getSessionId());
+		if (modelId === undefined || ctx.model?.provider === PROVIDER_ID && ctx.model.id === modelId) return;
+		const model = ctx.modelRegistry.find(PROVIDER_ID, modelId);
+		const switched = model ? await pi.setModel(model).catch(() => false) : false;
+		debug(`refusal dialog: chat switched to ${modelId}: ${switched}`);
+		if (!switched) safeNotify(`Pi Claude: could not switch this chat to ${modelId}; pick it with /model.`, "warning");
+	});
 	pi.on("session_shutdown", async (event, ctx) => {
 		const sessionId = takeStartedLane(ctx.sessionManager) ?? ctx.sessionManager.getSessionId();
 		forgetLaneDialogUI(sessionId);
