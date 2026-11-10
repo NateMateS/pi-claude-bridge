@@ -360,7 +360,11 @@ function addTurnBlock(c: QueryContext, block: any): number {
 	if (c.heldThinking) releaseHeldThinking(c);
 	c.turnBlocks.push(block);
 	const idx = c.turnBlocks.length - 1;
-	if (c.streamAttempt?.open) c.streamAttempt.slots.push(idx);
+	if (c.streamAttempt?.open) {
+		c.streamAttempt.slots.push(idx);
+		const id = c.streamAttempt.id;
+		if (id !== undefined) c.messageSlots.set(id, [...(c.messageSlots.get(id) ?? []), idx]);
+	}
 	return idx;
 }
 
@@ -439,10 +443,33 @@ function discardAbandonedAttempt(c: QueryContext, why: "restreamed" | "non-strea
 	attempt.open = false;
 	// A turn that already ended holds a message Pi owns; leave it untouched.
 	if (!c.currentPiStream || !c.turnOutput) return;
-	const discarded: Array<{ index: number; type: string; id?: string; withdrawn?: true }> = [];
+	const discarded = discardBlocksAt(c, attempt.slots);
+	// The retry reuses the attempt's Anthropic stream indexes.
+	c.childExecutedStreamIndexes.clear();
+	c.suppressedStreamIndexes.clear();
+	debug(`discardAbandonedAttempt: ${why} as ${replacementId ?? "an unidentified message"}; discarded ${discarded.length} block(s) of ${attempt.id ?? "an unidentified message"}:`, describeDiscarded(discarded));
+	// Expected cleanup: Claude Code abandoned a stalled response and asked
+	// again, and the retry is the answer. The attempt's blocks are dropped,
+	// except a completed call whose handler waits (its cancel decides), and
+	// Claude Code never starts a queued call of a discarded attempt.
+	diagDump("stream_attempt_abandoned", { why, messageId: attempt.id, replacementMessageId: replacementId, discarded });
+}
+
+type DiscardedBlock = { index: number; type: string; id?: string; withdrawn?: true };
+
+const describeDiscarded = (discarded: DiscardedBlock[]): string =>
+	discarded.map((entry) => `${entry.type}@${entry.index}${entry.id ? ` [${entry.id}]` : ""}${entry.withdrawn ? " (withdrawn)" : ""}`).join(", ");
+
+/** Take the blocks at `slots` out of the live Pi message: they are left out
+ *  of every terminal message, and nothing more is emitted for them. A
+ *  completed call Pi has been given stays (Pi's result answers it), and so
+ *  does one a handler is already answering; a call whose handler waits is
+ *  withdrawn, any other call is forgotten and never forwarded. */
+function discardBlocksAt(c: QueryContext, slots: number[]): DiscardedBlock[] {
+	const discarded: DiscardedBlock[] = [];
 	const droppedCallIds: string[] = [];
 	const withdrawnCallIds: string[] = [];
-	for (const idx of attempt.slots) {
+	for (const idx of slots) {
 		const block = c.turnBlocks[idx];
 		if (!block || !isLiveBlock(block)) continue;
 		const completedCall = block.type === "toolCall" && !("partialJson" in block);
@@ -454,8 +481,8 @@ function discardAbandonedAttempt(c: QueryContext, why: "restreamed" | "non-strea
 		else if (block.type === "toolCall" && typeof block.id === "string") droppedCallIds.push(block.id);
 		discarded.push({ index: idx, type: block.type, ...(block.type === "toolCall" ? { id: block.id } : {}), ...(withdrawn ? { withdrawn: true as const } : {}) });
 		discardedBlocks.add(block);
-		// The retry reuses the same Anthropic stream indexes: this block must no
-		// longer match their deltas and stops.
+		// A later message may reuse its Anthropic stream index: this block must
+		// no longer match that message's deltas and stops.
 		delete block.index;
 	}
 	c.calls.forget(droppedCallIds);
@@ -463,19 +490,49 @@ function discardAbandonedAttempt(c: QueryContext, why: "restreamed" | "non-strea
 	// arrive, every forward path skips dead ids.
 	for (const id of droppedCallIds) c.calls.dead.add(id);
 	for (const id of withdrawnCallIds) withdrawToolCall(c, id);
-	c.childExecutedStreamIndexes.clear();
-	c.suppressedStreamIndexes.clear();
 	c.turnSawToolCall = c.turnBlocks.some((b: any) => b?.type === "toolCall" && isLiveBlock(b));
 	// An early call still waiting (the replacement's handler can run before its
 	// message_start) armed the grace timer, and nothing re-arms it once its
 	// block streams: disarmed, a stream with no terminal events never ends.
 	if (!c.turnSawToolCall && c.calls.waitingEarlyCalls().length === 0) cancelScheduledToolUseEnd(c);
-	debug(`discardAbandonedAttempt: ${why} as ${replacementId ?? "an unidentified message"}; discarded ${discarded.length} block(s) of ${attempt.id ?? "an unidentified message"}:`, discarded.map((entry) => `${entry.type}@${entry.index}${entry.id ? ` [${entry.id}]` : ""}${entry.withdrawn ? " (withdrawn)" : ""}`).join(", "));
-	// Expected cleanup: Claude Code abandoned a stalled response and asked
-	// again, and the retry is the answer. The attempt's blocks are dropped,
-	// except a completed call whose handler waits (its cancel decides), and
-	// Claude Code never starts a queued call of a discarded attempt.
-	diagDump("stream_attempt_abandoned", { why, messageId: attempt.id, replacementMessageId: replacementId, discarded });
+	return discarded;
+}
+
+/** Record which streamed message an SDK message uuid belongs to, so a
+ *  retraction naming the uuid finds that message's blocks. */
+export function noteSdkMessageUuid(c: QueryContext, uuid: unknown, messageId: unknown): void {
+	if (typeof uuid === "string" && uuid && typeof messageId === "string" && messageId) c.messageIdsByUuid.set(uuid, messageId);
+}
+
+/** Claude Code retracted these messages: the partial answer a safety
+ *  classifier stopped, once the request moved to the fallback model or the
+ *  user declined the move (`retracted_message_uuids`, a replacement's
+ *  `supersedes`, the dialog's `retractedMessageUuids`). Their blocks leave
+ *  this Pi message as an abandoned attempt's do. Idempotent; a uuid of a
+ *  message Pi already holds, or one never seen, changes nothing. A partial
+ *  Claude Code keeps (the first refused attempt, which its retry continues
+ *  from with that noted) is never named, so it stays, as in Claude Code's
+ *  own transcript. */
+export function retractMessages(c: QueryContext, uuids: unknown, why: string): void {
+	if (!Array.isArray(uuids) || uuids.length === 0) return;
+	// A delivered message never changes.
+	if (!c.currentPiStream || !c.turnOutput) return;
+	const messageIds = new Set<string>();
+	for (const uuid of uuids) {
+		const id = typeof uuid === "string" ? c.messageIdsByUuid.get(uuid) : undefined;
+		if (id !== undefined) messageIds.add(id);
+	}
+	for (const id of messageIds) {
+		// A block it was still writing is part of it.
+		if (c.streamAttempt?.open && c.streamAttempt.id === id) releaseHeldThinking(c);
+		const slots = c.messageSlots.get(id);
+		if (!slots) continue;
+		const discarded = discardBlocksAt(c, slots);
+		if (discarded.length === 0) continue;
+		debug(`retractMessages: ${why}; discarded ${discarded.length} block(s) of ${id}:`, describeDiscarded(discarded));
+		// Expected cleanup: Claude Code withdrew a refused partial answer.
+		diagDump("refused_partial_retracted", { why, messageId: id, discarded });
+	}
 }
 
 /** Claude Code cancelled the tagged tools/call for `id`: its bundled MCP

@@ -5,7 +5,7 @@
 import { type Model } from "@earendil-works/pi-ai";
 import { type query, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { classifyClaudeFailure, type ClaudeFailureKind } from "./claude-failure.ts";
-import { dropCallsClaudeCodeAnswered, endStreamForFailure, ensureTurnStarted, noteChildExecutedToolResults, processAssistantMessage, processStreamEvent, queryBlocks, updateTurnResponseModel } from "./assistant-stream.ts";
+import { dropCallsClaudeCodeAnswered, endStreamForFailure, ensureTurnStarted, noteChildExecutedToolResults, noteSdkMessageUuid, processAssistantMessage, processStreamEvent, queryBlocks, retractMessages, updateTurnResponseModel } from "./assistant-stream.ts";
 import { appendIntegrityEntry, getExtensionApi, safeNotify } from "./bridge-state.ts";
 import { defaultLoginConfigDir, loginRetryDue, noteClaudeLogin } from "./claude-login.ts";
 import { type Config } from "./config.ts";
@@ -224,6 +224,7 @@ export async function consumeQuery(
 	const iterator = sdkQuery[Symbol.asyncIterator]();
 	const abandoned = sdkQueryAbandoned(sdkQuery).then((): typeof ABANDONED => ABANDONED);
 	let usageCreditsStop = false;
+	let refusalStop = false;
 	let childSettled: Promise<void> | undefined;
 	queryCtx.resultSeen = false;
 	queryCtx.rateLimitRejection = undefined;
@@ -297,6 +298,10 @@ export async function consumeQuery(
 					if (!failure) holdFailure({ kind: classifyClaudeFailure(sdkError), message: notice || String(sdkError) });
 					break;
 				}
+				// Which streamed message this uuid is, for a later retraction; and a
+				// fallback model's reply names the refused partial it replaces.
+				noteSdkMessageUuid(queryCtx, (message as any).uuid, (message as any).message?.id);
+				retractMessages(queryCtx, (message as any).supersedes, "superseded by the fallback model's reply");
 				if (!streamLive && !queryCtx.turnSawToolCall) break;
 				processAssistantMessage(message, model, customToolNameToPi, queryCtx);
 				break;
@@ -312,6 +317,18 @@ export async function consumeQuery(
 				// the visible output is the query's rendered blocks, and only a
 				// result that is not itself the error (is_error) recovered.
 				const recovered = !(message as any).is_error && queryBlocks(queryCtx).length > 0;
+				// A safety classifier declined the request and it stayed declined
+				// (the user stopped instead of switching models, or there was no
+				// model to switch to). Claude Code finished its request and its
+				// session holds the turn as it continues from it itself, so the
+				// query ends here as a held failure, whose completion keeps the
+				// session record: the SDK's throw after an error result would drop
+				// it, and the next turn would rebuild with a cold prompt cache.
+				if ((message as any).is_error && (message as any).stop_reason === "refusal") {
+					if (!failure) holdFailure({ message: String((message as any).result || "Claude declined this request.") });
+					refusalStop = true;
+					break;
+				}
 				// The attempt answered after all: the rejection did not stop it.
 				if (message.subtype === "success" && !(message as any).is_error) queryCtx.rateLimitRejection = undefined;
 				if (failure && message.subtype === "success" && (queryCtx.committedOutput || recovered)) {
@@ -401,11 +418,17 @@ export async function consumeQuery(
 					const originalModel = (message as any).original_model;
 					const fallbackModel = (message as any).fallback_model;
 					updateTurnResponseModel(fallbackModel, queryCtx);
-					debug("consumeQuery: model_refusal_fallback", JSON.stringify({ originalModel, fallbackModel }));
+					debug("consumeQuery: model_refusal_fallback", JSON.stringify({ originalModel, fallbackModel, retracted: (message as any).retracted_message_uuids?.length ?? 0 }));
+					// The refused partial answer is not part of the reply.
+					retractMessages(queryCtx, (message as any).retracted_message_uuids, "the request moved to the fallback model");
 					// Announce every reroute: Claude Code picks the target per refusal
 					// category (Opus 5.5 can land on Opus 5 or Opus 4.8), not only the
 					// fallback model the bridge configures.
-					if (typeof fallbackModel === "string" && typeof originalModel === "string" && fallbackModel !== originalModel) {
+					// A switch the user just chose in the bridge's question is not
+					// announced back to them (refusal-dialog.ts).
+					const chosen = (queryCtx.userDialogs.retriesChosen ?? 0) > 0;
+					if (chosen) queryCtx.userDialogs.retriesChosen! -= 1;
+					if (!chosen && typeof fallbackModel === "string" && typeof originalModel === "string" && fallbackModel !== originalModel) {
 						safeNotify(
 							`Pi Claude switched ${modelDisplayName(originalModel)} to ${modelDisplayName(fallbackModel)} after Claude Code safety fallback.`,
 							"info",
@@ -473,7 +496,7 @@ export async function consumeQuery(
 				debug("consumeQuery: unhandled SDK message type", message.type);
 				break;
 		}
-		if (usageCreditsStop) {
+		if (usageCreditsStop || refusalStop) {
 			await Promise.race([iterator.return?.(undefined), abandoned]);
 			break;
 		}

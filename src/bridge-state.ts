@@ -176,6 +176,38 @@ function startedLaneStore(): WeakMap<object, string> {
 	return store;
 }
 
+// The UI each Pi session opens dialogs in, keyed by its lane, for sessions a
+// person can answer (ctx.hasUI: the TUI and RPC hosts, not print mode). Read
+// when a query decides whether a flagged request asks (refusal-dialog.ts).
+// On globalThis like the started lanes: a child agent's module copy starts
+// sessions too, and a query must find the UI of its own session.
+const LANE_DIALOG_UIS_SYMBOL = Symbol.for("kendex.pi.claude-bridge.lane-dialog-uis.v1");
+
+function laneDialogUIStore(): Map<string, ExtensionUIContext> {
+	const host = globalThis as Record<symbol, unknown>;
+	let store = host[LANE_DIALOG_UIS_SYMBOL] as Map<string, ExtensionUIContext> | undefined;
+	if (!store) {
+		store = new Map<string, ExtensionUIContext>();
+		host[LANE_DIALOG_UIS_SYMBOL] = store;
+	}
+	return store;
+}
+
+/** Record at session_start whether this session's dialogs reach a person. */
+export function recordLaneDialogUI(sessionId: string, ui: ExtensionUIContext | undefined, hasUI: boolean): void {
+	if (hasUI && ui) laneDialogUIStore().set(sessionId, ui);
+	else laneDialogUIStore().delete(sessionId);
+}
+
+/** The UI a query in this lane asks in, or undefined when nobody can answer. */
+export function laneDialogUI(laneId: string | undefined): ExtensionUIContext | undefined {
+	return laneId === undefined ? undefined : laneDialogUIStore().get(laneId);
+}
+
+export function forgetLaneDialogUI(sessionId: string): void {
+	laneDialogUIStore().delete(sessionId);
+}
+
 export function recordStartedLane(sessionManager: object, sessionId: string, cwd: string): void {
 	startedLaneStore().set(sessionManager, sessionId);
 	notePiSessionStarted(sessionId, cwd);

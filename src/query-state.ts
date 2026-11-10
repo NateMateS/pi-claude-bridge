@@ -16,6 +16,7 @@ import { currentRequestLaneId } from "./request-lane.ts";
 import { debug } from "./debug.ts";
 import { historyDigest } from "./history-digest.ts";
 import type { RequestTiming, StepTotals } from "./request-timing.ts";
+import type { UserDialogs } from "./refusal-dialog.ts";
 import type { ServedToolServer, ServedToolUpdate } from "./served-tools.ts";
 import { __testResetSiblingGroups } from "./sibling-cache.ts";
 import type { SystemNotes } from "./system-notes.ts";
@@ -163,6 +164,9 @@ export class QueryContext {
 	systemNoteUndelivered = false;
 	/** The query's Pi tool calls, their waiting handlers and their results. */
 	readonly calls = new ToolCallLedger();
+	/** Questions to the user Claude Code is waiting on (refusal-dialog.ts):
+	 *  the silence while one is open is the person's, not the child's. */
+	readonly userDialogs: UserDialogs = { open: 0 };
 
 	/** Records that `ids` can no longer be invoked late and applies any
 	 *  served-tool redefinition that was waiting on them. Returns the re-list
@@ -420,6 +424,12 @@ export class QueryContext {
 	 * seen them (see discardAbandonedAttempt in assistant-stream.ts).
 	 */
 	streamAttempt: { id: string | undefined; open: boolean; slots: number[] } | null = null;
+	/** This Pi message's blocks by the streamed message (Anthropic id) that
+	 *  added them, and the SDK message uuids Claude Code gave each streamed
+	 *  message: what a refusal fallback's retraction names (retractMessages in
+	 *  assistant-stream.ts). Per Pi message: a delivered message never changes. */
+	messageSlots = new Map<string, number[]>();
+	messageIdsByUuid = new Map<string, string>();
 	/** Id of the non-streamed replacement message rendered in this Pi turn, so
 	 *  its re-yields render only the blocks not rendered yet. */
 	fallbackMessageId: string | undefined;
@@ -535,6 +545,8 @@ export class QueryContext {
 		this.turnSawToolCall = false;
 		this.handledTerminalError = false;
 		this.streamAttempt = null;
+		this.messageSlots = new Map();
+		this.messageIdsByUuid = new Map();
 		this.fallbackMessageId = undefined;
 		this.continuationStart = null;
 		this.heldThinking = null;

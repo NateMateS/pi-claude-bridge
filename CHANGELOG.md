@@ -6,6 +6,10 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ### Added
 
+- **A request a safety classifier flags asks before it moves to another model.**
+  - **Before:** when Fable, Opus 5.5, Sonnet 5.5 or Opus 5 declined a request twice, Claude Code moved it to a fallback model (Opus 4.8 or Opus 5) on its own, and the bridge only said so afterwards. A refusal that came after part of a reply left that refused text in the reply. A refusal that stood (no fallback model, or `switchModelsOnFlag` off) dropped the Claude session, so the next turn rebuilt it and re-wrote the conversation's prompt cache.
+  - **Now:** a Pi session with a UI asks, through Pi's own dialog: continue on the fallback model for this turn, or stop with the refusal. The retry runs inside the same Claude Code request, and the next message goes to the selected model again. A session without a UI still switches on its own, and `provider.switchModelsOnFlag` (`true` always switch, `false` never without asking) chooses otherwise. A refused partial reply Claude Code retracts leaves the Pi reply, and a refusal that stands keeps the session, so the next turn reads the conversation before it from the cache.
+
 - **Claude Fable 5.2 is in Pi's model menu.**
   - **Before:** Anthropic released Claude Fable 5.2 today, and Claude Code 2.1.321 serves it, but the bridge listed only Fable 5.1. Pi's model menu had no `pi-claude/claude-fable-5-2`, and the bridge told the user Claude Code offered a model it did not list. The SDK the bridge pins carried Claude Code 2.1.284, so a user without a newer `claude` on `PATH` could not run Fable 5.2 at all.
   - **Now:** `pi-claude/claude-fable-5-2` is listed first and Fable 5.1 second, so a session on 5.1 keeps its model. Fable 5.2 gets the same Opus 4.8 safety fallback as Fable 5.1, Opus 5.5 and Opus 5. The Claude Agent SDK moves from 0.3.284 to 0.3.322, whose bundled CLI is Claude Code 2.1.322. The README names Claude Code 2.1.321 as the minimum for Fable 5.2.

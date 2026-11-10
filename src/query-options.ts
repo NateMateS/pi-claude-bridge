@@ -15,6 +15,7 @@ import { PROVIDER_ID } from "./convert.ts";
 import { debug, makeCliDebugOptions } from "./debug.ts";
 import { fallbackModelForPrimaryModel } from "./models.ts";
 import { piMainPromptEvidence, type SystemPromptOrigin } from "./pi-sessions.ts";
+import { REFUSAL_FALLBACK_DIALOG, flaggedRequestMode, type FlaggedRequestMode } from "./refusal-dialog.ts";
 
 // --- Effort level mapping ---
 // Pi reasoning levels → CC SDK effort levels
@@ -62,6 +63,10 @@ export interface BuildClaudeQueryOptionsInput {
 	resumeSessionId: string | null;
 	mcpServers?: Record<string, ReturnType<typeof createSdkMcpServer>>;
 	claudeExecutable?: string;
+	/** Asks the person at the Pi session whether a flagged request moves to
+	 * the fallback model (refusal-dialog.ts). Absent when nobody can answer:
+	 * no UI, or a query that only warms the cache. */
+	refusalDialog?: NonNullable<NonNullable<Parameters<typeof query>[0]["options"]>["onUserDialog"]>;
 }
 
 export interface BuiltClaudeQueryOptions {
@@ -77,6 +82,8 @@ export interface BuiltClaudeQueryOptions {
 	systemPrompt: string;
 	effort?: EffortLevel;
 	fallbackModel?: string;
+	/** What a flagged request does in this query. */
+	flaggedRequests: FlaggedRequestMode;
 }
 
 interface OutboundSystemPrompt {
@@ -124,7 +131,7 @@ export function cacheRetentionEnv(retention: CacheRetention | undefined): Record
 }
 
 export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): BuiltClaudeQueryOptions {
-	const { cwd, queryModel, bridgeConfig, systemPrompt, systemPromptOrigin, inheritedSystemPrompt, reasoning, cacheRetention, resumeSessionId, mcpServers, claudeExecutable } = input;
+	const { cwd, queryModel, bridgeConfig, systemPrompt, systemPromptOrigin, inheritedSystemPrompt, reasoning, cacheRetention, resumeSessionId, mcpServers, claudeExecutable, refusalDialog } = input;
 	const providerSettings = bridgeConfig.provider ?? {};
 	// Whether to expose the Claude account's claude.ai cloud MCP connectors.
 	// Enabled via env or config; drives setting-sources,
@@ -186,6 +193,14 @@ export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): Bu
 	// A configured effort still applies with thinking off; the display does not.
 	if (effort && !thinkingOff) extraArgs["thinking-display"] = "summarized";
 	const fallbackModel = fallbackModelForPrimaryModel(queryModel.id);
+	// A flagged request: Claude Code's switchModelsOnFlag decides whether it
+	// moves to the fallback model on its own. Off, it asks a host that declares
+	// the dialog and ends the turn with the refusal otherwise; the bridge always
+	// sets it, so the user's own Claude Code setting never decides for Pi.
+	const flaggedRequests = flaggedRequestMode(providerSettings, refusalDialog !== undefined);
+	const refusalDialogOptions = flaggedRequests === "ask" && refusalDialog
+		? { onUserDialog: refusalDialog, supportedDialogKinds: [REFUSAL_FALLBACK_DIALOG] }
+		: {};
 
 	// ENABLE_CLAUDEAI_MCP_SERVERS: claude.ai cloud MCP servers load on their own
 	// path, which --strict-mcp-config and settingSources do not block; "0" makes
@@ -248,7 +263,8 @@ export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): Bu
 		permissionMode: "bypassPermissions",
 		includePartialMessages: true,
 		...(fallbackModel ? { fallbackModel } : {}),
-		settings: { claudeMdExcludes, autoDreamEnabled: false, ...(providerSettings.fastMode ? { fastMode: true } : {}), ...(Object.keys(routingBlanks).length > 0 ? { env: routingBlanks } : {}) },
+		settings: { claudeMdExcludes, autoDreamEnabled: false, switchModelsOnFlag: flaggedRequests === "switch", ...(providerSettings.fastMode ? { fastMode: true } : {}), ...(Object.keys(routingBlanks).length > 0 ? { env: routingBlanks } : {}) },
+		...refusalDialogOptions,
 		systemPrompt: { type: "custom", prompt: outbound.prompt, snapshot: false },
 		extraArgs,
 		strictMcpConfig: true,
@@ -274,5 +290,6 @@ export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): Bu
 		systemPrompt: outbound.prompt,
 		...(effort ? { effort } : {}),
 		...(fallbackModel ? { fallbackModel } : {}),
+		flaggedRequests,
 	};
 }

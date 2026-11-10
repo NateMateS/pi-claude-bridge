@@ -1,0 +1,234 @@
+/**
+ * A flagged request asks the user before Claude Code moves it to another
+ * model (refusal-dialog.ts): which queries ask, what Claude Code is told,
+ * what the question says, how each answer maps to Claude Code's result, and
+ * that the stream-idle watchdog waits while the person decides.
+ */
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
+import { buildModels } from "../src/models.ts";
+import { buildClaudeQueryOptions } from "../src/query-options.ts";
+import { loadConfig } from "../src/config.ts";
+import { forgetLaneDialogUI, laneDialogUI, recordLaneDialogUI } from "../src/bridge-state.ts";
+import { createStreamIdleWatchdog } from "../src/stream-idle-watchdog.ts";
+import { REFUSAL_FALLBACK_DIALOG, flaggedRequestMode, refusalDialogHandler, refusalDialogText } from "../src/refusal-dialog.ts";
+
+const MODELS = buildModels(getBuiltinModels("anthropic")).map((m) => ({ ...m, api: "claude-bridge", provider: "pi-claude" }));
+const fable = MODELS.find((m) => m.id === "claude-fable-5-2");
+
+// What Claude Code 2.1.322 sends for a second refusal on Fable 5.2 (captured
+// from the CLI against a stand-in API that refuses with category "cyber").
+const PAYLOAD = { originalModel: "claude-fable-5-2", fallbackModel: "claude-opus-4-8", apiRefusalCategory: "cyber", retractedMessageUuids: [] };
+const request = (payload = PAYLOAD, dialogKind = REFUSAL_FALLBACK_DIALOG) => ({ dialogKind, payload });
+
+function optionsFor({ provider = {}, refusalDialog } = {}) {
+	return buildClaudeQueryOptions({
+		cwd: tmpdir(),
+		queryModel: fable,
+		bridgeConfig: { provider },
+		systemPrompt: "Pi prompt",
+		resumeSessionId: null,
+		...(refusalDialog ? { refusalDialog } : {}),
+	});
+}
+
+/** A Pi UI whose select records the question and answers with `answer(text)`. */
+function fakeUI(answer) {
+	const asked = [];
+	return {
+		asked,
+		select: async (title, options, opts) => {
+			asked.push({ title, options, signal: opts?.signal });
+			return answer({ title, options, signal: opts?.signal });
+		},
+	};
+}
+
+describe("which queries ask", () => {
+	it("asks where a person can answer, and leaves Claude Code's choice to the setting elsewhere", () => {
+		assert.equal(flaggedRequestMode({}, true), "ask");
+		assert.equal(flaggedRequestMode({}, false), "switch");
+		assert.equal(flaggedRequestMode({ switchModelsOnFlag: false }, true), "ask");
+		assert.equal(flaggedRequestMode({ switchModelsOnFlag: false }, false), "refuse");
+		assert.equal(flaggedRequestMode({ switchModelsOnFlag: true }, true), "switch");
+		assert.equal(flaggedRequestMode({ switchModelsOnFlag: true }, false), "switch");
+		assert.equal(flaggedRequestMode(undefined, false), "switch");
+	});
+
+	it("tells Claude Code not to switch and declares the dialog when it asks", () => {
+		const dialog = refusalDialogHandler(fakeUI(() => undefined), { open: 0 });
+		const built = optionsFor({ refusalDialog: dialog });
+		assert.equal(built.flaggedRequests, "ask");
+		assert.equal(built.queryOptions.settings.switchModelsOnFlag, false);
+		assert.deepEqual(built.queryOptions.supportedDialogKinds, ["refusal_fallback_prompt"]);
+		assert.equal(built.queryOptions.onUserDialog, dialog);
+		// The overload fallback is unchanged.
+		assert.equal(built.queryOptions.fallbackModel, "claude-opus-4-8");
+	});
+
+	it("lets Claude Code switch on its own, with no dialog declared, when nobody can answer", () => {
+		const built = optionsFor();
+		assert.equal(built.flaggedRequests, "switch");
+		assert.equal(built.queryOptions.settings.switchModelsOnFlag, true);
+		assert.equal("supportedDialogKinds" in built.queryOptions, false);
+		assert.equal("onUserDialog" in built.queryOptions, false);
+	});
+
+	it("ends the turn with the refusal when the setting says never switch and nobody can answer", () => {
+		const built = optionsFor({ provider: { switchModelsOnFlag: false } });
+		assert.equal(built.flaggedRequests, "refuse");
+		assert.equal(built.queryOptions.settings.switchModelsOnFlag, false);
+		assert.equal("supportedDialogKinds" in built.queryOptions, false);
+	});
+
+	it("switches without asking when the setting says always switch, even with a UI", () => {
+		const built = optionsFor({ provider: { switchModelsOnFlag: true }, refusalDialog: refusalDialogHandler(fakeUI(() => undefined), { open: 0 }) });
+		assert.equal(built.flaggedRequests, "switch");
+		assert.equal(built.queryOptions.settings.switchModelsOnFlag, true);
+		assert.equal("onUserDialog" in built.queryOptions, false);
+	});
+
+	it("reads provider.switchModelsOnFlag from claude-bridge.json only as a boolean", () => {
+		const root = mkdtempSync(join(tmpdir(), "claude-bridge-flag-"));
+		const oldPiDir = process.env.PI_CODING_AGENT_DIR;
+		try {
+			const user = join(root, "user");
+			mkdirSync(user, { recursive: true });
+			process.env.PI_CODING_AGENT_DIR = user;
+			writeFileSync(join(user, "claude-bridge.json"), JSON.stringify({ provider: { switchModelsOnFlag: false } }));
+			assert.equal(loadConfig(root).provider?.switchModelsOnFlag, false);
+			writeFileSync(join(user, "claude-bridge.json"), JSON.stringify({ provider: { switchModelsOnFlag: "no" } }));
+			assert.equal(loadConfig(root).provider?.switchModelsOnFlag, undefined);
+		} finally {
+			if (oldPiDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+			else process.env.PI_CODING_AGENT_DIR = oldPiDir;
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("finds a session's UI by its lane only when that session has one", () => {
+		const ui = fakeUI(() => undefined);
+		recordLaneDialogUI("lane-with-ui", ui, true);
+		recordLaneDialogUI("lane-print-mode", ui, false);
+		assert.equal(laneDialogUI("lane-with-ui"), ui);
+		assert.equal(laneDialogUI("lane-print-mode"), undefined);
+		assert.equal(laneDialogUI(undefined), undefined);
+		forgetLaneDialogUI("lane-with-ui");
+		assert.equal(laneDialogUI("lane-with-ui"), undefined);
+	});
+});
+
+describe("the question", () => {
+	it("names both models, what was flagged, and what each choice does", () => {
+		const text = refusalDialogText(PAYLOAD);
+		const [heading, ...body] = text.title.split("\n");
+		assert.equal(heading, "Claude Fable 5.2 declined this request");
+		assert.match(body.join(" "), /safety classifier flagged the request \(cybersecurity\)/);
+		assert.match(body.join(" "), /Claude Opus 4\.8 can answer it instead/);
+		assert.match(body.join(" "), /for the rest of this turn\. Your next message goes to Claude Fable 5\.2 again\./);
+		assert.match(body.join(" "), /Stop ends the turn with the refusal\./);
+		assert.equal(text.retry, "Continue on Claude Opus 4.8");
+		assert.equal(text.stop, "Stop here");
+	});
+
+	it("words the biology fallback to Opus 5, and adds Claude Code's guidance when it sends some", () => {
+		const text = refusalDialogText({ originalModel: "claude-opus-5-5", fallbackModel: "claude-opus-5", apiRefusalCategory: "bio", guidanceText: "Try a new session." });
+		assert.match(text.title, /^Claude Opus 5\.5 declined this request\n/);
+		assert.match(text.title, /\(biology\)/);
+		assert.equal(text.retry, "Continue on Claude Opus 5");
+		assert.match(text.title, /\nTry a new session\.$/);
+	});
+
+	it("still reads when Claude Code sends no category or an unknown model", () => {
+		const text = refusalDialogText({ originalModel: "claude-new-9", fallbackModel: "claude-opus-4-8", apiRefusalCategory: null });
+		assert.match(text.title, /^claude-new-9 declined this request\nIts safety classifier flagged the request\.\n/);
+	});
+});
+
+describe("the answer Claude Code gets", () => {
+	it("retries on the fallback model when the user chooses it", async () => {
+		const ui = fakeUI(({ options }) => options[0]);
+		const waiting = { open: 0 };
+		const result = await refusalDialogHandler(ui, waiting)(request(), { signal: new AbortController().signal, requestId: "r1" });
+		assert.deepEqual(result, { behavior: "completed", result: "retry_fallback" });
+		assert.equal(waiting.retriesChosen, 1, "the switch the user chose is not announced back to them");
+		assert.deepEqual(ui.asked[0].options, ["Continue on Claude Opus 4.8", "Stop here"]);
+		assert.ok(ui.asked[0].signal, "Claude Code's signal reaches Pi's dialog, so a withdrawn question closes");
+	});
+
+	it("leaves the refusal standing when the user stops, dismisses, or the question fails", async () => {
+		for (const answer of [({ options }) => options[1], () => undefined, () => { throw new Error("ui gone"); }]) {
+			const waiting = { open: 0 };
+			const result = await refusalDialogHandler(fakeUI(answer), waiting)(request(), { signal: new AbortController().signal, requestId: "r" });
+			assert.deepEqual(result, { behavior: "cancelled" });
+			assert.equal(waiting.retriesChosen, undefined);
+			assert.equal(waiting.open, 0);
+		}
+	});
+
+	it("does not retry once Claude Code withdrew the question", async () => {
+		const controller = new AbortController();
+		const ui = fakeUI(({ options }) => { controller.abort(); return options[0]; });
+		const result = await refusalDialogHandler(ui, { open: 0 })(request(), { signal: controller.signal, requestId: "r" });
+		assert.deepEqual(result, { behavior: "cancelled" });
+	});
+
+	it("answers another dialog kind with Claude Code's default, without asking", async () => {
+		const ui = fakeUI(() => "anything");
+		const result = await refusalDialogHandler(ui, { open: 0 })(request(PAYLOAD, "some_other_dialog"), { signal: new AbortController().signal, requestId: "r" });
+		assert.deepEqual(result, { behavior: "cancelled" });
+		assert.equal(ui.asked.length, 0);
+	});
+
+	it("counts the open question while the person decides", async () => {
+		let release;
+		const ui = fakeUI(({ options }) => new Promise((resolve) => { release = () => resolve(options[0]); }));
+		const waiting = { open: 0, changes: 0 };
+		waiting.onChange = () => { waiting.changes++; };
+		const pending = refusalDialogHandler(ui, waiting)(request(), { signal: new AbortController().signal, requestId: "r" });
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.equal(waiting.open, 1);
+		release();
+		await pending;
+		assert.equal(waiting.open, 0);
+		assert.equal(waiting.changes, 2);
+	});
+});
+
+describe("the stream-idle watchdog while the user decides", () => {
+	it("never fires while a question is open, and restarts the clock when it is answered", () => {
+		let now = 0;
+		const timers = [];
+		const state = { activeQuery: {}, currentPiStream: {}, turnOutput: { timestamp: 0 }, waitingToolCalls: 0, waitingUserDialogs: 1 };
+		const timeouts = [];
+		const watchdog = createStreamIdleWatchdog({
+			clearTimer: (timer) => { timer.cancelled = true; },
+			getState: () => state,
+			now: () => now,
+			onTimeout: (info) => timeouts.push(info),
+			setTimer: (fn, delayMs) => {
+				const timer = { cancelled: false, delayMs, fn };
+				timers.push(timer);
+				return timer;
+			},
+			timeoutMs: 1_000,
+		});
+		watchdog.refresh();
+		for (now = 1_000; now <= 600_000; now += 1_000) timers.at(-1).fn();
+		assert.equal(timeouts.length, 0, "ten minutes of a person deciding is not a stall");
+		// The answer arrives at the last recheck.
+		now = 600_000;
+		state.waitingUserDialogs = 0;
+		watchdog.refresh();
+		now += 999;
+		timers.at(-1).fn();
+		assert.equal(timeouts.length, 0);
+		now += 1;
+		timers.at(-1).fn();
+		assert.equal(timeouts.length, 1, "silence after the answer counts again");
+	});
+});

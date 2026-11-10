@@ -13,6 +13,8 @@ export interface StreamIdleWatchdogState {
 	turnOutput: AssistantMessage | null;
 	/** MCP handlers blocked on a Pi tool result. */
 	waitingToolCalls: number;
+	/** Questions Claude Code asked the user that are still open. */
+	waitingUserDialogs?: number;
 	/** The child sent the result that ends its turn and owes nothing more;
 	 *  consumeQuery bounds the wait for it to end the query. */
 	resultSeen?: boolean;
@@ -116,10 +118,11 @@ export function createStreamIdleWatchdog({
 
 	// Legitimate silence that is not the child's: Pi holds no stream (its
 	// turn ended at a tool call and Pi is executing it), an MCP handler is
-	// blocked until Pi delivers that tool's result, or the child already sent
-	// its result, after which it owes nothing.
+	// blocked until Pi delivers that tool's result, the child waits on the
+	// user's answer to a question it asked, or the child already sent its
+	// result, after which it owes nothing.
 	const waitingOnBridge = (state: StreamIdleWatchdogState): boolean =>
-		!state.currentPiStream || state.waitingToolCalls > 0 || state.resultSeen === true;
+		!state.currentPiStream || state.waitingToolCalls > 0 || (state.waitingUserDialogs ?? 0) > 0 || state.resultSeen === true;
 
 	const schedule = () => {
 		clear();

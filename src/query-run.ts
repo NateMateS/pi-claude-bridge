@@ -29,7 +29,8 @@ import { ServedToolServer } from "./served-tools.ts";
 import { contentShape, debug, diagDump, makeCliDebugOptions, parseErrorShape } from "./debug.ts";
 import { noteAnomaly } from "./agent-notice.ts";
 import type { preflightClaudeExecutable, resolveClaudeExecutable } from "./claude-executable.ts";
-import { getSharedSession, markSessionForRebuild, reportToolResultMismatch, setSharedSession, type RebuildMark, type SessionState } from "./bridge-state.ts";
+import { getSharedSession, laneDialogUI, markSessionForRebuild, reportToolResultMismatch, setSharedSession, type RebuildMark, type SessionState } from "./bridge-state.ts";
+import { refusalDialogHandler } from "./refusal-dialog.ts";
 import { defaultLoginConfigDir, loginRetryDue } from "./claude-login.ts";
 import { claudeLoginFileEmail } from "./claude-state-file.ts";
 import { conversationFingerprint, type SyncResult } from "./session-persistence.ts";
@@ -40,7 +41,7 @@ import { journalSession } from "./retirement-journal.ts";
 import type { McpResult } from "./extract-tool-results.ts";
 import { journalLaneSessions, noteQueryRunning, retireUnheldSessions } from "./session-retirement.ts";
 import { markAuthoritativeManifest } from "./tool-mapping.ts";
-import { ABORTED_MESSAGE, endStreamForFailure, finalizeCurrentStream, markContinuationStart, terminalMessage, updateTurnResponseModel, type FailureEnding } from "./assistant-stream.ts";
+import { ABORTED_MESSAGE, endStreamForFailure, finalizeCurrentStream, markContinuationStart, retractMessages, terminalMessage, updateTurnResponseModel, type FailureEnding } from "./assistant-stream.ts";
 import { classifyClaudeFailure } from "./claude-failure.ts";
 import { consumeQuery, emitRateLimitEvent, rejectedLimitFailureMessage, type ClaudeAttemptFailure } from "./consume-query.ts";
 import { buildClaudeQueryOptions } from "./query-options.ts";
@@ -190,7 +191,9 @@ function warmupLauncher(queryOptions: QueryRun["queryOptions"], mcpTools: FreshQ
 	return (opening, { responded, ended }) => runInRequestLane(laneId, () => {
 		const sessionId = randomUUID();
 		const servedTools = mcpTools.length > 0 ? new ServedToolServer(MCP_SERVER_NAME, mcpTools, () => async () => WARMUP_TOOL_RESULT) : null;
-		const { sessionId: _ownSession, mcpServers, ...shaping } = queryOptions;
+		// No question to the user for a request that only warms the cache: a
+		// flagged warm-up just ends (its response has started by then).
+		const { sessionId: _ownSession, mcpServers, onUserDialog: _dialog, supportedDialogKinds: _kinds, ...shaping } = queryOptions;
 		const servers = servedTools ? { ...mcpServers, [MCP_SERVER_NAME]: servedTools.config } : mcpServers;
 		const options = { ...shaping, ...(servers ? { mcpServers: servers } : {}), sessionId, ...makeCliDebugOptions("warmup") };
 		const entry = ownSession(sessionId, cwd, undefined, { creating: true });
@@ -405,6 +408,11 @@ class QueryRun {
 		// which Claude's cache of the conversation starts with.
 		const modelKey = `${model.provider}/${model.id}`;
 		const inherited = inheritedSystemPrompt(laneId);
+		// A session a person can answer asks before a flagged request moves to
+		// another model (refusal-dialog.ts); the watchdog waits while it asks.
+		const dialogUI = laneDialogUI(laneId);
+		queryCtx.userDialogs.onChange = () => this.streamIdleWatchdog?.refresh();
+		queryCtx.userDialogs.onResolved = (uuids) => retractMessages(queryCtx, uuids, "the user answered the model-switch question");
 		const built = buildClaudeQueryOptions({
 			cwd,
 			queryModel: model,
@@ -417,6 +425,7 @@ class QueryRun {
 			resumeSessionId,
 			mcpServers,
 			claudeExecutable,
+			...(dialogUI ? { refusalDialog: refusalDialogHandler(dialogUI, queryCtx.userDialogs) } : {}),
 		});
 		this.queryOptions = built.queryOptions;
 		noteSentSystemPrompt({ prompt: built.systemPrompt, model: modelKey });
@@ -424,7 +433,7 @@ class QueryRun {
 		debug("provider: fresh query",
 			`model=${model.id} msgs=${context.messages.length} tools=${mcpTools.length}`,
 			`resume=${resumeSessionId?.slice(0, 8) ?? "none"} effort=${built.effort ?? "default"}`,
-			`fallback=${built.fallbackModel ?? "none"}`,
+			`fallback=${built.fallbackModel ?? "none"} flagged=${built.flaggedRequests}`,
 			`systemPrompt=${built.systemPromptSource} strictMcp=true fastMode=${providerSettings.fastMode === true} connectors=${built.enableCloudMcp}`,
 			`claudeExec=${claudeExecutablePreflight ? `${claudeExecutablePreflight.fileType}:${claudeExecutablePreflight.path}` : "sdk-default"}`,
 			`prompt=${contentShape(promptBlocks ?? promptText)}`);
@@ -473,6 +482,7 @@ class QueryRun {
 					currentPiStream: queryCtx.currentPiStream,
 					turnOutput: queryCtx.turnOutput,
 					waitingToolCalls: queryCtx.calls.waiting.size,
+					waitingUserDialogs: queryCtx.userDialogs.open,
 					resultSeen: queryCtx.resultSeen,
 				}),
 				onTimeout: (idle) => this.onIdleTimeout(idle),

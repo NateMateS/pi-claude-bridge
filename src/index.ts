@@ -17,7 +17,7 @@ import { logVersions } from "./versions.ts";
 import { noteAnomaly, notePromptSource, takeAgentNotice } from "./agent-notice.ts";
 import { preflightClaudeExecutable, resolveClaudeExecutable } from "./claude-executable.ts";
 import { connectorsEnabledFor, settingSourcesForQuery } from "./connectors.ts";
-import { deleteSharedSessionLane, getExtensionApi, getSharedSession, noteReloadWithLiveWriter, recordStartedLane, safeNotify, setExtensionApi, setPiUI, setSharedSession, takeReloadWithLiveWriter, takeStartedLane, type SessionState } from "./bridge-state.ts";
+import { deleteSharedSessionLane, forgetLaneDialogUI, getExtensionApi, getSharedSession, noteReloadWithLiveWriter, recordLaneDialogUI, recordStartedLane, safeNotify, setExtensionApi, setPiUI, setSharedSession, takeReloadWithLiveWriter, takeStartedLane, type SessionState } from "./bridge-state.ts";
 import { primeConnectorServers } from "./connector-runtime.ts";
 import { cancelScheduledSessionPersistence, isForeignConversation, persistedClaudeSessionId, restoreSharedSessionFromPi, schedulePersistSharedSession, syncSharedSession } from "./session-persistence.ts";
 import { noteUnsavedLane } from "./session-ledger.ts";
@@ -469,6 +469,7 @@ export default function (pi: ExtensionAPI) {
 		if (typeof ctx.sessionManager.getSessionFile === "function" && ctx.sessionManager.getSessionFile() === undefined) noteUnsavedLane();
 		recordProjectTrust(ctx);
 		setPiUI(ctx.ui);
+		recordLaneDialogUI(ctx.sessionManager.getSessionId(), ctx.ui, ctx.hasUI);
 		if (event.reason === "new" || event.reason === "resume" || event.reason === "fork") {
 			clearSession(`session_start:${event.reason}`);
 		}
@@ -496,6 +497,7 @@ export default function (pi: ExtensionAPI) {
 	}));
 	pi.on("session_shutdown", async (event, ctx) => {
 		const sessionId = takeStartedLane(ctx.sessionManager) ?? ctx.sessionManager.getSessionId();
+		forgetLaneDialogUI(sessionId);
 		let sessionsRetired: Promise<void> | undefined;
 		runInRequestLane(sessionId, () => {
 			// Read before anything below clears the lane. forceRotate is the
