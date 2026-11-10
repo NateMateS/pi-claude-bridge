@@ -99,6 +99,25 @@ describe("Claude Code child environment", () => {
 		assert.equal(queryOptions({}).settings.autoDreamEnabled, false);
 	});
 
+	it("turns off Claude Code's auto memory in every settings-source choice, over an inherited switch that forces it on", () => {
+		// Claude Code 2.1.322 reads CLAUDE_CODE_DISABLE_AUTO_MEMORY first: a truthy
+		// value turns auto memory off, a falsy one forces it on over the
+		// autoMemoryEnabled setting. The child's flag settings carry "1", and flag
+		// settings' env outranks the environment the SDK passes.
+		const saved = process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY;
+		process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = "0";
+		try {
+			for (const provider of [{}, { settingSources: ["user"] }, { settingSources: ["user", "project", "local"] }, { inheritAnthropicEnv: true }]) {
+				const { settings } = queryOptions({ provider });
+				assert.equal(settings.autoMemoryEnabled, false);
+				assert.equal(settings.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY, "1");
+			}
+		} finally {
+			if (saved === undefined) delete process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY;
+			else process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = saved;
+		}
+	});
+
 	it("gives a request the prompt cache its cacheRetention asks for, and a session's turns Claude Code's own", () => {
 		for (const key of CACHE_KEYS) delete process.env[key];
 		const cacheEnv = (cacheRetention) => {
@@ -139,18 +158,21 @@ describe("routing variables in the user settings a child loads", () => {
 	}
 	const MAGPIE = { ANTHROPIC_BASE_URL: "http://127.0.0.1:3425", ANTHROPIC_AUTH_TOKEN: "magpie-key", ANTHROPIC_MODEL: "claude-opus-5-5" };
 	const USER_SETTINGS = { provider: { settingSources: ["user"] } };
+	// The flag settings' env also carries the bridge's own switches; these tests
+	// look at the routing keys alone.
+	const routingIn = (env) => Object.fromEntries(Object.entries(env ?? {}).filter(([key]) => ROUTING_KEYS.includes(key)));
 
 	it("are blanked in the child's flag settings, in the child's own config dir", () => {
 		process.env.CLAUDE_CONFIG_DIR = settingsWith(MAGPIE);
-		assert.deepEqual(queryOptions(USER_SETTINGS).settings.env, { ANTHROPIC_BASE_URL: "", ANTHROPIC_AUTH_TOKEN: "" });
+		assert.deepEqual(routingIn(queryOptions(USER_SETTINGS).settings.env), { ANTHROPIC_BASE_URL: "", ANTHROPIC_AUTH_TOKEN: "" });
 	});
 
 	it("stay when provider.inheritAnthropicEnv opts in, when no user settings load, or when the file sets none", () => {
 		process.env.CLAUDE_CONFIG_DIR = settingsWith(MAGPIE);
-		assert.equal(queryOptions({ provider: { settingSources: ["user"], inheritAnthropicEnv: true } }).settings.env, undefined);
-		assert.equal(queryOptions({}).settings.env, undefined);
+		assert.deepEqual(routingIn(queryOptions({ provider: { settingSources: ["user"], inheritAnthropicEnv: true } }).settings.env), {});
+		assert.deepEqual(routingIn(queryOptions({}).settings.env), {});
 		rmSync(configDir, { recursive: true, force: true });
 		process.env.CLAUDE_CONFIG_DIR = settingsWith({ ANTHROPIC_MODEL: "claude-opus-5-5" });
-		assert.equal(queryOptions(USER_SETTINGS).settings.env, undefined);
+		assert.deepEqual(routingIn(queryOptions(USER_SETTINGS).settings.env), {});
 	});
 });

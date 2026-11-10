@@ -266,6 +266,16 @@ export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): Bu
 	// autoDreamEnabled: false: Claude Code skips background memory consolidation
 	// for SDK labels only. Under the bridge's own label a server flag decides,
 	// and an explicit setting overrides that flag.
+	// autoMemoryEnabled: false, and CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 in the flag
+	// settings' env: Claude Code's auto memory is on by default and is no
+	// settings source, so settingSources and claudeMdExcludes leave it on. It
+	// adds the MEMORY.md Claude Code keeps for the checkout
+	// (~/.claude/projects/<project>/memory/) to every request: notes written in
+	// Claude Code sessions, on top of the memory Pi sends. Claude Code 2.1.322
+	// reads the variable before the setting, and a falsy value (an inherited
+	// CLAUDE_CODE_DISABLE_AUTO_MEMORY=0) forces auto memory on over it; flag
+	// settings' env outranks the environment the SDK passes and the user
+	// settings' env. Only managed settings can still turn it on.
 	// The request's cacheRetention: see cacheRetentionEnv.
 	const baseChildEnv = claudeChildEnv(providerSettings.inheritAnthropicEnv);
 	// The routing variables the scrub keeps from the child, blanked again in
@@ -294,7 +304,7 @@ export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): Bu
 		permissionMode: "bypassPermissions",
 		includePartialMessages: true,
 		...(fallbackModel ? { fallbackModel } : {}),
-		settings: { claudeMdExcludes, autoDreamEnabled: false, switchModelsOnFlag: flaggedRequests === "switch", ...(providerSettings.fastMode ? { fastMode: true } : {}), ...(Object.keys(routingBlanks).length > 0 ? { env: routingBlanks } : {}) },
+		settings: { claudeMdExcludes, autoMemoryEnabled: false, autoDreamEnabled: false, switchModelsOnFlag: flaggedRequests === "switch", ...(providerSettings.fastMode ? { fastMode: true } : {}), env: { ...routingBlanks, CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } },
 		...refusalDialogOptions,
 		systemPrompt: { type: "custom", prompt: outbound.prompt, snapshot: false },
 		extraArgs,
