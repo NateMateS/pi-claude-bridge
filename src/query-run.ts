@@ -11,6 +11,7 @@
 // read the live context would mutate the next query's turn state and stream
 // and skip this query's own teardown.
 
+import { randomUUID } from "node:crypto";
 import { getCurrentSystemPrompt, type AssistantMessageEventStream, type Context, type Model, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { ContentBlockParam, MessageParam } from "@anthropic-ai/sdk/resources";
@@ -18,11 +19,11 @@ import { extractUserPrompt, extractUserPromptBlocks, slashLed } from "./user-pro
 import { leadingSystemCount, systemPromptNotes, type SystemNotes } from "./system-notes.ts";
 import { MCP_SERVER_NAME } from "./skills.ts";
 import { ctx, detachContext, inheritedSystemPrompt, isForkRequestLane, noteSentSystemPrompt, peekCtx, summarizeDroppedUserMessages, type DeferredUserMessage, type QueryContext } from "./query-state.ts";
-import { joinSiblingGroup, siblingGroupKey, type SiblingParticipant } from "./sibling-cache.ts";
+import { SHARE_MIN_CHARS, joinSiblingGroup, siblingGroupKey, type PromptRelease, type SiblingParticipant, type WarmupLauncher } from "./sibling-cache.ts";
 import { toolCallDrainCause } from "./tool-call-ledger.ts";
 import { mcpToolHandler, type resolveMcpTools } from "./mcp-tool-handlers.ts";
 import { restartContext } from "./tool-result-callback.ts";
-import { abortSdkQuery, closeSdkQuery, teardownQuery } from "./query-teardown.ts";
+import { abortSdkQuery, closeSdkQuery, sdkQueryAbandoned, teardownQuery } from "./query-teardown.ts";
 import type { loadConfig } from "./config.ts";
 import { ServedToolServer } from "./served-tools.ts";
 import { contentShape, debug, diagDump, makeCliDebugOptions, parseErrorShape } from "./debug.ts";
@@ -35,6 +36,8 @@ import { conversationFingerprint, type SyncResult } from "./session-persistence.
 import { UNVERIFIED_HISTORY_DIGEST, deliveredAssistantDigest, historyDigest } from "./history-digest.ts";
 import { REPEATED_STALL_ERROR_MESSAGE, STREAM_IDLE_BACKOFF_HINT_MS, activeStreamIdleWatchdogs, buildStreamIdleTimeoutErrorMessage, createStreamIdleWatchdog, formatDurationShort, streamIdleTimeoutMsFromEnv } from "./stream-idle-watchdog.ts";
 import { ownSession, sessionCreated } from "./session-ledger.ts";
+import { journalSession } from "./retirement-journal.ts";
+import type { McpResult } from "./extract-tool-results.ts";
 import { journalLaneSessions, noteQueryRunning, retireUnheldSessions } from "./session-retirement.ts";
 import { markAuthoritativeManifest } from "./tool-mapping.ts";
 import { ABORTED_MESSAGE, endStreamForFailure, finalizeCurrentStream, markContinuationStart, terminalMessage, updateTurnResponseModel, type FailureEnding } from "./assistant-stream.ts";
@@ -105,15 +108,43 @@ function queryPrompt(text: string, blocks: ContentBlockParam[] | null | undefine
 }
 
 /** A held sibling's prompt (sibling-cache.ts): Claude Code starts at once,
- *  and the prompt reaches it once `released` says it may go; nothing does
+ *  and the prompt reaches it once `released` says how it goes; nothing does
  *  when the query ended while held. A text prompt goes as the SDK sends one. */
-async function* heldPrompt(prompt: string | AsyncIterable<SDKUserMessage>, released: Promise<boolean>): AsyncIterable<SDKUserMessage> {
-	if (!await released) return;
+async function* heldPrompt(released: Promise<PromptRelease | null>, build: (how: PromptRelease) => string | AsyncIterable<SDKUserMessage>): AsyncIterable<SDKUserMessage> {
+	const how = await released;
+	if (!how) return;
+	const prompt = build(how);
 	if (typeof prompt !== "string") {
 		yield* prompt;
 		return;
 	}
 	yield { type: "user", message: { role: "user", content: [{ type: "text", text: prompt }] }, parent_tool_use_id: null };
+}
+
+/** The text a fresh prompt can share an opening from (sibling-cache.ts): the
+ *  string prompt, or the first block of a block prompt when that is text.
+ *  Images and later blocks stay where they are and take no part. */
+function shareableText(text: string, blocks: ContentBlockParam[] | null): string | undefined {
+	if (!blocks) return text;
+	const first = blocks[0];
+	return first?.type === "text" ? first.text : undefined;
+}
+
+/** The prompt as blocks with its shareable text split into [opening][rest],
+ *  so a cache entry that ends at the opening, written by a warm-up whose
+ *  prompt was the opening alone, is found at that block boundary. The joined
+ *  text is unchanged. The prompt as it is (null: its own form) when nothing
+ *  of that text follows the opening, which then already ends a block, or when
+ *  it does not start with the opening. Also as it is when the rest starts
+ *  with "/": a block that does makes the prompt slash-led (slashLed), and
+ *  Claude Code then leaves out the reminders the warm-up's request carried
+ *  ahead of the opening. */
+function splitAtOpening(text: string, blocks: ContentBlockParam[] | null, opening: string): ContentBlockParam[] | null {
+	const shared = shareableText(text, blocks);
+	if (shared === undefined || !shared.startsWith(opening)) return blocks;
+	const rest = shared.slice(opening.length);
+	if (!rest.trim() || slashLed(rest)) return blocks;
+	return [{ type: "text", text: opening }, { type: "text", text: rest }, ...(blocks ?? []).slice(1)];
 }
 
 /** What shapes a fresh query's request before its prompt, and so decides
@@ -134,6 +165,73 @@ function siblingKeyParts(queryOptions: QueryRun["queryOptions"], mcpTools: Fresh
 		servers: Object.entries(mcpServers ?? {}).map(([name, server]) => [name, (server as { type?: unknown }).type === "sdk" ? "sdk" : server]),
 		tools: mcpTools.map((tool) => [tool.name, tool.description, tool.parameters]),
 	};
+}
+
+/** What the warm-up's tool server answers a call with. Nothing calls it: the
+ *  warm-up is cut off when its response starts. */
+const WARMUP_TOOL_RESULT: McpResult = { content: [{ type: "text", text: "Claude bridge: this request only warms the prompt cache; no tool runs." }], isError: true };
+
+const WARMUP_ABANDONED = Symbol("warm-up abandoned");
+
+/** How a fresh query's group starts a warm-up with this query's options
+ *  (sibling-cache.ts): a query of its own whose prompt is the shared opening
+ *  alone, so its request equals the members' up to the end of that opening.
+ *  Everything that shapes the request before the prompt is this query's
+ *  (the group key compares exactly that): the same cwd, which Claude Code
+ *  writes into the system prompt and the environment reminder ahead of the
+ *  user's text, model, effort, system prompt, child environment and
+ *  settings, and the same tools, served by a server of its own. It runs in
+ *  this query's lane under a new Claude session id, which the ledger holds
+ *  from before its child starts and which is retired, like any session no
+ *  record holds, once it closed; the retirement journal has it from the
+ *  start, so a later process deletes it if this one dies first. It never
+ *  touches a Pi stream, a session record or a marker. */
+function warmupLauncher(queryOptions: QueryRun["queryOptions"], mcpTools: FreshQuery["mcpTools"], cwd: string, laneId: string | undefined): WarmupLauncher {
+	return (opening, { responded, ended }) => runInRequestLane(laneId, () => {
+		const sessionId = randomUUID();
+		const servedTools = mcpTools.length > 0 ? new ServedToolServer(MCP_SERVER_NAME, mcpTools, () => async () => WARMUP_TOOL_RESULT) : null;
+		const { sessionId: _ownSession, mcpServers, ...shaping } = queryOptions;
+		const servers = servedTools ? { ...mcpServers, [MCP_SERVER_NAME]: servedTools.config } : mcpServers;
+		const options = { ...shaping, ...(servers ? { mcpServers: servers } : {}), sessionId, ...makeCliDebugOptions("warmup") };
+		const entry = ownSession(sessionId, cwd, undefined, { creating: true });
+		if (!entry.journal && journalSession(sessionId, entry)) entry.journal = "created";
+		const closed = noteQueryRunning();
+		const done = (): void => {
+			closed();
+			sessionCreated(sessionId);
+			retireUnheldSessions(laneId);
+		};
+		let sdkQuery: ReturnType<typeof startSdkQuery>;
+		try {
+			sdkQuery = startSdkQuery({ prompt: queryPrompt(opening, null), options });
+		} catch (error) {
+			done();
+			throw error;
+		}
+		debug(`provider: warm-up query, session=${sessionId.slice(0, 8)}`);
+		void (async () => {
+			const iterator = sdkQuery[Symbol.asyncIterator]();
+			const abandoned = sdkQueryAbandoned(sdkQuery).then((): typeof WARMUP_ABANDONED => WARMUP_ABANDONED);
+			try {
+				for (;;) {
+					const next = await Promise.race([iterator.next(), abandoned]);
+					if (next === WARMUP_ABANDONED || next.done) break;
+					const message = next.value as { type?: unknown; event?: { type?: unknown; message?: { usage?: Record<string, unknown> } } };
+					if (message.type !== "stream_event" || message.event?.type !== "message_start") continue;
+					const usage = message.event.message?.usage;
+					debug(`provider: warm-up query ${sessionId.slice(0, 8)} responded: cacheWrite=${usage?.cache_creation_input_tokens ?? "?"} cacheRead=${usage?.cache_read_input_tokens ?? "?"} input=${usage?.input_tokens ?? "?"}`);
+					responded();
+				}
+			} catch (error) {
+				debug(`provider: warm-up query ${sessionId.slice(0, 8)} failed: ${parseErrorShape(error)}`);
+			}
+		})().finally(() => runInRequestLane(laneId, () => {
+			closeSdkQuery(sdkQuery);
+			done();
+			ended();
+		}));
+		return { stop: () => abortSdkQuery(sdkQuery) };
+	});
 }
 
 /** The rest of a fresh request once its Claude session is synced: build and
@@ -333,13 +431,23 @@ class QueryRun {
 
 		// A fresh query that starts a new Claude session waits, while a sibling
 		// started just before it has no response yet, so it reads the cache
-		// that sibling writes (sibling-cache.ts).
-		const sibling = this.takesPartAsSibling() ? joinSiblingGroup(siblingGroupKey(siblingKeyParts(this.queryOptions, mcpTools))) : null;
+		// that sibling writes; a long prompt may wait for a warm-up of the
+		// opening it shares with others and go split there (sibling-cache.ts).
+		let sibling: SiblingParticipant | null = null;
+		if (this.takesPartAsSibling()) {
+			const shareable = shareableText(promptText, promptBlocks);
+			const share = shareable !== undefined && shareable.length >= SHARE_MIN_CHARS
+				? { text: shareable, launchWarmup: warmupLauncher(this.queryOptions, mcpTools, cwd, laneId) }
+				: undefined;
+			sibling = joinSiblingGroup(siblingGroupKey(siblingKeyParts(this.queryOptions, mcpTools)), share);
+		}
 		this.sibling = sibling;
-		const prompt = sibling?.role === "sibling"
-			? heldPrompt(queryPrompt(promptText, promptBlocks), sibling.released)
-			: queryPrompt(promptText, promptBlocks);
-		if (sibling?.role === "leader") queryCtx.onResponseStart = sibling.responded;
+		const releasedPrompt = (how: PromptRelease): string | AsyncIterable<SDKUserMessage> =>
+			queryPrompt(promptText, how.opening === undefined ? promptBlocks : splitAtOpening(promptText, promptBlocks, how.opening));
+		const prompt = !sibling
+			? queryPrompt(promptText, promptBlocks)
+			: sibling.start instanceof Promise ? heldPrompt(sibling.start, releasedPrompt) : releasedPrompt(sibling.start);
+		if (sibling) queryCtx.onResponseStart = sibling.responded;
 
 		// Start the SDK query and claim it for this context.
 		this.createdSessionId = this.queryOptions.sessionId;
@@ -486,10 +594,9 @@ class QueryRun {
 	 *  sibling's prompt never does. */
 	private endSibling(): void {
 		const sibling = this.sibling;
-		if (sibling?.role === "leader") {
-			sibling.ended();
-			if (this.ctx.onResponseStart === sibling.responded) this.ctx.onResponseStart = null;
-		} else if (sibling?.role === "sibling") sibling.cancel();
+		if (!sibling) return;
+		sibling.ended();
+		if (this.ctx.onResponseStart === sibling.responded) this.ctx.onResponseStart = null;
 	}
 
 	/** Pi can send the next prompt within milliseconds of an abort, long before

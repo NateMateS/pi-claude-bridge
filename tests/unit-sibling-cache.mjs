@@ -14,6 +14,7 @@ import { Type } from "typebox";
 
 import { streamClaudeAgentSdk } from "../src/index.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
+import { __testOwnedSessionIds } from "../src/session-ledger.ts";
 import { __testResetSiblingGroups, __testSetSiblingHoldCapMs } from "../src/sibling-cache.ts";
 import { collect, fakeQuery, tick, useClaudeDirTestEnv, waitFor } from "./lib/stream-harness.mjs";
 import { model } from "./lib/model.mjs";
@@ -221,5 +222,229 @@ describe("fresh queries started side by side", () => {
 		assert.equal(doneReason(await first), "stop");
 		assert.equal(doneReason(await fresh), "stop");
 		assert.deepEqual(fake.log.slice(3), ["response first", "prompt fresh", "response fresh"]);
+	});
+});
+
+// Fresh queries whose first prompts open with the same long text (a shared
+// brief, then each one's own task) wait a short window for each other; then
+// one warm-up query whose prompt is that opening alone goes first, and its
+// first message_start releases them with their prompts split into
+// [opening][own task], so each reads the opening the warm-up wrote. The fake
+// Claude Code names each query by its prompt: "warm-up" for the brief alone,
+// else the prompt's last word.
+const BRIEF = `# Shared brief\n${"Every reviewer reads this paragraph before its own task.\n".repeat(300)}`;
+const OTHER_BRIEF = `# Another brief\n${"An unrelated paragraph that opens a different job.\n".repeat(340)}`;
+const task = (word, brief = BRIEF) => `${brief}Task: ${word}`;
+
+async function firstPromptContent(prompt) {
+	for await (const message of prompt) return message.message.content;
+	return undefined;
+}
+
+function installSharingFake({ gates = new Map() } = {}) {
+	const log = [];
+	const queries = [];
+	const name = (text) => text === BRIEF || text === OTHER_BRIEF ? "warm-up" : text.slice(text.lastIndexOf(" ") + 1);
+	__testSetSdkQueryFactory(({ prompt, options }) => {
+		const entry = { options, content: undefined, label: undefined, stopped: false, at: undefined };
+		queries.push(entry);
+		const stopped = deferred();
+		const sessionId = options.sessionId ?? options.resume;
+		return fakeQuery(async function* () {
+			yield { type: "system", subtype: "init", session_id: sessionId };
+			const content = typeof prompt === "string" ? prompt : await Promise.race([firstPromptContent(prompt), stopped.promise]);
+			if (content === undefined) return;
+			entry.content = content;
+			entry.at = Date.now();
+			const text = typeof content === "string" ? content : content.map((block) => block.text).join("");
+			const label = entry.label = name(text);
+			log.push(`prompt ${label}`);
+			const gate = gates.get(label);
+			const opened = gate ? await Promise.race([gate.promise, stopped.promise]) : "open";
+			if (opened === "throw") throw new Error("Claude Code failed");
+			if (opened !== "open") return;
+			log.push(`response ${label}`);
+			yield { type: "stream_event", event: { type: "message_start", message: { id: `m-${label}`, model: model.id, usage: { input_tokens: 1 } } } };
+			if (entry.stopped) {
+				log.push(`stopped ${label}`);
+				return;
+			}
+			yield { type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } };
+			yield { type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: `answer ${label}` } } };
+			yield { type: "stream_event", event: { type: "content_block_stop", index: 0 } };
+			yield { type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 5 } } };
+			yield { type: "stream_event", event: { type: "message_stop" } };
+			yield { type: "result", subtype: "success", session_id: sessionId };
+		}, () => {
+			entry.stopped = true;
+			stopped.resolve(undefined);
+		});
+	});
+	const query = (label) => queries.find((entry) => entry.label === label);
+	return { log, gates, queries, query };
+}
+
+const split = (word, brief = BRIEF) => [{ type: "text", text: brief }, { type: "text", text: `Task: ${word}` }];
+const whole = (word, brief = BRIEF) => [{ type: "text", text: task(word, brief) }];
+const answers = (events) => events.filter((event) => event.type === "text_delta").map((event) => event.delta).join("");
+/** A query's options minus what names that query alone or is code. */
+const shaping = ({ sessionId: _s, mcpServers, spawnClaudeCodeProcess: _p, debug: _d, debugFile: _f, stderr: _e, hooks, ...rest }) =>
+	JSON.stringify({ rest, servers: Object.keys(mcpServers ?? {}), hooks: Object.keys(hooks ?? {}) });
+
+describe("fresh queries whose prompts open with the same long text", () => {
+	it("send one warm-up of the shared opening first, then release every member split there at its first message_start", async () => {
+		const fake = installSharingFake({ gates: gated("warm-up") });
+		const logStart = logSize();
+		const startedAt = Date.now();
+		const sys = system("the shared system prompt", [READ]);
+		const members = ["alpha", "bravo", "charlie"].map((word, i) => start(`lane-${i + 1}`, task(word), { sys }));
+		await waitFor(() => fake.log.includes("prompt warm-up"), "the warm-up's prompt delivered");
+		assert.deepEqual(fake.log, ["prompt warm-up"], "the members wait for the warm-up");
+		const warmup = fake.query("warm-up");
+		assert.ok(warmup.at - startedAt >= 140, "the warm-up went once the window closed");
+		assert.equal(warmup.content, BRIEF, "the warm-up's prompt is the shared opening alone");
+		assert.equal(fake.queries.length, 4, "three members and one warm-up");
+		const member = fake.queries.find((entry) => entry !== warmup);
+		assert.equal(shaping(warmup.options), shaping(member.options), "the warm-up runs with the members' options");
+		assert.equal(warmup.options.cwd, member.options.cwd);
+		const sessionIds = new Set(fake.queries.map((entry) => entry.options.sessionId));
+		assert.equal(sessionIds.size, 4, "the warm-up has a Claude session of its own");
+		assert.notEqual(warmup.options.mcpServers["custom-tools"].instance, member.options.mcpServers["custom-tools"].instance, "and a tool server of its own");
+
+		// Late, while the warm-up is still in flight: held for it too.
+		await tick(20);
+		const late = start("lane-4", task("delta"), { sys });
+		await waitFor(() => fake.queries.length === 5, "the late member's Claude Code started");
+		await tick(30);
+		assert.deepEqual(fake.log, ["prompt warm-up"]);
+
+		fake.gates.get("warm-up").resolve("open");
+		const events = await Promise.all([...members, late]);
+		for (const [i, word] of ["alpha", "bravo", "charlie", "delta"].entries()) {
+			assert.equal(doneReason(events[i]), "stop");
+			assert.equal(answers(events[i]), `answer ${word}`, "only its own reply reaches Pi");
+			assert.deepEqual(fake.query(word).content, split(word), `${word} went split at the opening`);
+		}
+		assert.deepEqual(fake.log.slice(0, 2), ["prompt warm-up", "response warm-up"], "the members went once the warm-up's response started");
+		assert.ok(fake.log.includes("stopped warm-up"), "the warm-up was cut off at its first message_start");
+
+		// The warm-up's Claude session is retired like any session no record holds.
+		await waitFor(() => !__testOwnedSessionIds().includes(warmup.options.sessionId), "the warm-up's session retired");
+
+		// After the warm-up responded: a later member is split and goes at once.
+		const queriesBefore = fake.queries.length;
+		const warm = await start("lane-5", task("echo"), { sys });
+		assert.equal(doneReason(warm), "stop");
+		assert.equal(fake.queries.length, queriesBefore + 1, "no new warm-up");
+		assert.deepEqual(fake.query("echo").content, split("echo"));
+
+		const lines = debugSince(logStart);
+		assert.match(lines, /sibling cache: group [0-9a-f]{8} collected 3 long prompt\(s\) in \d+ ms: 3 sharing \d+ characters/);
+		assert.match(lines, /sibling cache: warm-up of group [0-9a-f]{8} started with a \d+-character opening/);
+		assert.match(lines, /sibling cache: warm-up of group [0-9a-f]{8} responded after \d+ ms; releasing 4 member\(s\)/);
+		assert.match(lines, /sibling cache: held \d+ ms in group [0-9a-f]{8}, released: warm-up responded, split after \d+ characters/);
+		assert.match(lines, /sibling cache: prompt opens with the warm \d+-character opening of group [0-9a-f]{8}, split and no hold/);
+		assert.ok(!lines.includes("Every reviewer reads this paragraph"), "no prompt text in the debug log");
+	});
+
+	it("never wait for a window when the prompts are short", async () => {
+		const fake = installSharingFake();
+		const logStart = logSize();
+		const startedAt = Date.now();
+		const events = await Promise.all([start("lane-1", "short one"), start("lane-2", "short two")]);
+		for (const each of events) assert.equal(doneReason(each), "stop");
+		assert.equal(fake.queries.length, 2, "no warm-up");
+		assert.ok(fake.query("one").at - startedAt < 140, "the first went at once");
+		assert.deepEqual(fake.log, ["prompt one", "response one", "prompt two", "response two"], "the second waited for the first's response, as before");
+		const lines = debugSince(logStart);
+		assert.doesNotMatch(lines, /collect/);
+		assert.match(lines, /sibling cache: leader of group/);
+	});
+
+	it("send a lone long prompt unsplit after one window, with no warm-up", async () => {
+		const fake = installSharingFake();
+		const logStart = logSize();
+		const startedAt = Date.now();
+		const events = await start("lane-1", task("alpha"));
+		assert.equal(doneReason(events), "stop");
+		assert.equal(fake.queries.length, 1, "no warm-up");
+		assert.ok(fake.query("alpha").at - startedAt >= 140, "it waited out the window");
+		assert.deepEqual(fake.query("alpha").content, whole("alpha"), "unsplit");
+		const lines = debugSince(logStart);
+		assert.match(lines, /collected 1 long prompt\(s\) in \d+ ms: no shared opening, 1 alone/);
+		assert.match(lines, /sibling cache: leader of group/);
+	});
+
+	it("let the members that share an opening share it when another member opens differently", async () => {
+		const fake = installSharingFake({ gates: gated("warm-up") });
+		const members = [start("lane-1", task("alpha")), start("lane-2", task("other", OTHER_BRIEF)), start("lane-3", task("bravo"))];
+		await waitFor(() => fake.log.includes("prompt warm-up") && fake.log.includes("prompt other"), "the warm-up and the unrelated member delivered");
+		assert.equal(fake.query("warm-up").content, BRIEF, "the opening is the related members' whole brief");
+		assert.deepEqual(fake.query("other").content, whole("other", OTHER_BRIEF), "the unrelated member goes unsplit, as the group's leader");
+		fake.gates.get("warm-up").resolve("open");
+		for (const events of await Promise.all(members)) assert.equal(doneReason(events), "stop");
+		assert.deepEqual(fake.query("alpha").content, split("alpha"));
+		assert.deepEqual(fake.query("bravo").content, split("bravo"));
+		assert.equal(fake.queries.length, 4);
+	});
+
+	for (const [what, how] of [["ends without a response", "fail"], ["fails", "throw"], ["passes the cap", "cap"]]) {
+		it(`release the members unsplit when the warm-up ${what}`, async () => {
+			if (how === "cap") __testSetSiblingHoldCapMs(60);
+			const fake = installSharingFake({ gates: gated("warm-up") });
+			const logStart = logSize();
+			const members = [start("lane-1", task("alpha")), start("lane-2", task("bravo"))];
+			await waitFor(() => fake.log.includes("prompt warm-up"), "the warm-up delivered");
+			if (how !== "cap") fake.gates.get("warm-up").resolve(how);
+			for (const events of await Promise.all(members)) assert.equal(doneReason(events), "stop");
+			assert.deepEqual(fake.query("alpha").content, whole("alpha"));
+			assert.deepEqual(fake.query("bravo").content, whole("bravo"));
+			if (how === "cap") assert.ok(fake.query("warm-up").stopped, "a warm-up past the cap is cut off");
+			const lines = debugSince(logStart);
+			assert.match(lines, how === "cap" ? /warm-up of group [0-9a-f]{8} passed the cap/ : /warm-up of group [0-9a-f]{8} ended without a response/);
+			assert.match(lines, new RegExp(`held \\d+ ms in group [0-9a-f]{8}, released: warm-up ${how === "cap" ? "cap" : "ended"}\n`));
+			// Its opening is dropped: nothing ends there in the cache.
+			const late = await start("lane-3", task("charlie"));
+			assert.equal(doneReason(late), "stop");
+			assert.deepEqual(fake.query("charlie").content, whole("charlie"));
+		});
+	}
+
+	it("split a member's first text block and keep its image after it, and send a member whose own part starts with a slash unsplit", async () => {
+		const fake = installSharingFake();
+		const image = { type: "image", data: "aW1hZ2U=", mimeType: "image/png" };
+		const withImage = { role: "user", content: [{ type: "text", text: task("picture") }, image], timestamp: Date.now() };
+		const members = [
+			start("lane-1", task("alpha")),
+			collect(streamClaudeAgentSdk(model, { messages: [system(), withImage] }, { sessionId: "lane-2" })),
+			start("lane-3", `${BRIEF}/review slashed`),
+		];
+		for (const events of await Promise.all(members)) assert.equal(doneReason(events), "stop");
+		assert.equal(fake.query("warm-up").content, BRIEF);
+		assert.deepEqual(fake.query("alpha").content, split("alpha"));
+		assert.deepEqual(fake.query("picture").content, [...split("picture"), { type: "image", source: { type: "base64", media_type: "image/png", data: "aW1hZ2U=" } }], "the image stays after the split text");
+		assert.deepEqual(fake.query("slashed").content, [{ type: "text", text: `${BRIEF}/review slashed` }], "a rest that starts with a slash would make the prompt slash-led");
+	});
+
+	it("end a member aborted in the window or while held for the warm-up as an abort, and release the others", async () => {
+		const fake = installSharingFake({ gates: gated("warm-up") });
+		const inWindow = new AbortController();
+		const whileHeld = new AbortController();
+		const alpha = start("lane-1", task("alpha"), { signal: inWindow.signal });
+		const bravo = start("lane-2", task("bravo"), { signal: whileHeld.signal });
+		const charlie = start("lane-3", task("charlie"));
+		const delta = start("lane-4", task("delta"));
+		await waitFor(() => fake.queries.length === 4, "every member's Claude Code started");
+		inWindow.abort();
+		assert.equal(doneReason(await alpha), "aborted");
+		await waitFor(() => fake.log.includes("prompt warm-up"), "the warm-up delivered");
+		whileHeld.abort();
+		assert.equal(doneReason(await bravo), "aborted");
+		fake.gates.get("warm-up").resolve("open");
+		assert.equal(doneReason(await charlie), "stop");
+		assert.equal(doneReason(await delta), "stop");
+		await tick(20);
+		assert.ok(!fake.log.includes("prompt alpha") && !fake.log.includes("prompt bravo"), "the aborted members' prompts never reached Claude Code");
+		assert.deepEqual(fake.query("charlie").content, split("charlie"));
 	});
 });

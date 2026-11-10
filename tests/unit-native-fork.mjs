@@ -421,6 +421,33 @@ describe("a rebuild forks Claude Code's transcript", () => {
 		});
 	}
 
+	// A fresh query's first prompt that shared an opening with its siblings
+	// went split at it, [opening][rest] (sibling-cache.ts), while Pi holds the
+	// message whole: as a string, or as one text block.
+	const opening = "Shared brief for every reviewer.\n";
+	for (const [what, held] of [["a string", `${opening}Own task: the risks.`], ["one text block", [{ type: "text", text: `${opening}Own task: the risks.` }]]]) {
+		it(`forks past a prompt sent split at a shared opening that Pi holds whole as ${what}`, async () => {
+			const old = writeOldTranscript(claudeDir, { prompt2: [{ type: "text", text: opening }, { type: "text", text: "Own task: the risks." }] });
+			setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
+
+			const result = await syncSharedSession([...piPriors({ prompt2: [user(held)] }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+
+			assert.equal(result.sync.forked, 7, "Claude Code's split prompt record is Pi's message");
+			const chain = mainChain(sessionRecords(result.sessionId));
+			const kept = nativeThrough(old.records, old.coveredEnd);
+			assert.deepEqual(chain.slice(0, kept.length).map(rendered), kept.map(rendered), "the prefix carries the split record as it was");
+		});
+	}
+
+	it("ends the prefix before a split prompt whose joined text is not Pi's message", async () => {
+		writeOldTranscript(claudeDir, { prompt2: [{ type: "text", text: opening }, { type: "text", text: "Own task: something else." }] });
+		setSharedSession({ sessionId: OLD, cursor: 5, cwd, needsRebuild: true, rebuildReason: "abort", forceRotate: true });
+
+		const result = await syncSharedSession([...piPriors({ prompt2: [user(`${opening}Own task: the risks.`)] }), user("next")], cwd, TOOL_NAMES, MODEL_ID, undefined, { customToolNameToPi: PI_TOOL_NAMES });
+
+		assert.ok(result.sync.forked < 7, `the prefix ends before that prompt (forked ${result.sync.forked})`);
+	});
+
 	for (const [what, restart1] of [["restarted on history Pi rewrote", HISTORY_REPLACED_PROMPT], ["that continued a turn Pi retried", FAILED_REPLY_RETRY_PROMPT]]) {
 		it(`forks past the prompt of a query ${what}, which Pi does not hold, with the records Claude Code wrote after it`, async () => {
 			const old = writeOldTranscript(claudeDir, { restart1 });

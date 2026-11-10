@@ -158,6 +158,26 @@ function promptForms(messages: PiMessage[], notes?: SystemNotes): unknown[] {
 	return blocks.some((block) => block.type === "image") ? [blocks] : [blocks, text];
 }
 
+/** Whether Claude Code's prompt record `native` is one of `candidates`, or
+ *  one of them with one text block split in two: the first prompt of a
+ *  fresh query that shared an opening with others went as [opening][rest]
+ *  (sibling-cache.ts, query-run.ts splitAtOpening), while Pi holds the
+ *  message whole. The two blocks' joined text is that block's text. */
+function samePrompt(native: unknown, candidates: unknown[]): boolean {
+	if (sameContent(native, candidates)) return true;
+	const blocks = normalizeBlocks(native) as Array<{ type: string; text?: string }> | undefined;
+	if (!blocks || blocks.length < 2) return false;
+	return candidates.some((candidate) => {
+		const expected = normalizeBlocks(candidate) as Array<{ type: string; text?: string }> | undefined;
+		if (!expected || expected.length !== blocks.length - 1) return false;
+		const at = expected.findIndex((block, index) => !isDeepStrictEqual(block, blocks[index]));
+		if (at < 0) return false;
+		const [head, tail] = [blocks[at], blocks[at + 1]];
+		return head.type === "text" && tail.type === "text" && expected[at].type === "text" && head.text! + tail.text! === expected[at].text
+			&& isDeepStrictEqual(blocks.slice(at + 2), expected.slice(at + 1));
+	});
+}
+
 /** A failed result's text as Claude Code stores it (`fu` in claude 2.1.308):
  *  whole up to 11,024 characters, and past that its first and last 5,000
  *  with a marker between them naming how many it dropped. Neither end splits
@@ -296,10 +316,11 @@ function placedLike(stored: unknown, form: unknown, transcriptPath: string): [un
 	return [[...pairs.map(([at]) => at), ...stored.slice(form.length)], pairs.map(([, block]) => block)];
 }
 
-// A prompt either came from Claude Code's query (the prompt form) or from an
-// earlier rebuild's import (the import form).
+// A prompt either came from Claude Code's query (the prompt form, possibly
+// split at a shared opening) or from an earlier rebuild's import (the import
+// form).
 function promptMatches(record: TranscriptRecord, message: PiMessage): boolean {
-	return sameContent(recordMessage(record).content, [...promptForms([message]), userMessageToAnthropic(message).content]);
+	return samePrompt(recordMessage(record).content, [...promptForms([message]), userMessageToAnthropic(message).content]);
 }
 
 // Claude Code stores a successful MCP result as its content blocks and a
@@ -595,7 +616,7 @@ export function planNativePrefix(
 		const run = priors.slice(index, end);
 		const noted = notes !== undefined && run.some((message) => notes.has(message));
 		if (run.filter((message) => message.role !== "system").length < (noted ? 1 : 2) || end === priors.length) return undefined;
-		if (!sameContent(content, noted ? [...promptForms(run, notes), ...promptForms(run)] : promptForms(run))) return undefined;
+		if (!samePrompt(content, noted ? [...promptForms(run, notes), ...promptForms(run)] : promptForms(run))) return undefined;
 		return trailing(at + 1, at, end);
 	};
 
