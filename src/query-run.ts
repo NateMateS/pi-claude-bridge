@@ -16,7 +16,8 @@ import type { ContentBlockParam, MessageParam } from "@anthropic-ai/sdk/resource
 import { extractUserPrompt, extractUserPromptBlocks, slashLed } from "./user-prompt.ts";
 import { leadingSystemCount, systemPromptNotes, type SystemNotes } from "./system-notes.ts";
 import { MCP_SERVER_NAME } from "./skills.ts";
-import { ctx, detachContext, inheritedSystemPrompt, noteSentSystemPrompt, peekCtx, summarizeDroppedUserMessages, type DeferredUserMessage, type QueryContext } from "./query-state.ts";
+import { ctx, detachContext, inheritedSystemPrompt, isForkLane, noteSentSystemPrompt, peekCtx, summarizeDroppedUserMessages, type DeferredUserMessage, type QueryContext } from "./query-state.ts";
+import { joinSiblingGroup, siblingGroupKey, type SiblingParticipant } from "./sibling-cache.ts";
 import { toolCallDrainCause } from "./tool-call-ledger.ts";
 import { mcpToolHandler, type resolveMcpTools } from "./mcp-tool-handlers.ts";
 import { restartContext } from "./tool-result-callback.ts";
@@ -119,6 +120,39 @@ function queryPrompt(text: string, blocks: ContentBlockParam[] | null | undefine
 	return blocks || slashLed(text) ? wrapPromptStream(blocks ?? text) : text;
 }
 
+/** A held sibling's prompt (sibling-cache.ts): Claude Code starts at once,
+ *  and the prompt reaches it once `released` says it may go; nothing does
+ *  when the query ended while held. A text prompt goes as the SDK sends one. */
+async function* heldPrompt(prompt: string | AsyncIterable<SDKUserMessage>, released: Promise<boolean>): AsyncIterable<SDKUserMessage> {
+	if (!await released) return;
+	if (typeof prompt !== "string") {
+		yield* prompt;
+		return;
+	}
+	yield { type: "user", message: { role: "user", content: [{ type: "text", text: prompt }] }, parent_tool_use_id: null };
+}
+
+/** What shapes a fresh query's request before its prompt, and so decides
+ *  whether two queries can share the cached opening: the query's options (the
+ *  model, effort and thinking, the system prompt it sends, cwd, the child's
+ *  environment, which carries the account's config dir, the request's
+ *  cacheRetention switch and the connectors switch, settings with fast mode,
+ *  tool isolation, the executable), the account, and the served tools in
+ *  served order with their descriptions and schemas. Too strict only loses a
+ *  cache read; too loose would hold a query for nothing, so whatever the
+ *  options carry counts except what names this query alone (its session and
+ *  debug file) or is code. */
+function siblingKeyParts(queryOptions: QueryRun["queryOptions"], mcpTools: FreshQuery["mcpTools"], account: ClaudeAccountRoute | undefined): unknown {
+	const { sessionId: _session, resume: _resume, mcpServers, spawnClaudeCodeProcess: _spawn, debug: _debug, debugFile: _debugFile, stderr: _stderr, hooks, ...shaping } = queryOptions;
+	return {
+		shaping,
+		account: account?.profileId ?? null,
+		hooks: Object.keys(hooks ?? {}),
+		servers: Object.entries(mcpServers ?? {}).map(([name, server]) => [name, (server as { type?: unknown }).type === "sdk" ? "sdk" : server]),
+		tools: mcpTools.map((tool) => [tool.name, tool.description, tool.parameters]),
+	};
+}
+
 /** The rest of a fresh request once its Claude session is synced: build and
  *  start the query, and wire its stream, abort and teardown. */
 export function startFreshQuery(fresh: FreshQuery, syncResult: SyncResult): AssistantMessageEventStream {
@@ -208,6 +242,9 @@ class QueryRun {
 	private accountFailureRecorded = false;
 	/** The stream re-entry events go to: this request's, or a restart's. */
 	private reentryStream: AssistantMessageEventStream;
+	/** This query's place among fresh queries started side by side
+	 *  (sibling-cache.ts); null when it takes no part. */
+	private sibling: SiblingParticipant | null = null;
 
 	constructor(fresh: FreshQuery, syncResult: SyncResult) {
 		this.fresh = fresh;
@@ -263,7 +300,6 @@ class QueryRun {
 			promptText = "[continue]";
 		}
 
-		const prompt = queryPrompt(promptText, promptBlocks);
 		const servedTools = mcpTools.length > 0
 			? new ServedToolServer(MCP_SERVER_NAME, mcpTools, (tool) => mcpToolHandler(tool, queryCtx), {
 				redefinitionBlocked: (name) => queryCtx.calls.awaitsInvocation(name),
@@ -312,11 +348,26 @@ class QueryRun {
 			`claudeExec=${claudeExecutablePreflight ? `${claudeExecutablePreflight.fileType}:${claudeExecutablePreflight.path}` : "sdk-default"}`,
 			`prompt=${contentShape(promptBlocks ?? promptText)}`);
 
+		// A fresh query that starts a new Claude session waits, while a sibling
+		// started just before it has no response yet, so it reads the cache
+		// that sibling writes (sibling-cache.ts).
+		const sibling = this.takesPartAsSibling() ? joinSiblingGroup(siblingGroupKey(siblingKeyParts(this.queryOptions, mcpTools, account))) : null;
+		this.sibling = sibling;
+		const prompt = sibling?.role === "sibling"
+			? heldPrompt(queryPrompt(promptText, promptBlocks), sibling.released)
+			: queryPrompt(promptText, promptBlocks);
+		if (sibling?.role === "leader") queryCtx.onResponseStart = sibling.responded;
+
 		// Start the SDK query and claim it for this context.
 		this.createdSessionId = this.queryOptions.sessionId;
 		if (this.createdSessionId) ownSession(this.createdSessionId, cwd, accountScope.claudeConfigDir, { creating: true });
 		journalLaneSessions(laneId);
-		this.sdkQuery = startSdkQuery({ prompt, options: this.queryOptions });
+		try {
+			this.sdkQuery = startSdkQuery({ prompt, options: this.queryOptions });
+		} catch (error) {
+			this.endSibling();
+			throw error;
+		}
 		queryCtx.activeQuery = this.sdkQuery;
 		const runsSessionId = this.queryOptions.resume ?? this.createdSessionId;
 		queryCtx.claudeSession = runsSessionId ? { sessionId: runsSessionId, cwd, ...accountScope } : undefined;
@@ -430,6 +481,27 @@ class QueryRun {
 	private markRebuild(opts: { reason: RebuildMark; forceRotate?: boolean }): void {
 		if (this.foreignContext || this.ctx.detachedFromSharedSession) return;
 		markSessionForRebuild(opts);
+	}
+
+	/** Whether this query is a sibling-cache participant (sibling-cache.ts):
+	 *  a fresh query that starts a new Claude session, a clean start or a
+	 *  foreign one-shot. A resumed, rebuilt or forked session, a fork request
+	 *  and a continuation of a failed reply carry history of their own, and a
+	 *  request with `cacheRetention: "none"` writes no cache to share. */
+	private takesPartAsSibling(): boolean {
+		const { sessionId, sync } = this.syncResult;
+		if (sessionId || (sync.path !== "clean-start" && sync.path !== "foreign-one-shot")) return false;
+		return !isForkLane(this.fresh.laneId) && !this.fresh.continuesFailedReply && this.fresh.options?.cacheRetention !== "none";
+	}
+
+	/** The query was aborted or ended: a leader's held siblings go, and a held
+	 *  sibling's prompt never does. */
+	private endSibling(): void {
+		const sibling = this.sibling;
+		if (sibling?.role === "leader") {
+			sibling.ended();
+			if (this.ctx.onResponseStart === sibling.responded) this.ctx.onResponseStart = null;
+		} else if (sibling?.role === "sibling") sibling.cancel();
 	}
 
 	/** Pi can send the next prompt within milliseconds of an abort, long before
@@ -607,6 +679,7 @@ class QueryRun {
 		const drained = queryCtx.calls.drain("abort");
 		if (drained > 0) debug(`provider: abort drained ${drained} waiting MCP handler(s) as errors`);
 		queryCtx.calls.queued.clear();
+		this.endSibling();
 		this.requestAbort();
 		this.quarantine("abort");
 	});
@@ -849,6 +922,8 @@ class QueryRun {
 		const queryCtx = this.ctx;
 		this.streamIdleWatchdog?.dispose();
 		activeStreamIdleWatchdogs.delete(queryCtx);
+		// A held sibling's prompt never goes now; a leader's siblings go.
+		this.endSibling();
 		// A held failure (E3) keeps its lane busy for other conversations
 		// (requestLaneFor); a cancelled run drops it and frees the lane.
 		queryCtx.dropHeldFailureOnAbort(releaseEphemeralLane);

@@ -54,6 +54,20 @@ function streamWithPrompt(context, options = {}) {
 	}, options);
 }
 
+/** As streamWithPrompt, with a system prompt of the lane's own: concurrent
+ *  clean starts with the same opening are siblings, and a sibling's prompt
+ *  waits for the first one's response (sibling-cache.ts). These lanes are
+ *  apart, so each prompt reaches its fake Claude Code as the string it is. */
+function streamApart(context, options) {
+	return streamClaudeAgentSdk(model, {
+		...context,
+		messages: [
+			{ role: "system", content: `test system prompt for ${options.sessionId}`, timestamp: 0 },
+			...context.messages,
+		],
+	}, options);
+}
+
 /** A fake SDK query that emits one tool_use for `call-<label>` and then stays
  *  open (like a real query waiting on its MCP handler) until its gate opens. */
 function toolUseQueryFactory(gates) {
@@ -188,7 +202,7 @@ describe("provider request session lanes", () => {
 
 		const requests = ["parent", "child-a", "child-b", "child-c"].map((label) => ({
 			label,
-			stream: streamWithPrompt(
+			stream: streamApart(
 				{ messages: [{ role: "user", content: label, timestamp: Date.now() }] },
 				{ sessionId: label },
 			),
@@ -368,8 +382,8 @@ describe("provider request session lanes", () => {
 		__testSetSdkQueryFactory(toolUseQueryFactory(gates));
 
 		const [aEvents, bEvents] = await Promise.all([
-			collect(streamWithPrompt({ messages: [userMessage("A")] }, { sessionId: "A" })),
-			collect(streamWithPrompt({ messages: [userMessage("B")] }, { sessionId: "B" })),
+			collect(streamApart({ messages: [userMessage("A")] }, { sessionId: "A" })),
+			collect(streamApart({ messages: [userMessage("B")] }, { sessionId: "B" })),
 		]);
 		assert.ok(aEvents.some((event) => event.type === "done" && event.reason === "toolUse"), "A reached its tool turn");
 		assert.ok(bEvents.some((event) => event.type === "done" && event.reason === "toolUse"), "B reached its tool turn");
@@ -380,13 +394,13 @@ describe("provider request session lanes", () => {
 		assert.equal(runInRequestLane("B", () => ctx().calls.hasRecorded("call-B")), true);
 
 		// Pi delivers B's result on lane B: queued for B's handler, invisible to A.
-		assert.ok(streamWithPrompt(toolLoopContext("B"), { sessionId: "B" }));
+		assert.ok(streamApart(toolLoopContext("B"), { sessionId: "B" }));
 		assert.equal(runInRequestLane("B", () => ctx().calls.queued.has("call-B")), true, "B queued its own result");
 		assert.equal(runInRequestLane("A", () => ctx().calls.queued.size), 0, "A untouched by B's delivery");
 		assert.equal(runInRequestLane("A", () => ctx().activeQuery !== null), true, "A still active after B's delivery");
 
 		// A result carrying B's call id delivered on lane A is refused, not applied.
-		assert.ok(streamWithPrompt(toolLoopContext("A", "B", "misrouted"), { sessionId: "A" }));
+		assert.ok(streamApart(toolLoopContext("A", "B", "misrouted"), { sessionId: "A" }));
 		assert.equal(runInRequestLane("A", () => ctx().calls.queued.has("call-B")), false, "A refuses a foreign call id");
 		assert.equal(runInRequestLane("B", () => ctx().calls.queued.get("call-B")?.content?.[0]?.text), "B-output", "B's queued result is intact");
 

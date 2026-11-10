@@ -301,6 +301,7 @@ export async function consumeQuery(
 			case "stream_event":
 				queryCtx.timing?.phase("firstStreamEvent");
 				queryCtx.apiResponded = true;
+				if ((message as { event?: { type?: unknown } }).event?.type === "message_start") queryCtx.onResponseStart?.();
 				if (!streamLive) break;
 				processStreamEvent(message, customToolNameToPi, model, queryCtx);
 				break;

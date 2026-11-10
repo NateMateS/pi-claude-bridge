@@ -17,6 +17,7 @@ import { debug } from "./debug.ts";
 import { historyDigest } from "./history-digest.ts";
 import type { RequestTiming, StepTotals } from "./request-timing.ts";
 import type { ServedToolServer, ServedToolUpdate } from "./served-tools.ts";
+import { __testResetSiblingGroups } from "./sibling-cache.ts";
 import type { SystemNotes } from "./system-notes.ts";
 import { ToolCallLedger } from "./tool-call-ledger.ts";
 import { UserMessageLedger } from "./user-message-ledger.ts";
@@ -270,6 +271,10 @@ export class QueryContext {
 	/** The API began a response in this query: Claude Code relayed a stream
 	 *  event. Query-scoped like committedOutput. */
 	apiResponded = false;
+	/** Called at each `message_start` this query's child relays: a leader of
+	 *  fresh siblings releases them at its first (sibling-cache.ts). Set and
+	 *  cleared by the query run that owns it. */
+	onResponseStart: (() => void) | null = null;
 	/** The transcript record uuid of the last assistant message Claude Code
 	 *  relayed in this query: where the transcript ends when the query does
 	 *  (SessionState.transcriptLeaf). Query-scoped like committedOutput. */
@@ -672,9 +677,11 @@ export function detachContext(target: QueryContext): void {
 	state.current.detachedFromSharedSession = target.detachedFromSharedSession;
 }
 
-// Test-only: drop every lane so test files can start clean.
+// Test-only: drop every lane, and every sibling group (sibling-cache.ts), so
+// test files can start clean.
 export function resetStack(): void {
 	clearQueryLanes();
+	__testResetSiblingGroups();
 }
 
 export function deleteQueryLane(sessionId: string | undefined): void {
