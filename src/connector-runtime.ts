@@ -121,6 +121,14 @@ export function primeConnectorServers(claudeConfigDir?: string, overrides: Prime
 	})();
 }
 
+/** Drop a scope's inventory once its login is another account
+ *  (claude-login.ts): the next snapshot primes it again. */
+export function forgetConnectorServers(claudeConfigDir?: string): void {
+	const key = connectorScopeKey(claudeConfigDir);
+	connectorServerCache.delete(key);
+	connectorServerFailureAt.delete(key);
+}
+
 /** Synchronous snapshot for the query path; `{}` until priming resolves. */
 export function connectorServersSnapshot(claudeConfigDir?: string): Record<string, unknown> {
 	const key = connectorScopeKey(claudeConfigDir);

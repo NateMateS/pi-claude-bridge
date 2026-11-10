@@ -268,6 +268,17 @@ export class QueryContext {
 	// replayed on another account (duplicate side effects). Query-scoped, not per-turn:
 	// resetTurnState must not clear it.
 	committedOutput = false;
+	/** The account this query's child reported for its default login folder
+	 *  (claude-login.ts). Query-scoped like committedOutput. */
+	loginAtStart: string | undefined = undefined;
+	/** The account Claude Code's state file named for that folder when the
+	 *  query started; read only while a resend is still possible. */
+	loginFileAtStart: string | undefined = undefined;
+	/** This attempt may be sent again if it fails on a usage limit after the
+	 *  login changed (claude-login.ts loginRetryDue); set by the query run. */
+	loginRetryOpen = false;
+	/** loginRetryDue found the login changed: the failure waits for the resend. */
+	loginRetryDue = false;
 	/** The API began a response in this query: Claude Code relayed a stream
 	 *  event. Query-scoped like committedOutput. */
 	apiResponded = false;
@@ -494,6 +505,10 @@ export class QueryContext {
 		this.userInputNeedsRebuild = false;
 		this.systemNoteUndelivered = false;
 		this.committedOutput = false;
+		this.loginAtStart = undefined;
+		this.loginFileAtStart = undefined;
+		this.loginRetryOpen = false;
+		this.loginRetryDue = false;
 		this.apiResponded = false;
 		this.transcriptLeaf = undefined;
 		this.piHistoryReplaced = false;

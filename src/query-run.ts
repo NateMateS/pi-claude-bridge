@@ -28,6 +28,7 @@ import { contentShape, debug, diagDump, makeCliDebugOptions, parseErrorShape } f
 import { noteAnomaly } from "./agent-notice.ts";
 import type { preflightClaudeExecutable, resolveClaudeExecutable } from "./claude-executable.ts";
 import { getSharedSession, markSessionForRebuild, reportToolResultMismatch, safeNotify, setSharedSession, type RebuildMark, type SessionState } from "./bridge-state.ts";
+import { claudeLoginFileEmail, defaultLoginConfigDir, loginRetryDue } from "./claude-login.ts";
 import { conversationFingerprint, type SyncResult } from "./session-persistence.ts";
 import { UNVERIFIED_HISTORY_DIGEST, deliveredAssistantDigest, historyDigest } from "./history-digest.ts";
 import { REPEATED_STALL_ERROR_MESSAGE, STREAM_IDLE_BACKOFF_HINT_MS, activeStreamIdleWatchdogs, buildStreamIdleTimeoutErrorMessage, createStreamIdleWatchdog, formatDurationShort, streamIdleTimeoutMsFromEnv } from "./stream-idle-watchdog.ts";
@@ -59,6 +60,9 @@ const MAX_ROTATION_ATTEMPTS = 16;
 export interface RotationRequestState {
 	excludedProfileIds: Set<string>;
 	attempts: number;
+	/** The request was sent again once after a usage limit, because the
+	 *  default login changed under it (claude-login.ts). */
+	loginRetried?: boolean;
 	/** Model id already announced via toast for this request, so up to
 	 *  MAX_ROTATION_ATTEMPTS don't repeat an identical switch notice. */
 	announcedModelId?: string;
@@ -271,6 +275,10 @@ class QueryRun {
 		const { sessionId: resumeSessionId, promptStart } = this.syncResult;
 		timing?.noteSync(this.syncResult.sync, Boolean(resumeSessionId));
 		if (this.foreignContext) queryCtx.detachedFromSharedSession = true;
+		// A usage limit after the default login changed may send this request
+		// again, once (requestRotation).
+		queryCtx.loginRetryOpen = !account && this.fresh.rotationState.loginRetried !== true;
+		if (queryCtx.loginRetryOpen) queryCtx.loginFileAtStart = claudeLoginFileEmail(defaultLoginConfigDir());
 		const promptMessages = promptContext.messages.slice(promptStart);
 		if (this.noted) queryCtx.systemNotesFor = (messages) => systemPromptNotes(messages, renderSystemPrompt);
 		const promptNotes = this.noted ? systemNotes : undefined;
@@ -578,6 +586,22 @@ class QueryRun {
 		const { account, router, options, attemptBuffer, rotationState } = this.fresh;
 		this.recordAttemptFailure(failure);
 		const committed = this.ctx.committedOutput || attemptBuffer?.hasCommittedOutput === true;
+		// Without accounts, a usage limit is sent again once when the default
+		// login moved to another account since this query started.
+		const sendAgain = !account && failure.kind === "rate-limit" && !this.wasAborted && !options?.signal?.aborted && !this.ctx.sessionEnded
+			&& loginRetryDue(this.ctx, defaultLoginConfigDir());
+		if (sendAgain) {
+			rotationState.loginRetried = true;
+			this.retryRequested = true;
+			this.retryFailure = failure;
+			this.ctx.currentPiStream = null;
+			// The failed attempt left its prompt in the session's transcript;
+			// the resend rebuilds so the prompt is there once. The new account
+			// reads none of the old one's cache either way.
+			this.markRebuild({ reason: "login-changed" });
+			debug("provider: the Claude login changed after this query started; sending the request again after its usage limit");
+			return true;
+		}
 		// A retry would start a query of a session that ended, in a lane nothing
 		// can call back into.
 		const eligible = Boolean(account && router && failure.kind && !committed && !this.wasAborted && !options?.signal?.aborted && !this.ctx.sessionEnded && rotationState.attempts < MAX_ROTATION_ATTEMPTS);
@@ -911,7 +935,8 @@ class QueryRun {
 		// re-classified here WITHOUT its rateLimitInfo, so recordAttemptFailure
 		// recorded a second failure on top of the recordRateLimit the event
 		// already taught the router — a double-counted cooldown.
-		const failure: ClaudeAttemptFailure = this.attemptFailure.failure?.rateLimitInfo
+		// So is a usage limit consumeQuery held for a resend after a login change.
+		const failure: ClaudeAttemptFailure = this.attemptFailure.failure && (this.attemptFailure.failure.rateLimitInfo || this.ctx.loginRetryDue)
 			? this.attemptFailure.failure
 			: {
 				kind: classifyClaudeFailure(error),

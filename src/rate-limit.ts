@@ -128,7 +128,13 @@ export function claimRateLimitNotice(status: string, rateLimitType: unknown, res
 	return true;
 }
 
+/** Forget every rate-limit state shown so far: the login they were the
+ *  account's of is another account now (claude-login.ts). */
+export function forgetRateLimitNotices(): void {
+	shownRateLimitNotices().clear();
+}
+
 /** Test seam: forget every rate-limit state shown so far. */
 export function __testClearRateLimitNotices(): void {
-	shownRateLimitNotices().clear();
+	forgetRateLimitNotices();
 }

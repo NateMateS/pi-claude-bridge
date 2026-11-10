@@ -132,6 +132,9 @@ export function ensureTurnStarted(c: QueryContext = ctx()): void {
 	if (!c.turnStarted && c.currentPiStream && c.turnOutput) {
 		c.currentPiStream.push({ type: "start", partial: c.turnOutput });
 		c.turnStarted = true;
+		// Pi holds this query's reply now: a usage limit after a login change
+		// can no longer send the request again (claude-login.ts).
+		c.loginRetryOpen = false;
 	}
 }
 

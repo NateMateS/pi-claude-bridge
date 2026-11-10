@@ -15,6 +15,7 @@ import {
 } from "./account-router.ts";
 import { dropCallsClaudeCodeAnswered, endStreamForFailure, ensureTurnStarted, noteChildExecutedToolResults, processAssistantMessage, processStreamEvent, queryBlocks, updateTurnResponseModel } from "./assistant-stream.ts";
 import { appendIntegrityEntry, getExtensionApi, safeNotify } from "./bridge-state.ts";
+import { defaultLoginConfigDir, loginRetryDue, noteClaudeLogin } from "./claude-login.ts";
 import { type Config } from "./config.ts";
 import { debug, diagDump } from "./debug.ts";
 import { noteAnomaly } from "./agent-notice.ts";
@@ -224,6 +225,7 @@ export async function consumeQuery(
 	let capturedSessionId: string | undefined;
 	let failure: ClaudeAttemptFailure | undefined;
 	let accountProbe: Promise<void> | undefined;
+	let loginProbed = false;
 	const holdFailure = (next: ClaudeAttemptFailure | undefined): void => {
 		failure = next;
 		if (attemptFailureBox) attemptFailureBox.failure = next;
@@ -378,6 +380,13 @@ export async function consumeQuery(
 					// a pre-output failure can move to another subscription profile.
 					if (account) break;
 					if (usageLimit) {
+						// The login changed since this query started and nothing of
+						// its reply reached Pi: the run sends it again on the new
+						// account instead (claude-login.ts loginRetryDue).
+						if (loginRetryDue(queryCtx, defaultLoginConfigDir())) {
+							debug("consumeQuery: usage limit after the login changed; holding the failure for a resend");
+							break;
+						}
 						// isUsageLimitMessage matches the CLI's own usage-limit copy (SDK
 						// USAGE_LIMIT_ERROR_PREFIXES). Surface it immediately, exactly as
 						// before, and suppress the SDK's raw follow-up throw.
@@ -417,6 +426,20 @@ export async function consumeQuery(
 								if (result.status === "rejected") debug(`consumeQuery: account probe ${labels[i]} rejected:`, result.reason);
 							});
 						});
+					} else if (!account && !loginProbed) {
+						// The default login's account, answered from the child's
+						// initialization: an outside switcher may have changed it
+						// (claude-login.ts). Not awaited: nothing at the query's end
+						// reads it.
+						loginProbed = true;
+						const configDir = defaultLoginConfigDir();
+						void Promise.resolve()
+							.then(() => sdkQuery.accountInfo())
+							.then((info) => {
+								queryCtx.loginAtStart = info?.email || undefined;
+								noteClaudeLogin(configDir, info?.email || undefined);
+							})
+							.catch((error) => debug("consumeQuery: login probe rejected:", error));
 					}
 				} else if ((message as any).subtype === "model_refusal_fallback") {
 					const originalModel = (message as any).original_model;
