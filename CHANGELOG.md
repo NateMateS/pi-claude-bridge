@@ -2,6 +2,14 @@
 
 Notable changes to this fork, newest first. The fork has no version numbers yet, so changes are grouped by the date they landed on main (Pacific time). A change that took several days to finish sits under the day it was finished. Each entry says what was wrong or missing, and what the bridge does now. Most entries list the commits behind them.
 
+## 2026-11-10
+
+### Added
+
+- **A text block can carry its own cache mark.**
+  - **Before:** an extension had no way to put a cache mark inside a message. Claude Code marks only the end of the system prompt and of the last message, and a cache entry exists only at a mark, so requests that open with the same long material each wrote it again. The bridge also rebuilt each prompt block from its text alone, and sent blocks only when an image was attached.
+  - **Now:** a Pi text block with `cacheControl: { type: "ephemeral" }` (or `ttl: "1h"`) is sent as its own block with that `cache_control`, so the first request writes the opening to the cache and later ones read it. A prompt keeps one such mark, its last: Anthropic refuses a request with more than four, and Claude Code places three of its own. Dropping any is said: a warning to the person once, and each prompt in the debug log. Prompts without a mark or an image are still sent as text, as before.
+
 ## 2026-11-09
 
 ### Fixed
