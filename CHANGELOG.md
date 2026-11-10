@@ -4,23 +4,30 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ## 2026-11-10
 
+### Highlights
+
+- Claude Fable 5.2 is in Pi's model menu.
+- When Claude's safety check declines a request, Pi asks whether to retry it on another model or stop, and can move the whole chat to that model. A refusal that stands names the model that could answer instead.
+- Subagents started together with the same brief use plan usage for that brief about once, instead of once each, on Claude 5 models too and from about 4,096 characters.
+- This changelog opens each day with highlights like these and credits the people who contributed a change.
+
 ### Added
 
 - **A refusal that stands says, as data, which model could answer instead.**
   - **Before:** once the user stopped at the question (or nobody could be asked), the turn ended with Claude Code's refusal text alone. A host that wanted to offer the fallback model again had to read it out of that prose, which names no model.
-  - **Now:** the error message carries a `claude_refusal` diagnostic with the model that declined, the refusal category and, when Claude Code offered one, the fallback model. A host can then offer "switch the chat to <fallback>" on its failure card.
+  - **Now:** the error message carries a `claude_refusal` diagnostic with the model that declined, the refusal category and, when Claude Code offered one, the fallback model. A host can then offer "switch the chat to <fallback>" on its failure card. Thanks to [@NateMateS](https://github.com/NateMateS) for #55.
 
 - **The question about a flagged request can keep the chat on the fallback model.**
   - **Before:** the question offered the fallback model for the rest of the turn, or stop. A flagged request stays in the conversation, so the next message to Fable could be declined again, and moving the chat to Opus meant finding it in `/model`.
-  - **Now:** a third choice, "Switch this chat to <fallback>", answers the same way and moves Pi's model to the fallback once the turn ends, so the next message reads the cache that answer wrote. The question also says what Stop leaves: editing the message, which takes the flagged request out of the conversation, or retrying.
+  - **Now:** a third choice, "Switch this chat to <fallback>", answers the same way and moves Pi's model to the fallback once the turn ends, so the next message reads the cache that answer wrote. The question also says what Stop leaves: editing the message, which takes the flagged request out of the conversation, or retrying. Thanks to [@NateMateS](https://github.com/NateMateS) for #52.
 
 - **A request a safety classifier flags asks before it moves to another model.**
   - **Before:** when Fable, Opus 5.5, Sonnet 5.5 or Opus 5 declined a request twice, Claude Code moved it to a fallback model (Opus 4.8 or Opus 5) on its own, and the bridge only said so afterwards. A refusal that came after part of a reply left that refused text in the reply. A refusal that stood (no fallback model, or `switchModelsOnFlag` off) dropped the Claude session, so the next turn rebuilt it and re-wrote the conversation's prompt cache.
-  - **Now:** a Pi session with a UI asks, through Pi's own dialog: continue on the fallback model for this turn, or stop with the refusal. The retry runs inside the same Claude Code request, and the next message goes to the selected model again. A session without a UI still switches on its own, and `provider.switchModelsOnFlag` (`true` always switch, `false` never without asking) chooses otherwise. A refused partial reply Claude Code retracts leaves the Pi reply, and a refusal that stands keeps the session, so the next turn reads the conversation before it from the cache.
+  - **Now:** a Pi session with a UI asks, through Pi's own dialog: continue on the fallback model for this turn, or stop with the refusal. The retry runs inside the same Claude Code request, and the next message goes to the selected model again. A session without a UI still switches on its own, and `provider.switchModelsOnFlag` (`true` always switch, `false` never without asking) chooses otherwise. A refused partial reply Claude Code retracts leaves the Pi reply, and a refusal that stands keeps the session, so the next turn reads the conversation before it from the cache. Thanks to [@NateMateS](https://github.com/NateMateS) for #50.
 
 - **Claude Fable 5.2 is in Pi's model menu.**
   - **Before:** Anthropic released Claude Fable 5.2 today, and Claude Code 2.1.321 serves it, but the bridge listed only Fable 5.1. Pi's model menu had no `pi-claude/claude-fable-5-2`, and the bridge told the user Claude Code offered a model it did not list. The SDK the bridge pins carried Claude Code 2.1.284, so a user without a newer `claude` on `PATH` could not run Fable 5.2 at all.
-  - **Now:** `pi-claude/claude-fable-5-2` is listed first and Fable 5.1 second, so a session on 5.1 keeps its model. Fable 5.2 gets the same Opus 4.8 safety fallback as Fable 5.1, Opus 5.5 and Opus 5. The Claude Agent SDK moves from 0.3.284 to 0.3.322, whose bundled CLI is Claude Code 2.1.322. The README names Claude Code 2.1.321 as the minimum for Fable 5.2.
+  - **Now:** `pi-claude/claude-fable-5-2` is listed first and Fable 5.1 second, so a session on 5.1 keeps its model. Fable 5.2 gets the same Opus 4.8 safety fallback as Fable 5.1, Opus 5.5 and Opus 5. The Claude Agent SDK moves from 0.3.284 to 0.3.322, whose bundled CLI is Claude Code 2.1.322. The README names Claude Code 2.1.321 as the minimum for Fable 5.2. Thanks to [@NateMateS](https://github.com/NateMateS) for #49.
 
 - **New conversations whose first prompts open with the same long text pay for that text about once.**
   - **Before:** subagents launched together with one shared brief and their own tasks each wrote the whole brief to the prompt cache and read none of it. The sibling hold only let them share the tools and system prompt, and only when those alone were long enough to cache: through Claude Code on Haiku, three subagents sharing a 60,000-character brief each wrote 16,460 tokens and read 0. Splitting the prompts and sending a warm-up first took an extension, which could not see the bridge's request or the reply's start.
@@ -30,11 +37,15 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 - **Prompts that open with the same brief share it from 4,096 characters instead of 16,384.**
   - **Before:** a new conversation's prompt waited for others and shared its opening only from 16,384 characters (about 4,000 tokens), sized as the largest minimum a cached prompt must reach. That minimum applies to the whole prefix the cache entry covers (tools, system prompt, then the opening), and Claude Code's tools and system prompt alone pass it, so subagents sharing a brief of 4,000 to 16,000 characters each wrote it to the cache in full for no reason.
-  - **Now:** a prompt of at least 4,096 characters (about 1,000 tokens) waits the 150 ms window, and members that share an opening of that length get the warm-up and read it from the cache. That is about where each extra member's saving outweighs the wait and the warm-up's cost. On Opus 5.5, three subagents sharing a 6,080-character brief each read 4,341 tokens and wrote 446, after a warm-up that wrote 3,430; before, a brief that size was not shared. Shorter prompts still never wait. Nothing else in the sharing changes.
+  - **Now:** a prompt of at least 4,096 characters (about 1,000 tokens) waits the 150 ms window, and members that share an opening of that length get the warm-up and read it from the cache. That is about where each extra member's saving outweighs the wait and the warm-up's cost. On Opus 5.5, three subagents sharing a 6,080-character brief each read 4,341 tokens and wrote 446, after a warm-up that wrote 3,430; before, a brief that size was not shared. Shorter prompts still never wait. Nothing else in the sharing changes. Thanks to [@NateMateS](https://github.com/NateMateS) for the suggestion.
 
 - **Changes reach main only through a PR.**
   - **Before:** finished work was fast-forwarded onto main and pushed, so the night's eleven commits showed up with no PR to say what changed or why.
   - **Now:** AGENTS.md says every change goes through a PR that is squash-merged once CI passes, and a local pre-push hook refuses a direct push to main. Bridge behavior is unchanged.
+
+- **Each day in this changelog opens with Highlights, and contributors are credited.**
+  - **Before:** a day's section went straight into its Added, Changed, Fixed and Removed entries, so it was hard to see at a glance what a day brought, and nothing said who made a change.
+  - **Now:** every day opens with a short `### Highlights` list in plain language, followed by the same per-item sections. An entry for a change made by someone other than the repository's owner ends with `Thanks to [@user](https://github.com/user) for #N.` (or the commit's short hash when there was no PR), and the contributors' existing entries carry it. AGENTS.md describes this format and allows that credit line. Bridge behavior is unchanged.
 
 ### Fixed
 
@@ -43,6 +54,13 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
   - **Now:** the warm-up marks the end of the brief itself and adds a short line after it, so its brief ends inside the message as the members' does. Each member then reads it: 8,402 tokens read and 473 written on Haiku 5.5, 7,534 read and 448 written on Opus 5.5 (17,000-character brief), and Haiku 4.5 as before. The members' own prompts carry no mark, so their later turns are unchanged. The mark's lifetime follows the cache Claude Code uses for the members (five minutes under `FORCE_PROMPT_CACHING_5M`, the value of `CLAUDE_CODE_PROMPT_CACHE_TTL` when that is set, else one hour, which the warm-up asks for through `CLAUDE_CODE_PROMPT_CACHE_TTL` so a `promptCacheTtl` setting cannot shorten Claude Code's own marks there), because Anthropic refuses a one-hour mark after a five-minute one. With `DISABLE_PROMPT_CACHING`, or the per-model switch of the members' model family (`DISABLE_PROMPT_CACHING_HAIKU`, `_SONNET`, `_OPUS`, `_FABLE`, `_MYTHOS`), long prompts no longer wait for a warm-up that could not write anything. A warm-up the API refuses lets the members go unsplit as before, and the debug log now names the status and the field.
 
 ## 2026-11-09
+
+### Highlights
+
+- Subagents and other requests that start at the same moment share Claude's prompt cache, instead of each paying to write the same text.
+- The bridge works alongside magpie: it says when magpie moved a session off the bridge, ignores the gateway magpie writes into Claude Code's settings, and follows a Claude login magpie switches.
+- The built-in switching between several Claude accounts is gone; the bridge uses one login, and an outside switcher can move it.
+- Compaction and summary requests no longer use the more expensive one-hour cache.
 
 ### Added
 
@@ -79,7 +97,7 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 - **A request's `cacheRetention` sets its prompt cache.**
   - **Before:** Pi asks for a request's prompt cache with `cacheRetention`, and sends `"none"` with its compaction and branch-summary one-shots, whose cache nothing reads back. The bridge read the option only to decide how long to keep the request's lane, and started every Claude Code child alike, so on a Claude subscription each one-shot was written to the one-hour cache, at twice the input price.
-  - **Now:** the query's child gets the matching Claude Code switch: `"none"` sets `DISABLE_PROMPT_CACHING`, `"short"` sets `FORCE_PROMPT_CACHING_5M`, and `"long"` sets `ENABLE_PROMPT_CACHING_1H`. A session's own turns send no `cacheRetention` and keep Claude Code's policy, and a switch the bridge's own process carries still reaches every child.
+  - **Now:** the query's child gets the matching Claude Code switch: `"none"` sets `DISABLE_PROMPT_CACHING`, `"short"` sets `FORCE_PROMPT_CACHING_5M`, and `"long"` sets `ENABLE_PROMPT_CACHING_1H`. A session's own turns send no `cacheRetention` and keep Claude Code's policy, and a switch the bridge's own process carries still reaches every child. Thanks to [@NateMateS](https://github.com/NateMateS) for #45.
 
 ### Changed
 
@@ -88,6 +106,12 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
   - **Now:** `tests/lib/test-env.mjs` points `HOME` at a scratch directory for every unit test process, as it already did for `PI_CODING_AGENT_DIR`. What the tests check is unchanged, and the bridge behaves as before.
 
 ## 2026-11-03
+
+### Highlights
+
+- The bridge supports Pi 1.5, and needs Pi 1.5.0 or later; `systemPrompt.replacement` replaces Pi 1.5's default prompt again.
+- A login through an API-key helper no longer looks ready when Claude Code would not use it.
+- Rewinding or forking a conversation keeps more of it in Claude's prompt cache.
 
 ### Fixed
 
@@ -109,13 +133,21 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ## 2026-10-31
 
+### Highlights
+
+- Files and edits that contain escape sequences come out exactly as Claude wrote them.
+
 ### Fixed
 
 - **Pi runs a tool call's input as Claude wrote it, escapes included.**
-  - **Before:** Claude Code decodes a string's backslash-u-and-four-hex-digits text into the character before any tool runs ([anthropics/claude-code#72957](https://github.com/anthropics/claude-code/issues/72957)), and the bridge handed Pi that decoded copy. A call meant to write such an escape wrote the raw character, often an invisible one, and an edit naming a line that spells one never matched.
-  - **Now:** the bridge gives Pi the input as the model sent it: Claude Code's record of the API response on each assistant message (`wire_tool_inputs`, not in the SDK's types), else the call's own streamed JSON once it parses whole, else the decoded copy as before. Claude Code's `tools/call` still carries the decoded copy, so the bridge still matches each call by that one.
+  - **Before:** Claude Code decodes a string's backslash-u-and-four-hex-digits text into the character before any tool runs, even though the model sent the escape itself, and the bridge handed Pi that decoded copy. A call meant to write such an escape wrote the raw character, often an invisible one, and an edit naming a line that spells one never matched.
+  - **Now:** the bridge gives Pi the input as the model sent it: Claude Code's record of the API response on each assistant message (`wire_tool_inputs`, not in the SDK's types), else the call's own streamed JSON once it parses whole, else the decoded copy as before. Claude Code's `tools/call` still carries the decoded copy, so the bridge still matches each call by that one. Thanks to [@NateMateS](https://github.com/NateMateS) for #41.
 
 ## 2026-10-27
+
+### Highlights
+
+- Bridge requests no longer use up a plan's 5-hour limit faster than Claude Code's own terminal app does.
 
 ### Fixed
 
@@ -126,6 +158,11 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
   - Claude Code also skipped its background memory consolidation ("auto-dream") for SDK labels only, so the bridge now turns it off in the settings it passes. Otherwise a server-side switch could start a consolidation agent that spends plan usage after a run of bridge sessions. (`95d0705`)
 
 ## 2026-10-25
+
+### Highlights
+
+- Scripts Claude writes for a tool to run, such as a workflow script, arrive intact instead of getting lost.
+- About 900 lines of unused code are gone; behavior is unchanged.
 
 ### Removed
 
@@ -142,6 +179,11 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ## 2026-10-24
 
+### Highlights
+
+- With several Claude accounts, a new conversation starts on the one with the most usage left.
+- A conversation that moved to a backup account can move back once its cache has expired anyway.
+
 ### Added
 
 - **A conversation that moved to another Claude account can move back.**
@@ -153,6 +195,13 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
   - **Now:** a new conversation starts on the ready account with the most of its 5-hour and weekly limits left, as Claude Code last reported them. `"accountMode": "primary-first"` keeps the old order, leaving later accounts free as a backup. `/pi-claude` shows how much of each limit every account has used, and it and the account-switch notices name limits in words ("its weekly limit", not "its seven_day limit"). Reading that usage no longer makes Claude Code scan the last seven days of transcripts on every request.
 
 ## 2026-10-23
+
+### Highlights
+
+- You can list several Claude accounts, and a conversation moves to the next one when its account hits a limit.
+- A reply no longer starts with leftover text from an attempt Claude Code cut off and retried, and no false warning is raised for that retry.
+- A tool that asks Claude something mid-run no longer hangs, and Pi no longer runs a tool call Claude Code had already rejected.
+- Claude Code's session files are about a third smaller.
 
 ### Added
 
@@ -184,6 +233,10 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ## 2026-10-22
 
+### Highlights
+
+- An extension's compaction summary, and the first turn after Esc, read the conversation from Claude's prompt cache in more cases instead of sending it all again.
+
 ### Fixed
 
 - **A fork request reads the prompt cache when a Pi extension changes the system prompt.**
@@ -203,6 +256,13 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
   - **Now:** the bridge cuts a failed result the way Claude Code 2.1.308 does before comparing, so the copy runs past it and the request reads the cache.
 
 ## 2026-10-21
+
+### Highlights
+
+- Extensions can ask about the live conversation from its prompt cache, without adding to it.
+- When Claude fails partway through a task, Pi's retry continues the task instead of stopping without a word.
+- Rate-limit pop-ups show once instead of once per session or request, and a spent limit is reported as the limit.
+- Claude's short progress notes between tool calls show as normal text, not inside the reasoning block.
 
 ### Added
 
@@ -233,6 +293,13 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ## 2026-10-16
 
+### Highlights
+
+- Long `bash` commands, such as builds and test runs, are no longer killed after two minutes.
+- A copy of a session file no longer mixes its turns into the original session.
+- Pi started from inside Claude Code works normally, and the commands Pi runs no longer see a bridge setting.
+- Sessions with large tool outputs, or a failed tool result with an image, keep working and stay cached after Esc.
+
 ### Fixed
 
 - **A session no longer resumes turns another process added to its Claude Code transcript.**
@@ -256,30 +323,45 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ## 2026-10-15
 
+### Highlights
+
+- Pi's context size is right for turns where Claude made several calls, so long sessions no longer compact early.
+
 ### Fixed
 
 - **A turn that takes several Claude calls no longer counts its context once per call.**
   - **Before:** when one Pi reply took several Claude requests, because Claude Code ran a claude.ai connector or `ToolSearch` call itself or a steer was replayed after the reply, the bridge reported the sum of every request's tokens on it. Pi reads a reply's usage as the size of the context that request saw, so its context figure, its threshold compaction and its overflow check counted the same context once per request: two requests over a 56k-token context read as 112k, and a long session compacted early.
-  - **Now:** the reply reports its latest request alone, whose prompt already holds the earlier requests and their replies. Pi's session token totals no longer include the earlier requests (the debug log's `usage:` lines still list each one); Pi's cost is unchanged, since the bridge's models cost nothing there.
+  - **Now:** the reply reports its latest request alone, whose prompt already holds the earlier requests and their replies. Pi's session token totals no longer include the earlier requests (the debug log's `usage:` lines still list each one); Pi's cost is unchanged, since the bridge's models cost nothing there. Thanks to [@NateMateS](https://github.com/NateMateS) for #27.
 
 ## 2026-10-14
+
+### Highlights
+
+- Old Claude Code session files no longer pile up on disk; the bridge deletes the ones it no longer needs, even after Pi exits.
+- On Windows, the Claude Code you installed is used instead of the copy bundled with the SDK.
+- Filing a bug report from a session no longer costs that session its prompt cache.
 
 ### Fixed
 
 - **A Pi session that isn't saved no longer leaves its Claude Code transcripts behind.**
   - **Before:** a session Pi keeps only in memory, such as a `pi -p --no-session` one-shot, ends with nothing left to resume its Claude Code session from, yet the transcript stayed under `~/.claude/projects` until Claude Code's own cleanup, 30 days by default. On one machine, an app that runs its helper agents as such one-shots left 283 transcripts, 1.2 GB, in four days.
-  - **Now:** when such a session ends (quit, `/new` or `/resume`), the bridge deletes the Claude Code session its record names, and any a `/reload` or an in-memory `/fork` of it named before. It waits until the queries and Claude Code processes that write them have exited, and Pi waits for that before it exits, so a one-shot ends a moment later than before. A forked session's copy of its parent's session is left to the parent.
+  - **Now:** when such a session ends (quit, `/new` or `/resume`), the bridge deletes the Claude Code session its record names, and any a `/reload` or an in-memory `/fork` of it named before. It waits until the queries and Claude Code processes that write them have exited, and Pi waits for that before it exits, so a one-shot ends a moment later than before. A forked session's copy of its parent's session is left to the parent. Thanks to [@NateMateS](https://github.com/NateMateS) for `5938bd7`.
 - **Claude Code transcripts the bridge stops using are deleted, also when Pi exits or is killed first.**
   - **Before:** the bridge moved a conversation to a new Claude Code session in several places and forgot the old one: after a query whose Claude Code process failed, an account retry, or a turn on another account; a subagent-shaped request answered as a one-shot; Pi's compaction and branch-summary requests; and, when a saved session ended, every session but the one its file resumes. Each transcript stayed under `~/.claude/projects` until Claude Code's own cleanup, 30 days by default. A deletion still waiting for Claude Code to exit was lost when Pi exited first, as `pi -p` does as soon as its run ends. Together with the unsaved sessions above, these came to 2.76 GB in five days on one machine.
-  - **Now:** the bridge names each Claude Code session it starts and keeps track of every one until it deletes it or the Pi session file can resume it. A session no conversation uses any more is deleted once the queries and Claude Code processes that could write it have exited. A deletion that hasn't happened when Pi exits is written down under the Pi agent directory, and the next Pi process finishes it once the old one and its Claude Code processes are gone. A saved Pi session's sessions are written down only once the bridge gives them up, so a killed Pi never costs the next one the session its file resumes.
+  - **Now:** the bridge names each Claude Code session it starts and keeps track of every one until it deletes it or the Pi session file can resume it. A session no conversation uses any more is deleted once the queries and Claude Code processes that could write it have exited. A deletion that hasn't happened when Pi exits is written down under the Pi agent directory, and the next Pi process finishes it once the old one and its Claude Code processes are gone. A saved Pi session's sessions are written down only once the bridge gives them up, so a killed Pi never costs the next one the session its file resumes. Thanks to [@NateMateS](https://github.com/NateMateS) for `1847846`.
 - **A bug report filed from a session no longer costs that session its prompt cache.**
   - **Before:** Pi's bug-report summary, or an extension's one-shot, sent under a live session's id with `cacheRetention: "none"`, ran in the session's own lane when the session's record was owed a rebuild (after an Esc, for example) or when the one-shot carried the session's whole history. When it finished, the bridge dropped the session's record with it, so the session's next turn imported its whole history into a new Claude Code session, uncached.
-  - **Now:** such a one-shot always runs as a query of its own, and the session's record and Claude Code session are left as they were.
+  - **Now:** such a one-shot always runs as a query of its own, and the session's record and Claude Code session are left as they were. Thanks to [@NateMateS](https://github.com/NateMateS) for `29efb10`.
 - **On Windows, the bridge runs the Claude Code you installed instead of the SDK's bundled copy.**
   - **Before:** the bridge looked for a file named `claude` in each `PATH` directory. Claude Code installs `claude.exe` on Windows, so the lookup never found it, and every query ran the CLI bundled with the agent SDK (2.1.284 with SDK 0.3.284) whatever version was installed. Where npm had put its extensionless sh shim on `PATH`, the bridge picked that instead, and the spawn failed with `ENOENT`.
-  - **Now:** on Windows the bridge looks for `claude.exe`, so an installed Claude Code takes precedence over the bundled one, as the README says.
+  - **Now:** on Windows the bridge looks for `claude.exe`, so an installed Claude Code takes precedence over the bundled one, as the README says. Thanks to [@NateMateS](https://github.com/NateMateS) for `33a5063`.
 
 ## 2026-10-12
+
+### Highlights
+
+- A forked session or subagent reuses its parent's prompt cache instead of sending the whole history again.
+- The first turn after Esc stays cached in sessions with screenshots.
 
 ### Added
 
@@ -294,6 +376,13 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
   - **Now:** an image matches when the file Claude Code saved it to holds exactly Pi's image, so a re-encoded or scaled screenshot is copied and an image Pi really replaced is still imported. Each rebuild carries those saved files into the new session, because deleting the old session deletes them, so the check still holds after the next Esc. Calls Claude Code answered itself, and their results, are copied with the rest of its reply.
 
 ## 2026-10-11
+
+### Highlights
+
+- The bridge stops a run as soon as Claude Code starts charging usage credits instead of your plan, unless you allow it.
+- You're told when Claude Code offers a model the bridge doesn't list yet.
+- A tool that changes Claude's instructions mid-run takes effect right away.
+- A very large conversation that stalls asks you to `/compact`, instead of rebuilding itself over and over and filling the disk.
 
 ### Added
 
@@ -321,6 +410,13 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
   - **Now:** when a request rebuilt after a stall gets no response from the API either, the bridge ends it with an error Pi does not retry, telling you to `/compact` first. A replaced session file is deleted once every Claude Code process that could still write it has exited.
 
 ## 2026-10-10
+
+### Highlights
+
+- Claude Haiku 5.5 is in Pi's model menu.
+- Editing AGENTS.md, changing tools mid-session, and the first turn after Esc no longer re-send the whole conversation uncached.
+- A turn keeps going after Pi compacts on "Prompt is too long", instead of stopping.
+- A subagent working in a worktree is told its own working directory.
 
 ### Added
 
@@ -353,6 +449,10 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ## 2026-10-09
 
+### Highlights
+
+- Apps that run the bridge outside Pi get the first prompt of each conversation through to Claude. Pi sees no change.
+
 ### Fixed
 
 - **The first prompt of a conversation in a durable host reaches Claude as the prompt.**
@@ -360,6 +460,10 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
   - **Now:** the bridge looks past those system messages wherever it reads the end of the conversation: the prompt, resuming a session, checking Claude's last reply, a tool result whose query is gone, a resumed turn, and choosing the request's lane. Pi writes no such messages, so nothing changes in Pi.
 
 ## 2026-10-07
+
+### Highlights
+
+- An app that runs the bridge outside Pi can continue a turn after it restarts. Pi sees no change.
 
 ### Added
 
@@ -371,7 +475,8 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ### Highlights
 
-- **Subagents on Claude models:** `delegate`, any other agent with `systemPromptMode: append`, an in-process subagent and side chat no longer fail with "Third-party apps now draw from your extra usage".
+- Subagents whose instructions add to Pi's default prompt, such as `delegate`, work on Claude models again instead of being refused as a third-party app.
+- Subagents that run inside Pi's own process, and side chat, work on Claude models again for the same reason.
 
 ### Fixed
 
@@ -386,7 +491,7 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ### Highlights
 
-- **No more fake "No response requested." after Esc:** Claude no longer sees a reply it never wrote after you interrupt it, and no longer answers with that line itself. A message you resend after Esc reaches Claude once, not twice.
+- After you press Esc, Claude no longer sees, or repeats, a "No response requested." reply it never wrote, and a message you resend reaches it once, not twice.
 
 ### Fixed
 
@@ -395,6 +500,11 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
   - **Now:** everything after Claude's last real reply goes in the prompt, with Claude Code's own `[Request interrupted by user]` where the reply was cut off. A rebuild that still ends on a tool result gets a placeholder that Claude Code leaves out of the request, so the result and your next message reach Claude together, as Pi's own Anthropic provider sends them. (`094dcfe`)
 
 ## 2026-10-03
+
+### Highlights
+
+- A message that starts with a slash, such as `/review this`, reaches Claude as text instead of running as a Claude Code command.
+- Bridge notices go to the session you're typing in, not to subagents.
 
 ### Changed
 
@@ -412,6 +522,13 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
   - **Now:** the copy stops before the trailing replies the import has to replace, so they always get the note.
 
 ## 2026-10-02
+
+### Highlights
+
+- Claude Code's own `CLAUDE.md` files are no longer added on top of Pi's instructions.
+- A large file write shows progress as it's written, instead of looking stuck for minutes.
+- A file path pasted while Claude works reaches Claude right away.
+- The turn after Esc reads much more of the conversation from the prompt cache.
 
 ### Fixed
 
@@ -435,6 +552,12 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
   - **Now:** one prompt record also matches Pi's whole run of user messages when it equals them joined the way the bridge joins them. Messages in another order, a missing one, or only part of the run still end the copy. Replayed on that session, the copy reaches 304 of 305 messages; the last one is the reply that Esc cut off, for which a rebuild writes nothing.
 
 ## 2026-10-01
+
+### Highlights
+
+- The turn after Esc reads the conversation from Claude's prompt cache instead of paying for all of it again.
+- `/reload` keeps the warm session instead of starting cold.
+- The debug log shows where a slow turn spent its time.
 
 ### Added
 
@@ -465,11 +588,11 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ### Highlights
 
-- **No automatic bug reports.** The incident system is gone.
-- **Agent notices:** with `agentNotices` on, the agent is told about bridge anomalies.
-- **Debug log:** it no longer carries tool output or your text.
-- **Dropped attempts:** a tool call from a response attempt that Claude Code dropped never reaches Pi.
-- **Third-party apps:** the bridge no longer refuses a request over its system prompt. When Anthropic rejects one as a third-party app, the error now says how to fix it.
+- The bridge no longer files bug reports on its own; reporting a bug is your call.
+- With `agentNotices` on, the agent is told when the bridge hit a problem it would otherwise never see.
+- The debug log no longer holds your text or tool output.
+- When Anthropic rejects a request as a third-party app, the error says how to fix it, and the bridge no longer blocks such requests itself.
+- The bridge loads about six times faster, so Pi starts and `/reload`s sooner.
 
 ### Added
 
@@ -547,7 +670,9 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ### Highlights
 
-- **Third-party apps:** a request that Anthropic would treat as a third-party app is refused before it is sent. Set `systemPrompt.replacement` to use Pi's main prompt.
+- A request that Anthropic would bill as a third-party app is stopped before it is sent, with an error that says to set `systemPrompt.replacement`.
+- A run keeps going when a tool call is cut off mid-stream or Pi compacts while a tool runs, instead of stopping.
+- Each request starts a little faster: the bridge no longer reads all of Claude Code's 200 MB program to check it.
 
 ### Changed
 
@@ -577,9 +702,10 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ### Highlights
 
-- **Tool calls:** each MCP call is matched by the id Claude Code tags it with, so calls can no longer get each other's results.
-- **Messages sent while a Pi tool runs:** they reach Claude before that tool's result, so they change Claude's next step instead of arriving after the whole reply.
-- **Claude Sonnet 5.5** is in Pi's model menu.
+- Claude Sonnet 5.5 is in Pi's model menu.
+- A message you send while a tool runs changes Claude's next step, instead of arriving after the whole reply.
+- Tool calls can no longer get each other's results.
+- Thinking "off" really turns thinking off, and a request Opus 5.5 declines continues on Opus 4.8 instead of failing.
 
 ### Added
 
@@ -619,9 +745,11 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ### Highlights
 
-- **Keeping Claude's session in sync:** before reusing Claude's session, the bridge checks it against Pi's history, and rebuilds it when Pi rewrote something Claude already holds.
-- **Tools:** every Pi tool reaches Claude under a name it can call, with its real JSON Schema. That includes tools an extension turns on mid-turn.
-- **Loading:** Pi loads the bridge from its TypeScript source, and `/reload` picks up changes.
+- Every Pi tool works through Claude, including tools with unusual names and tools an extension turns on mid-turn.
+- When Pi changes earlier messages, Claude answers from the changed history instead of an old copy.
+- A slow tool, a stalled response or a silent Claude Code no longer loses results or hangs the turn.
+- Pi shows how many tokens Claude spent thinking.
+- `/reload` picks up changes to the bridge, with nothing to rebuild.
 
 ### Added
 
@@ -715,16 +843,30 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ## 2026-09-22
 
+### Highlights
+
+- Claude Opus 5.5 is in Pi's model menu.
+
 ### Added
 
 - **Claude Opus 5.5** (`pi-claude/claude-opus-5-5`) is now in Pi's model menu. It needs Claude Code 2.1.280 or later. (`bfdcc6a`)
 
 ## 2026-09-21
 
+### Highlights
+
+- The bridge works with Pi 0.86.
+
 ### Fixed
 
 - **Pi 0.86 transcript contexts** are supported. (`b0a5d64`)
 
 ## 2026-09-12
+
+### Highlights
+
+- The first version of this fork.
+
+### Added
 
 - The fork starts. (`bbb8146`)
