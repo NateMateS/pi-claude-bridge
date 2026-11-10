@@ -6,6 +6,10 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 
 ### Added
 
+- **A Pi session that magpie moved off the bridge says so.**
+  - **Before:** connecting Pi in [magpie](https://usemagpie.ai) sets Pi's default model to magpie's copy of the same Claude model (`magpie/claude/claude-opus-5-5`). New sessions then ran Claude through magpie's own Claude bridge, without this bridge's sessions, cache handling or `systemPrompt.replacement`, and nothing said so.
+  - **Now:** a session that starts on a `magpie/claude/*` model while the bridge has a login shows one notice per Pi process, naming the model and the `/model pi-claude/<id>` that switches back (or `/model` when the bridge does not serve that id). The bridge reads only the model Pi gives it, never magpie's files. The README's new "Using with magpie" section says what Connect does to Pi, how to keep Pi on the bridge, and that Disconnect is the clean exit.
+
 - **New conversations that start together share the prompt cache.**
   - **Before:** several new conversations started at once in one Pi process (pi-subagents children launched together, an extension's parallel calls, with or without a session id) each sent their first request at the same moment. Anthropic makes a cache entry readable only once the reply of the request that wrote it has begun, so each one wrote the same tools and system prompt to the cache in full and read nothing: three children started within 56 ms each wrote about 11,280 tokens and read 0, while a fourth started after them read 6,552.
   - **Now:** the first of a group with the same model, settings, system prompt and tools goes at once. Each later one starts its Claude Code right away but sends its prompt only once the first one's reply has begun, the first one's request has ended, or 10 seconds have passed, so it reads what the first one wrote. Once the first reply has begun, later ones go at once. Resumed and rebuilt conversations, fork requests and requests with `cacheRetention: "none"` never wait, and conversations in different Pi processes do not wait for each other.

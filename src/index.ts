@@ -32,6 +32,7 @@ import { outboundSystemPrompt } from "./query-options.ts";
 import { currentRequestLaneId, runInRequestLane } from "./request-lane.ts";
 import { isLivePiSession, piSessionCwd, systemPromptOrigin } from "./pi-sessions.ts";
 import { attachRequestTiming, startRequestTiming, type RequestTiming } from "./request-timing.ts";
+import { claimMagpieModelNotice, magpieModelNotice } from "./magpie-notice.ts";
 
 // A fresh copy of the bridge, as Pi loads one on /reload, is reached only
 // through this entry, so tests swap that copy's SDK query factory here.
@@ -566,6 +567,12 @@ export default function (pi: ExtensionAPI) {
 		// Live availability flip: re-evaluate credential presence every
 		// session_start so login/logout since load is reflected without /reload.
 		applyProviderRegistration(`session_start:${event.reason}`);
+		// magpie's Connect moves Pi's default model onto magpie's own Claude
+		// bridge (magpie-notice.ts). Only a session with UI claims the notice.
+		const magpieNotice = ctx.hasUI ? magpieModelNotice(ctx.model, MODELS.map((model) => model.id)) : undefined;
+		if (magpieNotice && (hasDirectClaudeLogin(ctx.cwd) || Boolean(resolveClaudeAccountRouter())) && claimMagpieModelNotice()) {
+			safeNotify(magpieNotice, "info");
+		}
 	}));
 	pi.on("session_shutdown", async (event, ctx) => {
 		const sessionId = takeStartedLane(ctx.sessionManager) ?? ctx.sessionManager.getSessionId();

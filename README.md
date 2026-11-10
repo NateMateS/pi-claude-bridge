@@ -216,6 +216,14 @@ How it switches:
 - A login or billing error holds an account for an hour, and other failures for two minutes. When no account is ready, the request fails with each account's reset time.
 - Which account a conversation is on is saved with its session, so it survives `/reload` and a Pi restart. Limits and usage Claude Code reported are remembered across `/reload`; after a restart the bridge learns them again from each account's next answer or rejected request.
 
+## Using with magpie
+
+[magpie](https://usemagpie.ai) is a local app and gateway that rewrites coding agents' model settings and can switch Claude Code's login between accounts. It can run next to the bridge.
+
+- **Connect moves Pi off the bridge.** Connecting Pi in magpie's Agents page sets Pi's default model to magpie's own copy of the same Claude model (`magpie/claude/claude-opus-5-5` for `pi-claude/claude-opus-5-5`). New Pi sessions then run Claude through magpie's Claude bridge, without this bridge's sessions, cache handling or `systemPrompt.replacement`. A Pi session that starts on a `magpie/claude/*` model while this bridge has a login shows one notice per Pi process with the `/model` that switches back.
+- **To keep Pi on the bridge,** leave Pi disconnected in magpie, or pick a `pi-claude` model again with `/model` after connecting. magpie then leaves Pi's default model alone.
+- **Disconnect is the clean exit.** Disconnecting Pi in magpie removes its `magpie` provider and extension from Pi's settings and puts back the default model Pi had before Connect. Picking `pi-claude` again without disconnecting leaves magpie's models in Pi's model list.
+
 ## Differences from upstream
 
 Upstream here is the bridge in dot314, whose changes this fork merges. Everything below is what this fork does and dot314's bridge does not.
