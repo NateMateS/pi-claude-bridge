@@ -10,6 +10,7 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
 - When Claude's safety check declines a request, Pi asks whether to retry it on another model or stop, and can move the whole chat to that model. A refusal that stands names the model that could answer instead.
 - Subagents started together with the same brief use plan usage for that brief about once, instead of once each, on Claude 5 models too and from about 4,096 characters.
 - This changelog opens each day with highlights like these and credits the people who contributed a change.
+- Typing a file path after `@` no longer quietly sends Claude the whole file, and Claude stops getting "the user hasn't heard from you" nudges in the middle of its work.
 
 ### Added
 
@@ -53,6 +54,10 @@ Notable changes to this fork, newest first. The fork has no version numbers yet,
   - **Now:** every day opens with a short `### Highlights` list in plain language, followed by the same per-item sections. An entry for a change made by someone other than the repository's owner ends with `Thanks to [@user](https://github.com/user) for #N.` (or the commit's short hash when there was no PR), and the contributors' existing entries carry it. AGENTS.md describes this format and allows that credit line. Bridge behavior is unchanged.
 
 ### Fixed
+
+- **Claude Code no longer adds a mentioned file or a "you've been quiet" reminder to Pi's requests.**
+  - **Before:** Claude Code expands a file path after `@` in a prompt itself: it reads the file and adds its contents to the request. A path typed or completed in Pi's editor reached the model as the whole file, which Pi never sent. Through Claude Code 2.1.322 on Haiku 4.5, a codeword planted in a mentioned file came back in the reply. Claude Code also adds "The user hasn't heard from you in a while. As you continue, keep them updated…" to a request after several tool calls with no text, which a server flag turns on for the bridge's requests.
+  - **Now:** the bridge sets `CLAUDE_CODE_DISABLE_FILE_MENTIONS=1` and `CLAUDE_CODE_SILENT_TURN_REMINDER=0` for its Claude Code child. With the first, the codeword stayed out. Set to fire after every silent tool call, the reminder appeared with `CLAUDE_CODE_SILENT_TURN_REMINDER=1` and not with `0`. The model still reads a file when it calls Pi's `read` tool.
 
 - **Claude Code's auto memory no longer reaches Pi's requests.**
   - **Before:** the bridge kept Claude Code's `CLAUDE.md` and `AGENTS.md` out, but not its auto memory, which is on by default and loads whatever settings sources a query uses. Every request carried the `MEMORY.md` Claude Code keeps for the checkout (`~/.claude/projects/<project>/memory/`) as a reminder: notes written in Claude Code sessions, for Claude Code, on top of what Pi sends. Through Claude Code 2.1.322 on Haiku 5.5, a codeword planted in that file was in the bridge's request's context.

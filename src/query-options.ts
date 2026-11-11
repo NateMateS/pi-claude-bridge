@@ -277,6 +277,14 @@ export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): Bu
 	// settings' env outranks the environment the SDK passes and the user
 	// settings' env. Only managed settings can still turn it on.
 	// The request's cacheRetention: see cacheRetentionEnv.
+	// CLAUDE_CODE_DISABLE_FILE_MENTIONS: Claude Code reads a file a path after
+	// `@` in the prompt names and adds its contents to the request, so a path
+	// Pi's editor completed reached the model as the whole file, which Pi
+	// never sent.
+	// CLAUDE_CODE_SILENT_TURN_REMINDER=0: after several tool calls with no
+	// text, Claude Code adds "The user hasn't heard from you in a while..." to
+	// the request. A server flag decides it under the bridge's label; "1"
+	// forces it on and "0" off (Claude Code 2.1.322).
 	const baseChildEnv = claudeChildEnv(providerSettings.inheritAnthropicEnv);
 	// The routing variables the scrub keeps from the child, blanked again in
 	// its flag settings when user settings load and set them there
@@ -294,6 +302,8 @@ export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): Bu
 		CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING: "1",
 		CLAUDE_CODE_ELEGANT_MEADOW: "0",
 		CLAUDE_CODE_ENTRYPOINT: "pi-claude-bridge",
+		CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
+		CLAUDE_CODE_SILENT_TURN_REMINDER: "0",
 		...cacheRetentionEnv(cacheRetention),
 	};
 	const queryOptions: NonNullable<Parameters<typeof query>[0]["options"]> = {

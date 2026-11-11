@@ -11,7 +11,7 @@ import { buildClaudeQueryOptions } from "../src/query-options.ts";
 const ROUTING_KEYS = ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
 const PARENT_SESSION_KEYS = ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_EFFORT"];
 const CACHE_KEYS = ["DISABLE_PROMPT_CACHING", "FORCE_PROMPT_CACHING_5M", "ENABLE_PROMPT_CACHING_1H"];
-const SENTINEL_KEYS = [...ROUTING_KEYS, ...PARENT_SESSION_KEYS, ...CACHE_KEYS, "CLAUDE_CODE_ENTRYPOINT", "ANTHROPIC_MODEL", "DISABLE_AUTO_COMPACT", "CLAUDE_CODE_RESUME_INTERRUPTED_TURN_MAX_AGE_MS", "CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING", "CLAUDE_CODE_ELEGANT_MEADOW", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"];
+const SENTINEL_KEYS = [...ROUTING_KEYS, ...PARENT_SESSION_KEYS, ...CACHE_KEYS, "CLAUDE_CODE_ENTRYPOINT", "ANTHROPIC_MODEL", "DISABLE_AUTO_COMPACT", "CLAUDE_CODE_RESUME_INTERRUPTED_TURN_MAX_AGE_MS", "CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING", "CLAUDE_CODE_ELEGANT_MEADOW", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_DISABLE_FILE_MENTIONS", "CLAUDE_CODE_SILENT_TURN_REMINDER"];
 const saved = new Map(SENTINEL_KEYS.map((key) => [key, process.env[key]]));
 
 afterEach(() => {
@@ -80,6 +80,14 @@ describe("Claude Code child environment", () => {
 	it("keeps Claude Code from logging every API request into the session file", () => {
 		process.env.CLAUDE_CODE_ELEGANT_MEADOW = "1";
 		assert.equal(childEnv({}).CLAUDE_CODE_ELEGANT_MEADOW, "0");
+	});
+
+	it("keeps Claude Code from adding a mentioned file or its silent-turn reminder to the request", () => {
+		process.env.CLAUDE_CODE_DISABLE_FILE_MENTIONS = "0";
+		process.env.CLAUDE_CODE_SILENT_TURN_REMINDER = "1";
+		const env = childEnv({});
+		assert.equal(env.CLAUDE_CODE_DISABLE_FILE_MENTIONS, "1");
+		assert.equal(env.CLAUDE_CODE_SILENT_TURN_REMINDER, "0");
 	});
 
 	it("does not run as nested in the Claude Code session Pi was started from", () => {
