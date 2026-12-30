@@ -40,6 +40,7 @@ const CHILD_SESSION = "22222222-2222-4222-8222-222222222222";
 let root;
 let notifications;
 let integrityEntries;
+let limitsReached;
 let keepAlive;
 
 beforeEach(() => {
@@ -51,9 +52,10 @@ beforeEach(() => {
 	resetStack();
 	notifications = [];
 	integrityEntries = [];
+	limitsReached = [];
 	__testSetBridgeIntegrityState({ sharedSession: null, ui: { notify: (message, level) => notifications.push({ message, level }) } });
 	setExtensionApi({
-		events: { emit: () => {} },
+		events: { emit: (name, data) => { if (name === "pi-claude:usage" && data.limitReached) limitsReached.push(data.limitReached); } },
 		appendEntry: (customType, data) => integrityEntries.push({ customType, data }),
 	});
 	// Node 22 exits a test whose only pending work is the fake SDK's promises.
@@ -372,6 +374,9 @@ describe("a failed continuation keeps the replies that completed before it (G3)"
 				steers: ["STEER-ONE"],
 				continuations: [{ partial: "text", failure }],
 			}, ["ORIGINAL-REPLY"]);
+			// The Pi message ends as a completed reply, so only this says that a
+			// limit left the mid-turn message unanswered.
+			assert.equal(limitsReached.length, failure === "usage limit" ? 1 : 0, JSON.stringify(limitsReached));
 		});
 	}
 

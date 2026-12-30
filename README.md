@@ -197,6 +197,23 @@ Tool-result integrity problems add a metadata-only `claude-bridge-integrity` ent
 
 Maintainer notes and the test suites are in [DEVELOPMENT.md](DEVELOPMENT.md).
 
+## Several Claude accounts, one per session
+
+The bridge uses the login folder `CLAUDE_CONFIG_DIR` names, or Claude Code's default one without it. It reads the variable for each request, so a program that runs Pi can give each session an account of its own, and move a running session to another one between two prompts. The conversation goes along.
+
+A folder alone does not decide which account pays: it can be signed in to another account meanwhile, and Claude Code prefers a token, a key or a cloud provider it finds over the folder's sign-in. To keep a session to one account, also set `CLAUDE_BRIDGE_ACCOUNT` to `<accountUuid>/<organizationUuid>`, from `oauthAccount` in the folder's `.claude.json` (in `~/.claude.json` for the default folder). While it is set:
+
+- Before each prompt the bridge asks Claude Code whose sign-in it is using, and sends only when it is that account's. Otherwise the request ends with an error that says what Claude Code would have used, and nothing is sent. Pi gets the reason as a `claude_account_refused` diagnostic: `other`, `nobody`, `not-the-sign-in`, `unreadable` or `no-answer`.
+- Requests go to Anthropic: `ANTHROPIC_BASE_URL` and `ANTHROPIC_CUSTOM_HEADERS` are kept from Claude Code, wherever they are set, and `provider.inheritAnthropicEnv` is not applied. Only settings an organization manages can still change that. Pi's own environment is not touched.
+- When the plan is used up and usage credits would cover the request, the bridge ends it, unless `provider.allowUsageCredits` is on.
+
+Processes the session starts inherit both variables, so a subagent in a process of its own keeps to the same account.
+
+On Pi's event bus, for the program's own extension:
+
+- `pi-claude:account-check` asks about a folder without sending a prompt. Emit `{ folder, identity? }` (`folder: null` for the default one). The bridge sets `supported: true` on that object before `emit` returns, and `answer`, a promise of `{ ok: true, account: { identity, email, organization } }` or `{ ok: false, reason, message }`. An object without `folder` only asks whether the bridge can do this.
+- `pi-claude:usage` reports what Claude says about the plan: `{ provider, model, windows: [{ type, used, resetsAt }] }` with a reply, where `used` is a share from 0 to 1, and `{ provider, model, limitReached: { type, resetsAt, chargedToCredits } }` when a limit left a request unanswered, before that request ends in Pi.
+
 ## Using with magpie
 
 [magpie](https://usemagpie.ai) is a local app and gateway that rewrites coding agents' model settings and can switch Claude Code's login between accounts. It can run next to the bridge.

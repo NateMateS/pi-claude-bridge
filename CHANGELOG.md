@@ -8,8 +8,17 @@ Notable changes to this bridge, newest first. It has no version numbers yet, so 
 
 - Claude Opus 5.6 and Claude Sonnet 5.6 are in Pi's model menu.
 - The bridge has a home of its own. Install it from `git:github.com/NateMateS/pi-claude-bridge` to keep getting updates.
+- A program that runs Pi can keep each session to one Claude account, and nothing is ever sent on another.
 
 ### Added
+
+- **A session can be kept to one Claude account.**
+  - **Before:** a program with several Claude accounts could give a session one of them only by its login folder. If that folder was signed in to somebody else, or a token, a key or a gateway was set, requests went out on whatever Claude Code took, and nothing said so.
+  - **Now:** with `CLAUDE_BRIDGE_ACCOUNT` set, the bridge asks Claude Code whose sign-in it is using before each prompt, which takes no request, and sends only when it is that account's. A request it holds back ends with the reason. Other extensions can ask the same about a folder (`pi-claude:account-check`). Without the variable nothing changes. See [Several Claude accounts, one per session](README.md#several-claude-accounts-one-per-session).
+
+- **Other extensions can see how much of the plan is used.**
+  - **Before:** Claude Code reports the share used of each usage window with every reply, and the bridge only wrote it to its log. An extension could hear that a limit was hit, but not whether the request was answered all the same.
+  - **Now:** `pi-claude:usage` on Pi's event bus carries each window's share and end, and says when a limit left a request unanswered. `pi-claude:rate-limit` is unchanged.
 
 - **Claude Opus 5.6 and Claude Sonnet 5.6 are in Pi's model menu.**
   - **Before:** Anthropic released Claude Opus 5.6 and Claude Sonnet 5.6 on December 21, 2026, and Claude Code 2.1.354 serves them as the default Opus and Sonnet models, but the bridge listed only Opus 5.5 and Sonnet 5.5 as its newest Opus and Sonnet models. Pi's model menu had no `pi-claude/claude-opus-5-6` or `pi-claude/claude-sonnet-5-6`, and the bridge told the user Claude Code offered models it did not list.

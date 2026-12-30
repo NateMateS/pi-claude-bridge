@@ -22,7 +22,7 @@ beforeEach(() => {
 	notifications = [];
 	emitted = [];
 	__testSetBridgeIntegrityState({ sharedSession: null, ui: { notify: (message) => notifications.push(message) } });
-	setExtensionApi({ events: { emit: (name, payload) => emitted.push({ name, payload }) }, appendEntry: () => {} });
+	setExtensionApi({ events: { emit: (name, payload) => { if (name === "pi-claude:rate-limit") emitted.push({ name, payload }); } }, appendEntry: () => {} });
 });
 
 const se = (event) => ({ type: "stream_event", event });

@@ -31,6 +31,7 @@ import { noteAnomaly } from "./agent-notice.ts";
 import type { preflightClaudeExecutable, resolveClaudeExecutable } from "./claude-executable.ts";
 import { getExtensionApi, getSharedSession, laneDialogUI, markSessionForRebuild, requestModelSwitch, reportToolResultMismatch, setSharedSession, type RebuildMark, type SessionState } from "./bridge-state.ts";
 import { refusalDialogHandler } from "./refusal-dialog.ts";
+import { ChosenAccountError, chosenAccount } from "./chosen-account.ts";
 import { defaultLoginConfigDir, loginRetryDue } from "./claude-login.ts";
 import { claudeLoginFileEmail } from "./claude-state-file.ts";
 import { conversationFingerprint, type SyncResult } from "./session-persistence.ts";
@@ -91,6 +92,12 @@ export interface FreshQuery {
 	/** Start this request again in this lane, carrying `retryState`: the
 	 *  resend after a usage limit once the login changed (requestLoginRetry). */
 	retry: () => AssistantMessageEventStream;
+}
+
+/** What a query threw, as the failure Pi is told. */
+function thrownFailure(error: unknown): ClaudeAttemptFailure {
+	const message = error instanceof Error ? error.message : String(error);
+	return error instanceof ChosenAccountError ? { message, account: error.refusal } : { kind: classifyClaudeFailure(error), message };
 }
 
 async function* wrapPromptStream(content: string | ContentBlockParam[]): AsyncIterable<SDKUserMessage> {
@@ -385,8 +392,9 @@ class QueryRun {
 		timing?.noteSync(this.syncResult.sync, Boolean(resumeSessionId));
 		if (this.foreignContext) queryCtx.detachedFromSharedSession = true;
 		// A usage limit after the default login changed may send this request
-		// again, once (requestLoginRetry).
-		queryCtx.loginRetryOpen = this.fresh.retryState.loginRetried !== true;
+		// again, once (requestLoginRetry). Never in a session kept to one
+		// account: the folder's new login is not that session's.
+		queryCtx.loginRetryOpen = this.fresh.retryState.loginRetried !== true && !chosenAccount();
 		if (queryCtx.loginRetryOpen) queryCtx.loginFileAtStart = claudeLoginFileEmail(defaultLoginConfigDir());
 		const promptMessages = promptContext.messages.slice(promptStart);
 		if (this.noted) queryCtx.systemNotesFor = (messages) => systemPromptNotes(messages, renderSystemPrompt);
@@ -804,9 +812,10 @@ class QueryRun {
 		const errorMessage = rejection && failure.message !== ABORTED_MESSAGE ? rejectedLimitFailureMessage(rejection, failure.message) : failure.message;
 		// A refusal that stood names what declined and the model Claude Code
 		// offered instead, as data a host can act on (refusal-dialog.ts).
-		const fields = failure.refusal
-			? { diagnostics: [{ type: "claude_refusal", timestamp: Date.now(), details: { ...failure.refusal } }] }
+		const diagnostic = failure.refusal ? { type: "claude_refusal", details: { ...failure.refusal } }
+			: failure.account ? { type: "claude_account_refused", details: { ...failure.account } }
 			: undefined;
+		const fields = diagnostic ? { diagnostics: [{ type: diagnostic.type, timestamp: Date.now(), details: diagnostic.details }] } : undefined;
 		this.noteFailedCallback(endStreamForFailure(this.ctx, { errorMessage, ...(fields ? { fields } : {}) }));
 	}
 
@@ -955,10 +964,7 @@ class QueryRun {
 				} catch (contError) {
 					if (Boolean(queryCtx.restartRequest)) break;
 					debug(`provider: continuation query error:`, contError);
-					const continuationFailure: ClaudeAttemptFailure = {
-						kind: classifyClaudeFailure(contError),
-						message: contError instanceof Error ? contError.message : String(contError),
-					};
+					const continuationFailure = thrownFailure(contError);
 					if (!queryCtx.handledTerminalError) this.surfaceFailure(continuationFailure);
 					// Apply the same rebuild rule as the failure branch above.
 					if (this.dropDeferredUserMessages("continuation-error", steer).length > 0) {
@@ -999,10 +1005,7 @@ class QueryRun {
 		// that failure, not what the iterator threw after it.
 		const failure: ClaudeAttemptFailure = this.attemptFailure.failure && this.ctx.loginRetryDue
 			? this.attemptFailure.failure
-			: {
-				kind: classifyClaudeFailure(error),
-				message: error instanceof Error ? error.message : String(error),
-			};
+			: thrownFailure(error);
 		if (this.requestLoginRetry(failure)) return;
 		if (!this.wasAborted && !options?.signal?.aborted) this.persistSession(null);
 		this.surfaceFailure(failure);

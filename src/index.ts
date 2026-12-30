@@ -23,6 +23,7 @@ import { cancelScheduledSessionPersistence, isForeignConversation, persistedClau
 import { noteUnsavedLane } from "./session-ledger.ts";
 import { endPiSessionLane, retireLaneSessions } from "./session-retirement.ts";
 import { scheduleRetirementJournalSweep } from "./retirement-journal.ts";
+import { registerAccountCheck } from "./account-check.ts";
 import { unmanagedClaudeEnv } from "./child-env.ts";
 import { registerBridgeCommands } from "./bridge-commands.ts";
 import { outboundSystemPrompt } from "./query-options.ts";
@@ -452,6 +453,7 @@ export default function (pi: ExtensionAPI) {
 		debug("provider: disabled by configuration");
 		return;
 	}
+	registerAccountCheck(pi);
 	// Reset shared (Claude) conversation state on pi session lifecycle events.
 	// Registration tokens are managed separately by applyProviderRegistration
 	// (load / session_start / pre-spawn) and releaseProviderTokens (shutdown), so

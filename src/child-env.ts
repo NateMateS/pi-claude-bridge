@@ -4,6 +4,8 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { resolveClaudeConfigDir } from "./auth-presence.ts";
+import { ACCOUNT_FLAG_ENV, childAccountEnv, chosenAccount } from "./chosen-account.ts";
 import { loadConfig } from "./config.ts";
 
 // An exported gateway URL or API credential silently routes every child away
@@ -45,6 +47,14 @@ const PARENT_SESSION_ENV = [
 	"CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_SESSION_ID", "CLAUDE_EFFORT", "CLAUDE_PID",
 ];
 
+/** Whether the child takes ANTHROPIC_BASE_URL and the credentials beside it
+ *  from the environment. Never in a session kept to one account
+ *  (chosen-account.ts): the account given to that session goes before a
+ *  setting for all of them. */
+export function inheritsAnthropicEnv(configured: boolean | undefined, base: NodeJS.ProcessEnv = process.env): boolean {
+	return configured === true && !chosenAccount(base);
+}
+
 /** Base environment for every Claude Code child; callers add bridge-owned
  *  overrides after it. Non-essential traffic (update checks, MCP registry,
  *  telemetry) is off for the child only: set on Pi's own process, it reached
@@ -54,10 +64,29 @@ export function claudeChildEnv(
 	base: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
 	const env = { ...base };
-	if (!inheritAnthropicEnv) for (const key of ANTHROPIC_ROUTING_ENV) delete env[key];
+	if (!inheritsAnthropicEnv(inheritAnthropicEnv, base)) for (const key of ANTHROPIC_ROUTING_ENV) delete env[key];
 	for (const key of PARENT_SESSION_ENV) delete env[key];
+	if (chosenAccount(base)) childAccountEnv(env);
 	env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
 	return env;
+}
+
+/** What decides which credential a child uses and where its requests go: its
+ *  base environment, and the variables its flag settings blank. A routing
+ *  variable the environment drops can come back from a settings file the child
+ *  loads. The user's file is read for the ones it sets; for a session kept to
+ *  one account, the two Claude Code's answer does not show are blanked whatever
+ *  any file sets. */
+export function childCredentialEnv(
+	inheritAnthropicEnv: boolean | undefined,
+	settingSources: readonly string[],
+	base: NodeJS.ProcessEnv = process.env,
+): { env: NodeJS.ProcessEnv; blanks: Record<string, string> } {
+	const env = claudeChildEnv(inheritAnthropicEnv, base);
+	const blanks = settingSources.includes("user") && !inheritsAnthropicEnv(inheritAnthropicEnv, base)
+		? userSettingsRoutingBlanks(resolveClaudeConfigDir(env))
+		: {};
+	return { env, blanks: { ...blanks, ...(chosenAccount(base) ? ACCOUNT_FLAG_ENV : {}) } };
 }
 
 /** What a child would see under the user's config. Credential probes and the
