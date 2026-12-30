@@ -18,6 +18,7 @@ import { conversationFingerprint, syncSharedSession } from "../src/session-persi
 import { getSessionPath, parseJsonlFile } from "cc-session-io";
 import { historyDigest } from "../src/history-digest.js";
 import { __testGetBridgeIntegrityState, setSharedSession } from "../src/bridge-state.js";
+import { forgetSession, ownSession } from "../src/session-ledger.js";
 import { findUnpairedToolUses } from "../src/tool-pairing-audit.js";
 import { extractUserPrompt } from "../src/user-prompt.js";
 import { narrationSignature } from "./lib/block-signature.mjs";
@@ -194,6 +195,21 @@ describe("syncSharedSession foreign-conversation guard (#1001)", () => {
 			assert.equal(result.foreignContext, true);
 			assert.deepEqual(__testGetBridgeIntegrityState().sharedSession, record);
 			assert.deepEqual(readdirSync(claudeDir), [], "foreign one-shot must not touch session storage");
+		});
+	});
+
+	it("leaves the parent's record alone for a foreign context after the login folder changed", () => {
+		withTempClaudeDir((claudeDir) => {
+			ownSession("sess-parent-moved", CWD, join(claudeDir, "the-folder-before"));
+			const record = { sessionId: "sess-parent-moved", cursor: 40, cwd: CWD, conversationFingerprint: parentFp };
+			setSharedSession({ ...record });
+
+			const result = syncSharedSession([user("subagent task"), assistant(), user("follow-up")], CWD);
+
+			assert.equal(result.sessionId, null);
+			assert.equal(result.foreignContext, true);
+			assert.deepEqual(__testGetBridgeIntegrityState().sharedSession, record);
+			forgetSession("sess-parent-moved");
 		});
 	});
 

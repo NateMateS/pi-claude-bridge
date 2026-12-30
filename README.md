@@ -222,6 +222,7 @@ Upstream here is the bridge in dot314, whose changes this fork merges. Everythin
 - A rebuild replays redacted thinking correctly, and imports a latest Claude turn whose thinking cannot be replayed as a note of what it said and did.
 - Claude Code never resumes a rebuilt session as an interrupted turn, so no "Continue from where you left off." prompt is injected.
 - After you press Esc, Claude never sees a "No response requested." reply it did not write. Claude Code adds one when it resumes a session that ends on your message or a tool result, and a rebuilt session never ends that way.
+- When `CLAUDE_CONFIG_DIR` names another login folder than before, the conversation goes on there, in a new Claude session if that folder does not have its own.
 
 **System prompt**
 - When Anthropic rejects a request as a third-party app (its system prompt carries both `custom providers (docs/custom-provider.md)` and `pi packages (docs/packages.md)`), the error keeps Anthropic's text and adds a hint that names the clauses and the fix (see Settings).

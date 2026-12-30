@@ -1,5 +1,5 @@
 import { type AssistantMessage, type Context } from "@earendil-works/pi-ai";
-import { createSession, deleteSession, getSessionPath, openSession, repairToolPairing, serializeRecord, type JsonlRecord } from "cc-session-io";
+import { createSession, deleteSession, getClaudeDir, getSessionPath, openSession, repairToolPairing, serializeRecord, type JsonlRecord } from "cc-session-io";
 import { createHash } from "crypto";
 import { closeSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "fs";
 import { dirname, resolve as pathResolve } from "path";
@@ -10,7 +10,7 @@ import { debug, diagDump, diagGuidance, parseErrorShape } from "./debug.ts";
 import { noteAnomaly } from "./agent-notice.ts";
 import { UNVERIFIED_HISTORY_DIGEST, historyDigest, sharedHistoryMatches } from "./history-digest.ts";
 import { carrySavedImages, forkNativePrefix, planNativePrefix, type ForkedPrefix, type NativePrefix } from "./native-fork.ts";
-import { forgetSession, ownSession } from "./session-ledger.ts";
+import { forgetSession, ownedSession, ownSession } from "./session-ledger.ts";
 import { retireSession } from "./session-retirement.ts";
 import { stepEnd, stepStart, type SyncTiming } from "./request-timing.ts";
 import { verifyWrittenSession as _verifyWrittenSession } from "./session-verify.ts";
@@ -643,6 +643,16 @@ function markTranscriptWrittenElsewhere(): void {
 	setSharedSession({ ...record, needsRebuild: true, rebuildReason: "transcript-written", inherited: true });
 }
 
+/** Whether `record`'s session was written in another login folder than the one
+ *  CLAUDE_CONFIG_DIR names now, and is not in this one. Claude Code keeps
+ *  sessions per folder, and resuming one it does not have fails the request.
+ *  Folders that share their `projects` hold it. */
+function leftInOtherFolder(record: SessionState): boolean {
+	const writtenIn = ownedSession(record.sessionId)?.claudeDir;
+	const claudeDir = getClaudeDir(process.env.CLAUDE_CONFIG_DIR);
+	return writtenIn !== undefined && writtenIn !== claudeDir && !claudeSessionExists(record.sessionId, record.cwd, claudeDir);
+}
+
 // Three paths:
 //   REUSE — Pi's history matches the sharedSession up to the cursor, followed
 //     only by an optional assistant message (the final reply Pi appends, which
@@ -708,10 +718,14 @@ export function syncSharedSession(
 		return { sessionId: null, promptStart: lastConversationIndex(messages), foreignContext: true, sync: { path: "foreign-one-shot", cause: "foreign-conversation" } };
 	}
 
+	// Asked only for this conversation's own requests, so after the guard above.
+	// The rebuild it causes takes a new id: the ledger knows one folder per
+	// session to delete it from.
+	const folderChanged = !!sharedSession && !sharedSession.inherited && leftInOtherFolder(sharedSession);
 	// Why the REUSE check below failed, when it ran.
 	let digestCause: "digest-mismatch" | "unverified-digest" | undefined;
 	// REUSE path.
-	if (sharedSession && !sharedSession.needsRebuild) {
+	if (sharedSession && !sharedSession.needsRebuild && !folderChanged) {
 		const batch = planIncrementalPromptBatch(messages, sharedSession.cursor);
 		// The count-based plan only says the tail is new user input. The history
 		// Claude already holds (before the cursor, plus the reply Pi appended at
@@ -774,10 +788,11 @@ export function syncSharedSession(
 	// concurrent writer we shouldn't race — see forceRotate docs above.
 	// An inherited record's transcript is another session's: never rewritten
 	// in place, and left where it is.
-	const preserveId = previousSessionId !== undefined && !sharedSession?.forceRotate && !sharedSession?.inherited;
+	const preserveId = previousSessionId !== undefined && !sharedSession?.forceRotate && !sharedSession?.inherited && !folderChanged;
 	// The branch the debug lines below name, plus why REUSE did not apply.
 	const cause = replacedSessionId === undefined ? "first-turn-history"
 		: sharedSession?.inherited ? "inherited"
+		: folderChanged ? "folder-changed"
 		: !preserveId ? "post-abort-rotation"
 		: sharedSession?.needsRebuild ? "needs-rebuild"
 		: digestCause ?? "missed-messages";

@@ -2,6 +2,18 @@
 
 Notable changes to this fork, newest first. The fork has no version numbers yet, so changes are grouped by the date they landed on main (Pacific time). A change that took several days to finish sits under the day it was finished. Each entry says what was wrong or missing, and what the bridge does now. Most entries list the commits behind them.
 
+## 2026-12-29
+
+### Highlights
+
+- A running conversation can move to another Claude account's login folder without losing a message.
+
+### Fixed
+
+- **The first message after the login folder changed failed.**
+  - **Before:** the bridge reads `CLAUDE_CONFIG_DIR` for each request, so a program that runs Pi can give a running conversation another Claude account by naming that account's folder. Claude Code keeps its sessions per folder, though, and the bridge still asked it to resume the session of the old one: the message ended in "No conversation found with session ID". The next message worked, on a conversation written anew.
+  - **Now:** when the folder changed and does not have the conversation's session, the bridge writes the conversation there from Pi's history, under a new session id, before the request, and deletes the old folder's session once nothing can still write it. Folders that share one `projects` folder hold the session, and it is resumed as before. While the folder stays the same nothing is checked, so nothing changes for a single login. Thanks to [@NateMateS](https://github.com/NateMateS) for #60.
+
 ## 2026-11-10
 
 ### Highlights

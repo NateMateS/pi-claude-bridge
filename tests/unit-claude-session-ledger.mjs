@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
@@ -79,6 +79,68 @@ describe("the session id of a query that resumes nothing", () => {
 		assert.equal(queries.length, 2);
 		assert.equal(queries[1].resume, sessions[0]);
 		assert.equal(queries[1].sessionId, undefined);
+	});
+});
+
+// A host that gives a chat another Claude account sets CLAUDE_CONFIG_DIR to
+// that account's login folder between two prompts of one Pi process.
+describe("a conversation whose login folder changes between prompts", () => {
+	it("goes on in a new session there when that folder does not have its session, and back again", async () => {
+		const { queries } = installFakeClaudeCode(ws);
+		const pi = piSession(ws, { saved: true });
+		pi.start("startup");
+		await pi.prompt("first");
+		await pi.prompt("second");
+		const [here, there] = [ws.claudeDir, join(ws.root, "claude-second")];
+		const original = queries[1].resume;
+
+		process.env.CLAUDE_CONFIG_DIR = there;
+		await pi.prompt("third");
+		const moved = queries[2].resume;
+		assert.match(moved, UUID);
+		assert.notEqual(moved, original, "Claude Code has no such session in this folder");
+		assert.equal(queries[2].env.CLAUDE_CONFIG_DIR, there);
+		assert.equal(runInRequestLane(pi.id, () => getSharedSession()).sessionId, moved);
+		await forgotten(original);
+		assert.equal(existsSync(ws.transcriptOf(original, here)), false, "the replaced session is deleted from the folder it was in");
+
+		await pi.prompt("fourth");
+		assert.equal(queries[3].resume, moved, "the next prompt resumes it");
+
+		process.env.CLAUDE_CONFIG_DIR = here;
+		await pi.prompt("fifth");
+		assert.notEqual(queries[4].resume, moved);
+		assert.equal(existsSync(ws.transcriptOf(queries[4].resume, here)), true);
+		await forgotten(moved);
+		assert.equal(existsSync(ws.transcriptOf(moved, there)), false);
+	});
+
+	it("gets Pi's history in the session written there", async () => {
+		let written;
+		const { queries } = installFakeClaudeCode(ws, { spawned: (options) => { if (options.resume) written = readFileSync(ws.transcriptOf(options.resume, options.env.CLAUDE_CONFIG_DIR), "utf8"); } });
+		const pi = piSession(ws, { saved: true });
+		pi.start("startup");
+		await pi.prompt("the word is marlin");
+		process.env.CLAUDE_CONFIG_DIR = join(ws.root, "claude-second");
+		await pi.prompt("second");
+		assert.equal(queries.length, 2);
+		assert.match(written, /the word is marlin/);
+		assert.match(written, /answer/);
+	});
+
+	it("resumes the same session where the folders share their projects", async () => {
+		const { queries } = installFakeClaudeCode(ws);
+		const pi = piSession(ws, { saved: true });
+		pi.start("startup");
+		await pi.prompt("first");
+		const there = join(ws.root, "claude-second");
+		mkdirSync(there);
+		symlinkSync(join(ws.claudeDir, "projects"), join(there, "projects"), "junction");
+		process.env.CLAUDE_CONFIG_DIR = there;
+		await pi.prompt("second");
+		assert.equal(queries[1].resume, queries[0].sessionId);
+		await __testRetirementsSettled();
+		assert.equal(existsSync(ws.transcriptOf(queries[0].sessionId)), true);
 	});
 });
 
