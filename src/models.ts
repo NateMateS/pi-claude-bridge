@@ -9,27 +9,31 @@ export const FABLE_5_1_MODEL_ID = "claude-fable-5-1";
 // category (Opus 4.8 for cybersecurity, Opus 5 for biology), whatever
 // `fallbackModel` the query sets (checked against Claude Code 2.1.322).
 export const FABLE_FALLBACK_MODEL_ID = "claude-opus-4-8";
+export const OPUS_5_6_MODEL_ID = "claude-opus-5-6";
 export const OPUS_5_5_MODEL_ID = "claude-opus-5-5";
 export const OPUS_5_MODEL_ID = "claude-opus-5";
+export const SONNET_5_6_MODEL_ID = "claude-sonnet-5-6";
 const SONNET_5_5_MODEL_ID = "claude-sonnet-5-5";
 export const SONNET_5_MODEL_ID = "claude-sonnet-5";
 const HAIKU_5_5_MODEL_ID = "claude-haiku-5-5";
 
 /** The model a request moves to when its model is overloaded or unavailable:
- *  Fable to the most capable Opus, Opus 5.5 and Opus 5 to Opus 4.8. */
+ *  Fable to the most capable Opus, Opus 5.6, Opus 5.5 and Opus 5 to Opus 4.8. */
 export function fallbackModelForPrimaryModel(modelId: string): string | undefined {
-	if (modelId === FABLE_MODEL_ID || modelId === FABLE_5_1_MODEL_ID) return OPUS_5_5_MODEL_ID;
-	return modelId === OPUS_5_5_MODEL_ID || modelId === OPUS_5_MODEL_ID ? FABLE_FALLBACK_MODEL_ID : undefined;
+	if (modelId === FABLE_MODEL_ID || modelId === FABLE_5_1_MODEL_ID) return OPUS_5_6_MODEL_ID;
+	return modelId === OPUS_5_6_MODEL_ID || modelId === OPUS_5_5_MODEL_ID || modelId === OPUS_5_MODEL_ID ? FABLE_FALLBACK_MODEL_ID : undefined;
 }
 
 export const MODEL_IDS_IN_ORDER = [
 	FABLE_MODEL_ID,
 	FABLE_5_1_MODEL_ID,
+	OPUS_5_6_MODEL_ID,
 	OPUS_5_5_MODEL_ID,
 	OPUS_5_MODEL_ID,
 	FABLE_FALLBACK_MODEL_ID,
 	"claude-opus-4-7",
 	"claude-opus-4-6",
+	SONNET_5_6_MODEL_ID,
 	SONNET_5_5_MODEL_ID,
 	SONNET_5_MODEL_ID,
 	"claude-sonnet-4-6",
@@ -68,6 +72,15 @@ const FALLBACK_MODELS: Record<string, BridgeModelMetadata> = {
 		contextWindow: 1000000,
 		maxTokens: 128000,
 	},
+	[OPUS_5_6_MODEL_ID]: {
+		id: OPUS_5_6_MODEL_ID,
+		name: "Claude Opus 5.6",
+		reasoning: true,
+		thinkingLevelMap: { off: null, xhigh: "xhigh", max: "max" },
+		input: ["text", "image"],
+		contextWindow: 1000000,
+		maxTokens: 128000,
+	},
 	[OPUS_5_5_MODEL_ID]: {
 		id: OPUS_5_5_MODEL_ID,
 		name: "Claude Opus 5.5",
@@ -91,6 +104,15 @@ const FALLBACK_MODELS: Record<string, BridgeModelMetadata> = {
 		name: "Claude Opus 4.8",
 		reasoning: true,
 		thinkingLevelMap: { xhigh: "xhigh" },
+		input: ["text", "image"],
+		contextWindow: 1000000,
+		maxTokens: 128000,
+	},
+	[SONNET_5_6_MODEL_ID]: {
+		id: SONNET_5_6_MODEL_ID,
+		name: "Claude Sonnet 5.6",
+		reasoning: true,
+		thinkingLevelMap: { off: null, xhigh: "xhigh", max: "max" },
 		input: ["text", "image"],
 		contextWindow: 1000000,
 		maxTokens: 128000,

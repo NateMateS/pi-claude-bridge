@@ -1,6 +1,25 @@
 # Changelog
 
-Notable changes to this fork, newest first. The fork has no version numbers yet, so changes are grouped by the date they landed on main (Pacific time). A change that took several days to finish sits under the day it was finished. Each entry says what was wrong or missing, and what the bridge does now. Most entries list the commits behind them.
+Notable changes to this bridge, newest first. It has no version numbers yet, so changes are grouped by the date they landed on main (Pacific time). A change that took several days to finish sits under the day it was finished. Each entry says what was wrong or missing, and what the bridge does now. Most entries list the commits behind them. Until December 29, 2026 the bridge lived in another repository, and the numbers `#1` to `#60` in the entries up to that day are that repository's.
+
+## 2026-12-30
+
+### Highlights
+
+- Claude Opus 5.6 and Claude Sonnet 5.6 are in Pi's model menu.
+- The bridge has a home of its own. Install it from `git:github.com/NateMateS/pi-claude-bridge` to keep getting updates.
+
+### Added
+
+- **Claude Opus 5.6 and Claude Sonnet 5.6 are in Pi's model menu.**
+  - **Before:** Anthropic released Claude Opus 5.6 and Claude Sonnet 5.6 on December 21, 2026, and Claude Code 2.1.354 serves them as the default Opus and Sonnet models, but the bridge listed only Opus 5.5 and Sonnet 5.5 as its newest Opus and Sonnet models. Pi's model menu had no `pi-claude/claude-opus-5-6` or `pi-claude/claude-sonnet-5-6`, and the bridge told the user Claude Code offered models it did not list.
+  - **Now:** `pi-claude/claude-opus-5-6` is listed ahead of Opus 5.5, and `pi-claude/claude-sonnet-5-6` ahead of Sonnet 5.5, each with a 1M-token context window, 128K maximum output, text and image input, and thinking that cannot be turned off (Pi hides "off" for both, as it does for Opus 5.5 and Sonnet 5.5). Fable moves to Opus 5.6 when overloaded or unavailable, as it did to Opus 5.5 (a refusal's fallback is Claude Code's, per category, and unchanged). The README names Claude Code 2.1.354 as the minimum for both models.
+
+### Changed
+
+- **The bridge is developed in a repository of its own.**
+  - **Before:** it was a fork that sent its changes to, and took them from, the repository it was forked from. The README's install line named that one.
+  - **Now:** the README installs from this repository, and the development docs say that changes are made here and that one from another bridge is taken only on purpose. What the bridge does is unchanged by this. If your Pi lists the bridge under its old address, remove that address and install this one; settings and sessions stay as they are.
 
 ## 2026-12-29
 

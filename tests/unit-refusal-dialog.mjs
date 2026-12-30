@@ -66,8 +66,8 @@ describe("which queries ask", () => {
 		assert.equal(built.queryOptions.settings.switchModelsOnFlag, false);
 		assert.deepEqual(built.queryOptions.supportedDialogKinds, ["refusal_fallback_prompt"]);
 		assert.equal(built.queryOptions.onUserDialog, dialog);
-		// The overload fallback is unchanged by asking: Fable's is Opus 5.5.
-		assert.equal(built.queryOptions.fallbackModel, "claude-opus-5-5");
+		// The overload fallback is unchanged by asking: Fable's is Opus 5.6.
+		assert.equal(built.queryOptions.fallbackModel, "claude-opus-5-6");
 	});
 
 	it("lets Claude Code switch on its own, with no dialog declared, when nobody can answer", () => {

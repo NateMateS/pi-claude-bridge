@@ -90,8 +90,8 @@ export interface Config {
 		allowUsageCredits?: boolean;
 		/**
 		 * What happens when a model's safety classifiers flag a request and
-		 * Claude Code would re-run it on a fallback model (Fable or Opus 5.5 to
-		 * Opus 4.8 or Opus 5, Sonnet 5.5 to Sonnet 5). Unset: a session with a UI
+		 * Claude Code would re-run it on a fallback model (Fable or Opus 5.6/5.5 to
+		 * Opus 4.8 or Opus 5, Sonnet 5.6/5.5 to an earlier Sonnet). Unset: a session with a UI
 		 * asks the user each time, one without switches. `false`: ask with a UI,
 		 * otherwise end the turn with the refusal. `true`: always switch without
 		 * asking. The same choice as Claude Code's own `switchModelsOnFlag`.
