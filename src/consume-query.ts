@@ -11,7 +11,9 @@ import { defaultLoginConfigDir, loginRetryDue, noteClaudeLogin } from "./claude-
 import { type Config } from "./config.ts";
 import { debug, diagDump } from "./debug.ts";
 import { noteAnomaly } from "./agent-notice.ts";
+import { chosenAccount, type AccountRefusal } from "./chosen-account.ts";
 import { modelDisplayName, unlistedModels } from "./models.ts";
+import { coveredByUsageCredits, reportLimitReached, reportPlanWindows } from "./plan-usage.ts";
 import { type QueryContext } from "./query-state.ts";
 import { RATE_LIMIT_AUTO_RESUME_EVENT, RATE_LIMIT_TOKEN, claimRateLimitNotice, formatAllowedRateLimitWarning, formatResetTimestamp, isUsageLimitMessage, rateLimitResetFromInfo, rateLimitResetMs, rateLimitTypeFromInfo, uniqueNonEmptyLines } from "./rate-limit.ts";
 import { abortSdkQuery, sdkQueryAbandoned } from "./query-teardown.ts";
@@ -94,6 +96,10 @@ export interface ClaudeAttemptFailure {
 	 *  as a `claude_refusal` diagnostic on the error message, so a host can
 	 *  offer that model without reading the error's prose. */
 	refusal?: RefusalFacts;
+	/** Nothing was sent, because Claude Code would have used another account
+	 *  than the session is kept to (chosen-account.ts). Reaches Pi as a
+	 *  `claude_account_refused` diagnostic. */
+	account?: AccountRefusal;
 }
 
 export interface RefusalFacts {
@@ -201,7 +207,39 @@ function noteUnlistedModels(sdkQuery: ReturnType<typeof query>): void {
 	}).catch((error) => debug("consumeQuery: checking Claude Code's models failed:", error));
 }
 
-export async function consumeQuery(
+/** Queries whose limit was passed on. */
+const limitPassedOn = new WeakSet<object>();
+
+/** Passes on that a limit left a query unanswered (plan-usage.ts). Always
+ *  before the failure reaches Pi: a host has to know when the message ends, or
+ *  it sends the next one to the same limit. */
+function noteUnanswered(sdkQuery: object, queryCtx: QueryContext, model: Model<any>, failureMessage: string): void {
+	if (limitPassedOn.has(sdkQuery)) return;
+	const refused = queryCtx.rateLimitRejection;
+	// Covered by usage credits and not stopped for it: Claude was answering, and
+	// something else went wrong.
+	const byLimit = refused ? !coveredByUsageCredits(refused) || failureMessage === USAGE_CREDITS_STOP_MESSAGE : isUsageLimitMessage(failureMessage);
+	if (!byLimit) return;
+	limitPassedOn.add(sdkQuery);
+	reportLimitReached(refused, model);
+}
+
+/** Runs a query to its end. A limit that left it unanswered is passed on
+ *  however the failure then reaches Pi: a continuation's can end the Pi
+ *  message as a completed reply (endStreamForFailure). */
+export async function consumeQuery(...args: Parameters<typeof consumeMessages>): Promise<ConsumeQueryResult> {
+	const [sdkQuery, queryCtx, , model, , wasAborted] = args;
+	try {
+		const consumed = await consumeMessages(...args);
+		if (consumed.failure && !wasAborted()) noteUnanswered(sdkQuery, queryCtx, model, consumed.failure.message);
+		return consumed;
+	} catch (error) {
+		if (!wasAborted()) noteUnanswered(sdkQuery, queryCtx, model, error instanceof Error ? error.message : String(error));
+		throw error;
+	}
+}
+
+async function consumeMessages(
 	sdkQuery: ReturnType<typeof query>,
 	// The CAPTURED context of the query being consumed, never the live ctx():
 	// a quarantine (abort, stream-idle timeout) can hand the lane to a new
@@ -394,6 +432,7 @@ export async function consumeQuery(
 						// USAGE_LIMIT_ERROR_PREFIXES). Surface it immediately, exactly as
 						// before, and suppress the SDK's raw follow-up throw.
 						queryCtx.handledTerminalError = true;
+						if (!wasAborted()) noteUnanswered(sdkQuery, queryCtx, model, errors);
 						endStreamForFailure(queryCtx, { errorMessage: errors });
 					}
 					// Other non-success subtypes (error_max_turns,
@@ -484,7 +523,12 @@ export async function consumeQuery(
 					usageCreditsStop = true;
 					break;
 				}
-				if (!streamLive) break;
+				reportPlanWindows(info, model);
+				// A used-up plan that usage credits cover comes as a rejection too,
+				// and Claude goes on to answer. A session kept to one account ends it
+				// here like any other charge, whether or not a Pi stream is live.
+				const stopCovered = coveredByUsageCredits(info) && bridgeConfig.provider?.allowUsageCredits !== true && chosenAccount() !== undefined;
+				if (!streamLive && !stopCovered) break;
 				debug("consumeQuery: rate_limit_event", JSON.stringify(info).slice(0, 300));
 				if (info?.status === "rejected") {
 					const rateLimitType = rateLimitTypeFromInfo(info);
@@ -509,6 +553,11 @@ export async function consumeQuery(
 						status: "rejected",
 					});
 					if (claimRateLimitNotice("rejected", rateLimitType, resetAtMs ?? resetAt)) safeNotify(`${RATE_LIMIT_TOKEN} Claude ${reason} hit — resets ${resetsAt}`, "warning");
+					if (stopCovered) {
+						debug("consumeQuery: the plan is used up and usage credits cover the request; ending the query");
+						holdFailure({ message: USAGE_CREDITS_STOP_MESSAGE });
+						usageCreditsStop = true;
+					}
 				} else if (info?.status === "allowed_warning") {
 					const warning = formatAllowedRateLimitWarning(info);
 					if (!warning) debug("consumeQuery: suppressed low/ambiguous allowed_warning rate_limit_event", JSON.stringify(info).slice(0, 300));

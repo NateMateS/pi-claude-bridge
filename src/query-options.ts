@@ -5,8 +5,9 @@
 import { randomUUID } from "node:crypto";
 import { type CacheRetention, type Model, type ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { createSdkMcpServer, type query, type EffortLevel, type SettingSource } from "@anthropic-ai/claude-agent-sdk";
-import { claudeChildEnv, userSettingsRoutingBlanks } from "./child-env.ts";
-import { resolveClaudeConfigDir } from "./auth-presence.ts";
+import { childCredentialEnv } from "./child-env.ts";
+import { chosenAccount } from "./chosen-account.ts";
+import { safeNotify } from "./bridge-state.ts";
 import { spawnClaudeCodeWithDiagnostics } from "./claude-executable.ts";
 import { carriesPiDefaultBase, normalizeEffortLevel, resolveSystemPrompt, type Config } from "./config.ts";
 import { connectorQueryOptions, connectorWriteModeFor, connectorsEnabledFor, settingSourcesForQuery } from "./connectors.ts";
@@ -84,6 +85,18 @@ export interface BuiltClaudeQueryOptions {
 	fallbackModel?: string;
 	/** What a flagged request does in this query. */
 	flaggedRequests: FlaggedRequestMode;
+}
+
+let inheritNotAppliedNoted = false;
+
+/** Said once: provider.inheritAnthropicEnv does nothing in a session kept to
+ *  one account (child-env.ts inheritsAnthropicEnv). */
+function noteInheritNotApplied(): void {
+	if (inheritNotAppliedNoted) return;
+	inheritNotAppliedNoted = true;
+	const message = "Claude bridge: provider.inheritAnthropicEnv is on, but this session was given a Claude account of its own, so its requests go to Anthropic on that account.";
+	debug(message);
+	safeNotify(message, "info");
 }
 
 interface OutboundSystemPrompt {
@@ -285,14 +298,11 @@ export function buildClaudeQueryOptions(input: BuildClaudeQueryOptionsInput): Bu
 	// text, Claude Code adds "The user hasn't heard from you in a while..." to
 	// the request. A server flag decides it under the bridge's label; "1"
 	// forces it on and "0" off (Claude Code 2.1.322).
-	const baseChildEnv = claudeChildEnv(providerSettings.inheritAnthropicEnv);
 	// The routing variables the scrub keeps from the child, blanked again in
-	// its flag settings when user settings load and set them there
-	// (userSettingsRoutingBlanks).
-	const routingBlanks = settingSources.includes("user") && !providerSettings.inheritAnthropicEnv
-		? userSettingsRoutingBlanks(resolveClaudeConfigDir(baseChildEnv))
-		: {};
-	if (Object.keys(routingBlanks).length > 0) debug(`query options: user settings set ${Object.keys(routingBlanks).join(", ")}; the child's flag settings blank them`);
+	// its flag settings (childCredentialEnv).
+	const { env: baseChildEnv, blanks: routingBlanks } = childCredentialEnv(providerSettings.inheritAnthropicEnv, settingSources);
+	if (Object.keys(routingBlanks).length > 0) debug(`query options: the child's flag settings blank ${Object.keys(routingBlanks).join(", ")}`);
+	if (providerSettings.inheritAnthropicEnv && chosenAccount()) noteInheritNotApplied();
 	const childEnv = {
 		...baseChildEnv,
 		ENABLE_CLAUDEAI_MCP_SERVERS: enableCloudMcp ? "1" : "0",
