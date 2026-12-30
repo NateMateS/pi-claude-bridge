@@ -57,9 +57,11 @@ describe("Pi thinking off", () => {
 		assert.deepEqual(offShown, {
 			"claude-fable-5-2": false,
 			"claude-fable-5-1": false,
+			"claude-opus-5-6": false,
 			"claude-opus-5-5": false,
 			"claude-opus-5": true,
 			"claude-opus-4-8": true,
+			"claude-sonnet-5-6": false,
 			"claude-sonnet-5-5": false,
 			"claude-sonnet-5": true,
 			"claude-haiku-5-5": false,

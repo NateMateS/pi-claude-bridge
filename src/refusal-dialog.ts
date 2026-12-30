@@ -1,6 +1,6 @@
 // Asking the user before Claude Code moves a flagged request to another model.
 //
-// Fable, Opus 5.5, Sonnet 5.5 and Opus 5 run safety classifiers that can
+// Fable, Opus 5.6, Opus 5.5, Sonnet 5.6, Sonnet 5.5 and Opus 5 run safety classifiers that can
 // decline a request. Claude Code then re-runs it once on the same model and,
 // when that is declined too, on a fallback model (Opus 4.8 for cybersecurity,
 // Opus 5 for biology). With its `switchModelsOnFlag` setting off and a host

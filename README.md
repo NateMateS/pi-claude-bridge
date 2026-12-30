@@ -4,7 +4,7 @@ A Pi provider that uses a logged-in Claude Code account through the Claude Agent
 
 Requires Pi 1.5.0 or later.
 
-This is a fork of the bridge in [w-winter/dot314](https://github.com/w-winter/dot314/tree/main/extensions/pi-claude-bridge), which forks [vanillagreen's `@vanillagreen/pi-claude-bridge`](https://github.com/vanillagreencom/kendex/tree/main/pi-extensions/pi-claude-bridge), itself a fork of [Eli Dickinson's `pi-claude-bridge`](https://github.com/elidickinson/pi-claude-bridge). See [Differences from upstream](#differences-from-upstream) for what it adds.
+This bridge is developed here, on its own. Until December 29, 2026 it was Nico Bailon's fork of the bridge in [w-winter/dot314](https://github.com/w-winter/dot314/tree/main/extensions/pi-claude-bridge), which forks [vanillagreen's `@vanillagreen/pi-claude-bridge`](https://github.com/vanillagreencom/kendex/tree/main/pi-extensions/pi-claude-bridge), itself a fork of [Eli Dickinson's `pi-claude-bridge`](https://github.com/elidickinson/pi-claude-bridge). See [Differences from the dot314 bridge](#differences-from-the-dot314-bridge) for what it adds.
 
 ## How it works
 
@@ -129,8 +129,10 @@ The copy sends the same request bytes as the conversation, so the reply reads it
 Let Pi clone the repository and install its dependencies:
 
 ```bash
-pi install git:github.com/nicobailon/pi-claude-bridge
+pi install git:github.com/NateMateS/pi-claude-bridge
 ```
+
+If Pi already has the bridge from another address, remove that one first (`pi remove <its address>`): Pi loads every address it lists, and two copies would register the same provider twice.
 
 To work on the bridge, clone it, run `npm install`, and add the folder's path to `packages` in `~/.pi/agent/settings.json`. Pi loads `src/index.ts` directly, so `/reload` picks up edits. To load it for one run, use `pi -e ./src/index.ts`.
 
@@ -141,11 +143,11 @@ Before the first request:
 - Extra Usage must be turned off on the Claude account. With it on, a request Anthropic treats as a third-party app is billed to Extra Usage instead of failing, and the bridge does not check.
 - Setting `systemPrompt.replacement` in `claude-bridge.json` is recommended (see [Settings](#settings)). Pi 1.5's default main prompt no longer carries the two clauses Anthropic refuses, but a prompt can still pick them up from a context file or an extension.
 
-Claude Sonnet 5.5 (`pi-claude/claude-sonnet-5-5`) requires [Claude Code 2.1.284 or later](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md#21284). Claude Opus 5.5 (`pi-claude/claude-opus-5-5`) requires [Claude Code 2.1.280 or later](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md#21280). Fable 5.2 (`pi-claude/claude-fable-5-2`) requires [Claude Code 2.1.321 or later](https://code.claude.com/docs/en/model-config#work-with-fable), and Fable 5.1 requires 2.1.255 or later. These requirements apply to an executable chosen through `provider.pathToClaudeCodeExecutable` or found on `PATH`, which takes precedence over the SDK's bundled CLI. Account access and usage-credit requirements still apply.
+Claude Opus 5.6 (`pi-claude/claude-opus-5-6`) and Claude Sonnet 5.6 (`pi-claude/claude-sonnet-5-6`) require [Claude Code 2.1.354 or later](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md#21354). Claude Sonnet 5.5 (`pi-claude/claude-sonnet-5-5`) requires [Claude Code 2.1.284 or later](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md#21284). Claude Opus 5.5 (`pi-claude/claude-opus-5-5`) requires [Claude Code 2.1.280 or later](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md#21280). Fable 5.2 (`pi-claude/claude-fable-5-2`) requires [Claude Code 2.1.321 or later](https://code.claude.com/docs/en/model-config#work-with-fable), and Fable 5.1 requires 2.1.255 or later. These requirements apply to an executable chosen through `provider.pathToClaudeCodeExecutable` or found on `PATH`, which takes precedence over the SDK's bundled CLI. Account access and usage-credit requirements still apply.
 
 ## Features
 
-- Select Claude models from Pi's model menu, including `pi-claude/claude-opus-5-5` and `pi-claude/claude-fable-5-2`.
+- Select Claude models from Pi's model menu, including `pi-claude/claude-opus-5-6`, `pi-claude/claude-sonnet-5-6`, `pi-claude/claude-opus-5-5` and `pi-claude/claude-fable-5-2`.
 - Run Pi tool calls during Claude conversations.
 - Steer Claude while a Pi tool runs.
 - Resume the Claude conversation across Pi turns.
@@ -169,7 +171,7 @@ The bridge's `systemPrompt` configuration is independent of `anthropic-oauth-com
 - `provider.settingSources`: explicitly load selected filesystem settings from Claude Code. By default, no settings load when connectors are disabled. When connectors are enabled, the bridge loads the user's settings.
 - `provider.inheritAnthropicEnv`: `true` passes `ANTHROPIC_BASE_URL`, `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` from the environment to Claude Code, for an intentional gateway or API-key setup. By default the bridge removes them, so an exported variable cannot route subscription requests through another endpoint or credential, and it does not count them as credentials when deciding whether the provider is connected. The same three set in the `env` of Claude Code's user `settings.json`, which a child loads with connectors on or `provider.settingSources` naming `"user"`, are blanked in the child's own settings too, since Claude Code would otherwise apply them over the bridge's environment. Only the user `claude-bridge.json` can set it.
 - `provider.accounts` and `provider.accountMode` are no longer read: the bridge uses one Claude login, and a config that still sets them shows one warning. To switch between several Claude subscriptions, see [Using with magpie](#using-with-magpie).
-- `provider.switchModelsOnFlag`: what happens when a model's safety classifiers flag a request and Claude Code would move it to a fallback model (Fable or Opus 5.5 to Opus 4.8 or Opus 5, Sonnet 5.5 to Sonnet 5). By default a Pi session with a UI asks you each time: answer with the fallback model for that turn, switch the chat to it, or stop with the refusal; a session without one (print mode) switches on its own. A host that draws the question itself (Tangent does, in the thread) claims it on Pi's event bus: the bridge emits `pi-claude:refusal-question` with `{ version: 1, sessionId, originalModel, fallbackModel, category, canSwitchChat, signal, claim() }`; calling `claim()` while handling the event returns a function the host later calls with `"answer"`, `"switch-chat"` or `"decline"`, and Pi's own select is not opened. `false` asks, and ends the turn with the refusal where nobody can answer; `true` always switches without asking, as the bridge did before.
+- `provider.switchModelsOnFlag`: what happens when a model's safety classifiers flag a request and Claude Code would move it to a fallback model (Fable or Opus 5.6/5.5 to Opus 4.8 or Opus 5, Sonnet 5.6/5.5 to an earlier Sonnet). By default a Pi session with a UI asks you each time: answer with the fallback model for that turn, switch the chat to it, or stop with the refusal; a session without one (print mode) switches on its own. A host that draws the question itself (Tangent does, in the thread) claims it on Pi's event bus: the bridge emits `pi-claude:refusal-question` with `{ version: 1, sessionId, originalModel, fallbackModel, category, canSwitchChat, signal, claim() }`; calling `claim()` while handling the event returns a function the host later calls with `"answer"`, `"switch-chat"` or `"decline"`, and Pi's own select is not opened. `false` asks, and ends the turn with the refusal where nobody can answer; `true` always switches without asking, as the bridge did before.
 - `provider.allowUsageCredits`: `true` lets requests continue when Claude Code reports one was charged to your Claude usage credits instead of your plan. By default the bridge ends that request with an error Pi does not retry, so a run cannot keep spending credits; the request that reported the charge is already paid. Only the user `claude-bridge.json` can set it.
 
 Anthropic's check treats a subscription request whose system prompt contains both `custom providers (docs/custom-provider.md)` and `pi packages (docs/packages.md)` as a third-party app: with Extra Usage off, it rejects the request with HTTP 400; with Extra Usage on, it bills the request to Extra Usage. Either clause alone passes, and so do both paths in other wording. Pi's documentation line carried both clauses before Pi 1.5. Pi 1.5's line names `packages (docs/packages.md)` instead, and a request with Pi 1.5's default main prompt and no replacement was accepted. A prompt can still carry both, for example from an `AGENTS.md` or an extension's prompt text. The bridge sends such a request unchanged, and adds a hint to Anthropic's error that names the clauses and the fix. A replacement drops Pi's documentation section from the main prompt.
@@ -206,9 +208,9 @@ Maintainer notes and the test suites are in [DEVELOPMENT.md](DEVELOPMENT.md).
 - **Recommended setup:** leave Pi disconnected in magpie, and tick "Only switch Claude Code's sign-in" under magpie's Claude accounts in its Providers page. magpie then only moves Claude Code's login to the account with room, and its gateway serves no requests on those accounts.
 - **Connecting Claude Code in magpie does not reroute the bridge.** Connect writes `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` into the `env` of Claude Code's `settings.json`. The bridge's Claude Code loads that file only with connectors on or `provider.settingSources` naming `"user"`, and then the bridge blanks those keys for its own child, so its requests still go to Anthropic on your login. Set `provider.inheritAnthropicEnv: true` to let them through on purpose.
 
-## Differences from upstream
+## Differences from the dot314 bridge
 
-Upstream here is the bridge in dot314, whose changes this fork merges. Everything below is what this fork does and dot314's bridge does not.
+Everything below is what this bridge does and the one in dot314 does not.
 
 **Tool calls**
 - Each MCP tool call is claimed by the tool_use id Claude Code tags it with, so a call can never receive another call's result, including across Claude Code's stream retries.
