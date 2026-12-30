@@ -11,7 +11,7 @@ import { defaultLoginConfigDir, loginRetryDue, noteClaudeLogin } from "./claude-
 import { type Config } from "./config.ts";
 import { debug, diagDump } from "./debug.ts";
 import { noteAnomaly } from "./agent-notice.ts";
-import { chosenAccount, type AccountRefusal } from "./chosen-account.ts";
+import { type AccountRefusal } from "./chosen-account.ts";
 import { modelDisplayName, unlistedModels } from "./models.ts";
 import { coveredByUsageCredits, reportLimitReached, reportPlanWindows } from "./plan-usage.ts";
 import { type QueryContext } from "./query-state.ts";
@@ -525,9 +525,9 @@ async function consumeMessages(
 				}
 				reportPlanWindows(info, model);
 				// A used-up plan that usage credits cover comes as a rejection too,
-				// and Claude goes on to answer. A session kept to one account ends it
-				// here like any other charge, whether or not a Pi stream is live.
-				const stopCovered = coveredByUsageCredits(info) && bridgeConfig.provider?.allowUsageCredits !== true && chosenAccount() !== undefined;
+				// and Claude goes on to answer. It ends here like any other charge,
+				// whether or not a Pi stream is live.
+				const stopCovered = coveredByUsageCredits(info) && bridgeConfig.provider?.allowUsageCredits !== true;
 				if (!streamLive && !stopCovered) break;
 				debug("consumeQuery: rate_limit_event", JSON.stringify(info).slice(0, 300));
 				if (info?.status === "rejected") {

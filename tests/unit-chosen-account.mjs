@@ -281,11 +281,14 @@ describe("what the bridge says about the plan", () => {
 		assert.deepEqual(limitsReached(), []);
 	});
 
-	it("goes on as before with a covered request when no account is named", async () => {
+	it("stops a covered request when no account is named too, unless usage credits are allowed", async () => {
 		delete process.env.CLAUDE_BRIDGE_ACCOUNT;
 		reply = withReport(usedUp);
-		assert.equal((await ended(send())).stopReason, "stop");
-		assert.deepEqual(limitsReached(), []);
+		assert.match((await ended(send())).errorMessage, /billing stop/);
+		assert.equal(children[0].readOn, undefined, "its answer was not read");
+		assert.equal(limitsReached().length, 1);
+		resetStack();
+		assert.equal((await ended(send({ provider: { allowUsageCredits: true } }))).stopReason, "stop");
 	});
 
 	it("names the limit that refused a request, and none when a fallback model answered", async () => {

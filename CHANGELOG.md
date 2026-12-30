@@ -9,6 +9,7 @@ Notable changes to this bridge, newest first. It has no version numbers yet, so 
 - Claude Opus 5.6 and Claude Sonnet 5.6 are in Pi's model menu.
 - The bridge has a home of its own. Install it from `git:github.com/NateMateS/pi-claude-bridge` to keep getting updates.
 - A program that runs Pi can keep each session to one Claude account, and nothing is ever sent on another.
+- Once your plan is used up, the bridge stops instead of running on usage credits, unless you allow it.
 
 ### Added
 
@@ -29,6 +30,12 @@ Notable changes to this bridge, newest first. It has no version numbers yet, so 
 - **The bridge is developed in a repository of its own.**
   - **Before:** it was a fork that sent its changes to, and took them from, the repository it was forked from. The README's install line named that one.
   - **Now:** the README installs from this repository, and the development docs say that changes are made here and that one from another bridge is taken only on purpose. What the bridge does is unchanged by this. If your Pi lists the bridge under its old address, remove that address and install this one; settings and sessions stay as they are.
+
+### Fixed
+
+- **A used-up plan could go on, charged to usage credits.**
+  - **Before:** the bridge promises to end a request charged to usage credits unless `provider.allowUsageCredits` is on, but it passed over every report marked `rejected`. That is how Claude Code reports a used-up plan that usage credits cover: Claude answers all the same, and charges it. So with credits on, every request after the limit was charged, and only a limit notice showed.
+  - **Now:** the bridge ends such a request with the same billing error as any other charge. That one request is already paid, since Claude Code tells only afterwards; no further ones are sent. `provider.allowUsageCredits: true` lets them go on.
 
 ## 2026-12-29
 
