@@ -25,14 +25,13 @@ export interface PlanUsage {
 	/** Every window Claude listed with a reply. */
 	windows?: PlanWindow[];
 	/** A request ended without its answer because a limit refused it: the
-	 *  window that did, and when it starts over, as far as Claude named them.
-	 *  `chargedToCredits`: Claude would have answered on usage credits, and the
-	 *  bridge stopped it (provider.allowUsageCredits). */
-	limitReached?: { type?: string; resetsAt?: number; chargedToCredits?: true };
+	 *  window that did, and when it starts over, as far as Claude named them. */
+	limitReached?: { type?: string; resetsAt?: number };
 }
 
-/** A used-up plan is reported as refused also when usage credits cover the
- *  request, which Claude then answers and charges to them. */
+/** A used-up plan is reported as refused also when usage credits (extra usage)
+ *  cover the request, which Claude then answers and charges to them: no
+ *  refusal, whatever its status says. */
 export function coveredByUsageCredits(info: Record<string, unknown> | undefined): boolean {
 	return info?.status === "rejected" && info.isUsingOverage === true
 		&& typeof info.overageStatus === "string" && info.overageStatus !== "rejected";
@@ -62,6 +61,27 @@ export function planWindows(info: Record<string, unknown> | undefined): PlanWind
 	});
 }
 
+/** Why a report says that usage credits are charged. `used-up`: a window of the
+ *  plan is full, until `resetsAt`. `room`: every listed window has room, which
+ *  fast mode does, and a request Anthropic takes for a third-party app's.
+ *  Undefined: nothing was charged to them, or they are how the seat is billed
+ *  (an Enterprise seat billed by usage has no windows). */
+export function usageCreditsCharge(info: Record<string, unknown> | undefined): { why: "used-up" | "room"; resetsAt?: number } | undefined {
+	const covered = coveredByUsageCredits(info);
+	if (!covered && (info?.status === "rejected" || info?.overageInUse !== true)) return undefined;
+	const windows = planWindows(info);
+	const full = windows.filter(({ used }) => Math.round(used * 100) >= 100);
+	if (full.length > 0) {
+		// The plan answers again once every full window has started over.
+		const ends = full.map(({ resetsAt }) => resetsAt);
+		return { why: "used-up", ...(ends.every((end) => end !== undefined) ? { resetsAt: Math.max(...ends as number[]) } : {}) };
+	}
+	if (windows.length > 0) return rateLimitTypeFromInfo(info) === "overage" ? undefined : { why: "room" };
+	if (!covered) return undefined;
+	const resetsAt = rateLimitResetMs(info);
+	return { why: "used-up", ...(resetsAt === undefined ? {} : { resetsAt }) };
+}
+
 export function reportPlanWindows(info: Record<string, unknown> | undefined, model: Model<any>): void {
 	const windows = planWindows(info);
 	if (windows.length > 0) emit({ provider: model.provider, model: model.id, windows });
@@ -76,7 +96,6 @@ export function reportLimitReached(info: Record<string, unknown> | undefined, mo
 		limitReached: {
 			...(typeof type === "string" && type.trim() ? { type: type.trim() } : {}),
 			...(resetsAt === undefined ? {} : { resetsAt }),
-			...(coveredByUsageCredits(info) ? { chargedToCredits: true as const } : {}),
 		},
 	});
 }

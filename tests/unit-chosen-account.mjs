@@ -257,38 +257,14 @@ describe("what the bridge says about the plan", () => {
 		yield* after(child);
 	};
 
-	it("stops a request usage credits cover on a used-up plan, and names the window and its end", async () => {
+	// What a session without a chosen account does: tests/unit-usage-credits.mjs.
+	it("answers a request usage credits cover on a used-up plan, and names no limit, also for another failure after it", async () => {
 		reply = withReport(usedUp);
-		const result = await ended(send());
-		assert.equal(result.stopReason, "error");
-		assert.match(result.errorMessage, /billing stop/);
-		assert.equal(children[0].readOn, undefined, "its answer was not read");
-		assert.deepEqual(limitsReached(), [{ type: "seven_day", resetsAt: END * 1000, chargedToCredits: true }]);
-	});
-
-	it("lets it answer when usage credits are allowed, and names no limit for another failure after it", async () => {
-		reply = withReport(usedUp);
-		assert.equal((await ended(send({ provider: { allowUsageCredits: true } }))).stopReason, "stop");
+		assert.equal((await ended(send())).stopReason, "stop");
 		resetStack();
 		reply = withReport(usedUp, async function* () { yield { type: "result", subtype: "error_during_execution", is_error: true, errors: ["Overloaded"] }; });
-		assert.equal((await ended(send({ provider: { allowUsageCredits: true } }))).stopReason, "error");
+		assert.equal((await ended(send())).stopReason, "error");
 		assert.deepEqual(limitsReached(), []);
-	});
-
-	it("stops a charge while the plan has room, and names no limit", async () => {
-		reply = withReport({ status: "allowed", rateLimitType: "five_hour", overageStatus: "allowed", isUsingOverage: true });
-		assert.match((await ended(send())).errorMessage, /billing stop/);
-		assert.deepEqual(limitsReached(), []);
-	});
-
-	it("stops a covered request when no account is named too, unless usage credits are allowed", async () => {
-		delete process.env.CLAUDE_BRIDGE_ACCOUNT;
-		reply = withReport(usedUp);
-		assert.match((await ended(send())).errorMessage, /billing stop/);
-		assert.equal(children[0].readOn, undefined, "its answer was not read");
-		assert.equal(limitsReached().length, 1);
-		resetStack();
-		assert.equal((await ended(send({ provider: { allowUsageCredits: true } }))).stopReason, "stop");
 	});
 
 	it("names the limit that refused a request, and none when a fallback model answered", async () => {
