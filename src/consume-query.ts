@@ -16,7 +16,7 @@ import { readLoginFile } from "./claude-state-file.ts";
 import { modelDisplayName, unlistedModels } from "./models.ts";
 import { coveredByUsageCredits, reportLimitReached, reportPlanWindows, usageCreditsCharge } from "./plan-usage.ts";
 import { type QueryContext } from "./query-state.ts";
-import { RATE_LIMIT_AUTO_RESUME_EVENT, RATE_LIMIT_TOKEN, claimRateLimitNotice, formatAllowedRateLimitWarning, formatResetTimestamp, isUsageLimitMessage, rateLimitResetFromInfo, rateLimitResetMs, rateLimitTypeFromInfo, uniqueNonEmptyLines } from "./rate-limit.ts";
+import { RATE_LIMIT_AUTO_RESUME_EVENT, RATE_LIMIT_TOKEN, claimRateLimitNotice, formatAllowedRateLimitWarning, formatResetTimestamp, isUsageLimitMessage, limitName, rateLimitResetFromInfo, rateLimitResetMs, rateLimitTypeFromInfo, uniqueNonEmptyLines } from "./rate-limit.ts";
 import { abortSdkQuery, sdkQueryAbandoned } from "./query-teardown.ts";
 import { activeStreamIdleWatchdogs } from "./stream-idle-watchdog.ts";
 import { logClaudeCodeVersion } from "./versions.ts";
@@ -554,7 +554,7 @@ async function consumeMessages(
 						source: "claude-bridge",
 						status: "rejected",
 					});
-					if (claimRateLimitNotice("rejected", rateLimitType, resetAtMs ?? resetAt)) safeNotify(`${RATE_LIMIT_TOKEN} Claude ${reason} hit — resets ${resetsAt}`, "warning");
+					if (claimRateLimitNotice("rejected", rateLimitType, resetAtMs ?? resetAt)) safeNotify(`${RATE_LIMIT_TOKEN} Claude's ${limitName(rateLimitType)} is reached.${resetsAt === "unknown" ? "" : ` It resets ${resetsAt}.`}`, "warning");
 				} else if (info?.status === "allowed_warning") {
 					const warning = formatAllowedRateLimitWarning(info);
 					if (!warning) debug("consumeQuery: suppressed low/ambiguous allowed_warning rate_limit_event", JSON.stringify(info).slice(0, 300));

@@ -49,7 +49,7 @@ const EVENTS = {
 			{ type: "assistant", error: "rate_limit", parent_tool_use_id: null, message: { id: "limit", model: "<synthetic>", role: "assistant", content: [{ type: "text", text: LIMIT }], stop_reason: "stop_sequence", usage: { input_tokens: 0, output_tokens: 0 } } },
 			{ type: "result", subtype: "success", is_error: true, result: LIMIT },
 		],
-		toast: /five_hour rate limit hit/,
+		toast: /Claude's 5-hour limit is reached\. It resets /,
 	},
 };
 

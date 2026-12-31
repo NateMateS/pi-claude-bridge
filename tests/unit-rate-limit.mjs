@@ -4,7 +4,16 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_STREAM_IDLE_TIMEOUT_MS, STREAM_IDLE_BACKOFF_HINT_MS, buildStreamIdleTimeoutErrorMessage, createStreamIdleWatchdog, streamIdleTimeoutMsFromEnv } from "../src/stream-idle-watchdog.ts";
-import { formatAllowedRateLimitWarning, formatResetTimestamp, normalizeRateLimitUtilization, resetTimestampMs } from "../src/rate-limit.ts";
+import { formatAllowedRateLimitWarning, formatResetTimestamp, limitName, normalizeRateLimitUtilization, resetTimestampMs } from "../src/rate-limit.ts";
+
+it("names a limit in plain words, one it doesn't know included", () => {
+	const names = {
+		five_hour: "5-hour limit", seven_day: "weekly limit", seven_day_opus: "weekly Opus limit", seven_day_overage_included: "weekly limit",
+		overage: "extra usage limit", some_new_one: "some new one limit",
+	};
+	for (const [type, name] of Object.entries(names)) assert.equal(limitName(type), name);
+	assert.equal(limitName(undefined), "usage limit");
+});
 
 describe("rate-limit reset timestamps", () => {
 	// SDKRateLimitInfo.resetsAt is a bare number in epoch SECONDS. Treating it
@@ -53,7 +62,7 @@ describe("rate_limit_event allowed_warning", () => {
 			utilization: 1,
 		});
 
-		assert.equal(warning, "Claude rate limit warning: nearing seven_day limit; check Claude Code /usage for exact utilization.");
+		assert.equal(warning, "Claude's weekly limit is nearly reached. Claude Code's /usage shows how much is left.");
 	});
 
 	it("normalizes the full boundary matrix", () => {
@@ -78,7 +87,7 @@ describe("rate_limit_event allowed_warning", () => {
 				rateLimitType: "seven_day",
 				utilization: 0.91,
 			}),
-			"Claude rate limit warning: nearing seven_day limit; check Claude Code /usage for exact utilization.",
+			"Claude's weekly limit is nearly reached. Claude Code's /usage shows how much is left.",
 		);
 	});
 });

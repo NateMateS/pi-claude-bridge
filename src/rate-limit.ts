@@ -83,16 +83,22 @@ export function normalizeRateLimitUtilization(value: unknown): number | undefine
 	return undefined;
 }
 
-function rateLimitTypeLabel(value: unknown): string {
-	const text = typeof value === "string" ? value.trim() : "";
-	return text || "unknown";
+/** Claude's name for a limit (`seven_day_opus`) in the words its own messages use ("weekly Opus limit"). */
+export function limitName(value: unknown): string {
+	const type = typeof value === "string" ? value.trim() : "";
+	if (!type) return "usage limit";
+	if (type === "overage") return "extra usage limit";
+	if (type === "seven_day_overage_included") return "weekly limit";
+	const [, window, rest] = /^(five_hour|seven_day)?_?(.*)$/.exec(type)!;
+	const words = rest.split("_").filter(Boolean).map((word) => (window ? word[0].toUpperCase() + word.slice(1) : word));
+	return [window === "five_hour" ? "5-hour" : window ? "weekly" : "", ...words, "limit"].filter(Boolean).join(" ");
 }
 
 export function formatAllowedRateLimitWarning(info: { status?: unknown; utilization?: unknown; rateLimitType?: unknown } | null | undefined): string | undefined {
 	if (info?.status !== "allowed_warning") return undefined;
 	const utilization = normalizeRateLimitUtilization(info.utilization);
 	if (utilization === undefined || utilization < ALLOWED_RATE_LIMIT_WARNING_UTILIZATION_THRESHOLD) return undefined;
-	return `Claude rate limit warning: nearing ${rateLimitTypeLabel(info.rateLimitType)} limit; check Claude Code /usage for exact utilization.`;
+	return `Claude's ${limitName(info.rateLimitType)} is nearly reached. Claude Code's /usage shows how much is left.`;
 }
 
 // The rate-limit states the user has been told about, for the whole process.
