@@ -22,6 +22,23 @@ import { unmanagedClaudeEnv } from "./child-env.ts";
 import { hasClaudeCredentials } from "./auth-presence.ts";
 import { PROVIDER_ID } from "./convert.ts";
 
+/** Whether Pi takes a plain registration of this provider that carries only a
+ *  key, given the text of Pi's models.json (undefined: there is none). Pi holds
+ *  an entry of the user's own there against the registration alone, without the
+ *  models the native one brings, and ends its start over what it refuses then,
+ *  where the native registration gets by with a warning or just works. So only
+ *  entries it is known to take: overrides of the models there are. */
+export function takesPlainRegistration(modelsJson: string | undefined): boolean {
+	if (!modelsJson?.includes(PROVIDER_ID)) return true;
+	try {
+		const entry = JSON.parse(modelsJson)?.providers?.[PROVIDER_ID];
+		return entry === undefined || Object.keys(entry.modelOverrides ?? {}).length > 0 && !entry.models && !entry.oauth;
+	} catch {
+		// Pi reads comments there; this doesn't.
+		return false;
+	}
+}
+
 /** Auth source label for pi's status UI, chosen by the same existence-only
  *  probes hasClaudeCredentials uses. Never reads credential contents. */
 export function claudeAuthSourceLabel(env: NodeJS.ProcessEnv = process.env): string {
