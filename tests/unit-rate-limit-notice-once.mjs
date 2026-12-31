@@ -41,7 +41,7 @@ const EVENTS = {
 	"a usage warning": {
 		event: { type: "rate_limit_event", rate_limit_info: { status: "allowed_warning", rateLimitType: "seven_day", utilization: 0.9, resetsAt } },
 		after: answer,
-		toast: /rate limit warning/,
+		toast: /Claude's weekly limit is nearly reached/,
 	},
 	"a rejected limit": {
 		event: { type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "five_hour", resetsAt } },
