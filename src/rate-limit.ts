@@ -63,9 +63,7 @@ export function formatResetTimestamp(value: unknown): string {
 		hour: "numeric",
 		minute: "2-digit",
 		month: "short",
-		second: "2-digit",
-		timeZoneName: "short",
-		year: "numeric",
+		weekday: "short",
 	});
 }
 

@@ -74,7 +74,7 @@ describe("a used-up plan that usage credits cover", () => {
 			assert.equal((await send([report])).stopReason, "stop");
 			assert.equal((await send([report])).stopReason, "stop");
 			assert.equal(notifications.length, 1, notifications.join("\n"));
-			assert.match(notifications[0], /plan is used up, so requests are now charged to your extra usage\. The plan resets .*\d{4}/);
+			assert.match(notifications[0], /^Your Claude plan is used up, so requests are now charged to extra usage\. It resets \w{3}, .*\d:\d\d( [AP]M)?\.$/);
 			assert.deepEqual(refusalsSaid(), [], "nobody is told to wait for a request that is answered");
 		});
 	}
@@ -108,12 +108,12 @@ describe("a charge that is no refusal", () => {
 		assert.equal((await send([ROOM])).stopReason, "stop");
 		await send([{ ...ROOM, unifiedWindows: week(0.41) }]);
 		assert.equal(notifications.length, 1, notifications.join("\n"));
-		assert.match(notifications[0], /charged extra usage although your plan has room\. Fast mode .* third-party app/);
+		assert.match(notifications[0], /^Your Claude plan has room, but Claude charged extra usage\. Fast mode .* third-party app/);
 	});
 
 	it("is told as such also when Claude reports it as refused, by the windows it lists", async () => {
 		await send([{ ...COVERED, unifiedWindows: week(0.4) }]);
-		assert.match(notifications.join("\n"), /although your plan has room/);
+		assert.match(notifications.join("\n"), /plan has room, but Claude charged/);
 	});
 
 	it("says nothing on a seat that is billed by usage, which has no plan to use up", async () => {

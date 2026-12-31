@@ -27,13 +27,17 @@ Notable changes to this bridge, newest first. It has no version numbers yet, so 
 
 ### Changed
 
+- **The bridge names a reset time the short way.**
+  - **Before:** its notices and errors gave the time a limit resets with the year, seconds and a time zone: "Jan 2, 2027, 2:13:34 AM GMT+1".
+  - **Now:** they give the day and the time: "Sat, Jan 2, 2:13 AM". Every window ends within a week, and the time is your computer's own.
+
 - **The bridge is developed in a repository of its own.**
   - **Before:** it was a fork that sent its changes to, and took them from, the repository it was forked from. The README's install line named that one.
   - **Now:** the README installs from this repository, and the development docs say that changes are made here and that one from another bridge is taken only on purpose. What the bridge does is unchanged by this. If your Pi lists the bridge under its old address, remove that address and install this one; settings and sessions stay as they are.
 
 - **Extra usage you turned on is used once your plan runs out.**
   - **Before:** the bridge's rule was to end every request charged to extra usage (usage credits) unless `provider.allowUsageCredits` was on. It missed the way Claude Code reports a used-up plan, so such requests were answered with a notice that the limit was hit. For some hours on this day it did end them (#3), and as Claude tells only afterwards, each was paid for and its answer thrown away. Extra usage is off until you turn it on in your Claude account, so the bridge overruled a choice you had made there.
-  - **Now:** such a request is answered like any other, and Pi shows once that your plan is used up and when it resets. `provider.allowUsageCredits` is gone, and one left in a config does nothing. If you want no charges, turn extra usage off at claude.ai/settings/usage: Claude then refuses requests once the plan is used up.
+  - **Now:** such a request is answered like any other, and Pi shows once that your plan is used up and when it resets, with the account's email where a session is kept to one of several. `provider.allowUsageCredits` is gone, and one left in a config does nothing. If you want no charges, turn extra usage off at claude.ai/settings/usage: Claude then refuses requests once the plan is used up.
   - **Also:** an error that comes after the plan ran out, such as an overloaded server, is no longer shown as a spent limit, so Pi can send the request again. Other extensions are no longer told to wait (`pi-claude:rate-limit`) for a request that is being answered. And if Claude charges extra usage while your plan still has room, as it does for fast mode or for a prompt it takes for a third-party app's, Pi now shows that once.
 
 ## 2026-12-29
