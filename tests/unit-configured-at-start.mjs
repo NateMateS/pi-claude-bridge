@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { ModelRuntime, createAgentSessionServices } from "@earendil-works/pi-coding-agent";
+import { ModelRuntime, createAgentSessionServices, getAgentDir } from "@earendil-works/pi-coding-agent";
 
 import claudeBridge from "../src/index.ts";
 
@@ -120,4 +120,20 @@ describe("an entry of the user's own for the provider in Pi's models.json", () =
 			assert.ok(offered(modelRuntime) > 0, "Claude's models are offered");
 		});
 	}
+
+	it("is looked for where Pi looks, also in a folder given from the current one", async () => {
+		signIn();
+		writeFileSync(join(agentDir, "models.json"), file({ name: "My Claude" }));
+		const cwd = process.cwd();
+		process.chdir(root);
+		try {
+			process.env.PI_CODING_AGENT_DIR = "agent";
+			assert.equal(getAgentDir(), "agent", "Pi takes it as it is");
+			assert.deepEqual(registered().plain, []);
+			const { diagnostics } = await createAgentSessionServices({ cwd: root, agentDir: getAgentDir(), resourceLoaderOptions: { extensionFactories: [claudeBridge], noExtensions: true, noSkills: true } });
+			assert.deepEqual(diagnostics.filter(({ type }) => type === "error"), []);
+		} finally {
+			process.chdir(cwd);
+		}
+	});
 });
