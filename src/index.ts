@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { createAssistantMessageEventStream, getCurrentSystemPrompt, type AssistantMessage, type AssistantMessageEventStream, type Context, type Model, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -9,9 +11,9 @@ import { ctx, deleteQueryLane, isForkLane, laneInUse, openForkLane, peekCtx, rel
 import { answerOrphanedResults, deliverToolResults, extractAllToolResults, onPiHistoryReplaced, restartContext, resultIdsOf, takeFailedReplyRetry } from "./tool-result-callback.ts";
 import { resolveMcpTools } from "./mcp-tool-handlers.ts";
 import { awaitForkedRebuild, startFreshQuery, type FreshQuery, type RequestRetryState } from "./query-run.ts";
-import { loadConfig, recordProjectTrust, retiredAccountKeys } from "./config.ts";
+import { loadConfig, piUserDir, recordProjectTrust, retiredAccountKeys } from "./config.ts";
 import { hasClaudeCredentials } from "./auth-presence.ts";
-import { buildNativeProvider } from "./native-provider.ts";
+import { buildNativeProvider, takesPlainRegistration } from "./native-provider.ts";
 import { debug, moduleInstanceId } from "./debug.ts";
 import { logVersions } from "./versions.ts";
 import { noteAnomaly, notePromptSource, takeAgentNotice } from "./agent-notice.ts";
@@ -131,7 +133,8 @@ function releaseProviderTokens(event: string): void {
 // availability is the provider's own auth.check/resolve reporting
 // configured-ness, so pi hides/shows claude-bridge models itself. What each
 // trigger does:
-//   - load: build + register the provider (queued by the loader until bindCore).
+//   - load: build + register the provider (queued by the loader until bindCore),
+//     and say first that it is signed in, where it is (sayConfigured).
 //   - session_start: re-upsert the SAME provider object. registerNativeProvider
 //     is upsert-by-id and kicks pi's model-snapshot/availability refresh, so a
 //     `claude login`/logout since the last session boundary is reflected
@@ -149,6 +152,26 @@ let nativeProviderInstance: unknown;
 function hasDirectClaudeLogin(cwd: string): boolean {
 	const config = loadConfig(cwd);
 	return hasClaudeCredentials(unmanagedClaudeEnv(), undefined, settingSourcesForQuery(connectorsEnabledFor(config), config.provider?.settingSources));
+}
+
+/** Tells Pi with the registration itself that Claude can be used. Without it Pi
+ *  knows only once a check of its own has ended, which it starts beside its own
+ *  start (ModelRuntime.registerNativeProvider): on a busy computer it had
+ *  picked its model by then, and came up on another provider that has a key, a
+ *  chat of Claude's opened again included. A key in a plain registration counts
+ *  at once, and the loader applies plain registrations before native ones,
+ *  whatever their order here. The native one then takes this one's place, and
+ *  its own check says from there on whether Claude is signed in. */
+function sayConfigured(pi: ExtensionAPI): void {
+	let modelsJson: string | undefined;
+	try {
+		modelsJson = readFileSync(join(piUserDir(), "models.json"), "utf8");
+	} catch (error) {
+		// Only a file that isn't there says for certain that it holds nothing about this provider.
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
+	}
+	if (takesPlainRegistration(modelsJson)) pi.registerProvider(PROVIDER_ID, { apiKey: "not-used" });
+	else debug("load: models.json has an entry for this provider that a plain registration could fail over; Pi learns of the login from its own check");
 }
 
 function applyProviderRegistration(trigger: string): void {
@@ -177,6 +200,7 @@ function applyProviderRegistration(trigger: string): void {
 			process.env,
 			() => hasDirectClaudeLogin(process.cwd()),
 		);
+		if (trigger === "load" && credentialed) sayConfigured(pi);
 		(pi.registerProvider as (provider: unknown) => void)(nativeProviderInstance);
 	} catch (err) {
 		// Self-heal: release ONLY the stream guard we just claimed so a later

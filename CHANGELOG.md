@@ -2,6 +2,19 @@
 
 Notable changes to this bridge, newest first. It has no version numbers yet, so changes are grouped by the date they landed on main (Pacific time). A change that took several days to finish sits under the day it was finished. Each entry says what was wrong or missing, and what the bridge does now. Most entries list the commits behind them. Until December 29, 2026 the bridge lived in another repository, and the numbers `#1` to `#60` in the entries up to that day are that repository's.
 
+## 2026-12-31
+
+### Highlights
+
+- Chats and runs on Claude start on Claude, also when the computer is busy. Before, Pi could start them on another provider you have a key for.
+
+### Fixed
+
+- **On a busy computer Pi could come up on another provider.**
+  - **Before:** Pi learned that Claude is signed in from a check that runs beside its own start. When the check ended late, Pi had already picked its model without Claude: the saved default was passed over, and a chat of Claude's that was opened again went on with another provider that has a key, which can cost money. With 16 starts at once, 13 of 192 did.
+  - **Now:** the bridge says so with its registration, so Pi knows before it picks a model: none of 576 did. Pi's own check still hides Claude when nobody is signed in, and follows a sign-in or sign-out as before.
+  - **Not covered:** a `models.json` with an entry for `pi-claude` that does more than override models, or that holds comments. Pi would end its start over the early word there, so it learns of the login from its own check, as before.
+
 ## 2026-12-30
 
 ### Highlights
