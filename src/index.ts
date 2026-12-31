@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createAssistantMessageEventStream, getCurrentSystemPrompt, type AssistantMessage, type AssistantMessageEventStream, type Context, type Model, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { PROVIDER_ID, lastConversationIndex } from "./convert.ts";
 import { FAILED_REPLY_RETRY_PROMPT } from "./user-prompt.ts";
 import { systemPromptNotes } from "./system-notes.ts";
@@ -11,7 +11,7 @@ import { ctx, deleteQueryLane, isForkLane, laneInUse, openForkLane, peekCtx, rel
 import { answerOrphanedResults, deliverToolResults, extractAllToolResults, onPiHistoryReplaced, restartContext, resultIdsOf, takeFailedReplyRetry } from "./tool-result-callback.ts";
 import { resolveMcpTools } from "./mcp-tool-handlers.ts";
 import { awaitForkedRebuild, startFreshQuery, type FreshQuery, type RequestRetryState } from "./query-run.ts";
-import { loadConfig, piUserDir, recordProjectTrust, retiredAccountKeys } from "./config.ts";
+import { loadConfig, recordProjectTrust, retiredAccountKeys } from "./config.ts";
 import { hasClaudeCredentials } from "./auth-presence.ts";
 import { buildNativeProvider, takesPlainRegistration } from "./native-provider.ts";
 import { debug, moduleInstanceId } from "./debug.ts";
@@ -165,7 +165,8 @@ function hasDirectClaudeLogin(cwd: string): boolean {
 function sayConfigured(pi: ExtensionAPI): void {
 	let modelsJson: string | undefined;
 	try {
-		modelsJson = readFileSync(join(piUserDir(), "models.json"), "utf8");
+		// The very file Pi holds the registration against: its own word for the folder, which piUserDir() isn't for every value of the variable.
+		modelsJson = readFileSync(join(getAgentDir(), "models.json"), "utf8");
 	} catch (error) {
 		// Only a file that isn't there says for certain that it holds nothing about this provider.
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
