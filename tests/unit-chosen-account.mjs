@@ -267,6 +267,15 @@ describe("what the bridge says about the plan", () => {
 		assert.deepEqual(limitsReached(), []);
 	});
 
+	it("says whose plan is used up, since such a program has several accounts", async () => {
+		const notices = [];
+		__testSetBridgeIntegrityState({ ui: { notify: (message) => notices.push(message) } });
+		reply = withReport(usedUp);
+		await ended(send());
+		assert.equal(notices.length, 1, notices.join("\n"));
+		assert.match(notices[0], /^The Claude plan of you@example\.com is used up, so requests are now charged to extra usage\. It resets /);
+	});
+
 	it("names the limit that refused a request, and none when a fallback model answered", async () => {
 		const info = { status: "rejected", rateLimitType: "seven_day_opus", resetsAt: END, overageStatus: "rejected", isUsingOverage: false };
 		reply = withReport(info, async function* () { yield { type: "result", subtype: "error_during_execution", is_error: true, errors: ["You've hit your Opus limit"] }; });

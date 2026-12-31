@@ -13,13 +13,13 @@ describe("rate-limit reset timestamps", () => {
 
 	it("treats a bare numeric resetsAt as epoch seconds", () => {
 		assert.equal(resetTimestampMs(JUL_30_2026_SECONDS), JUL_30_2026_SECONDS * 1000);
-		assert.match(formatResetTimestamp(JUL_30_2026_SECONDS), /2026/);
-		assert.doesNotMatch(formatResetTimestamp(JUL_30_2026_SECONDS), /1970/);
+		assert.match(formatResetTimestamp(JUL_30_2026_SECONDS), /Jul/);
+		assert.doesNotMatch(formatResetTimestamp(JUL_30_2026_SECONDS), /Jan/);
 	});
 
 	it("passes epoch milliseconds through unchanged", () => {
 		assert.equal(resetTimestampMs(JUL_30_2026_SECONDS * 1000), JUL_30_2026_SECONDS * 1000);
-		assert.match(formatResetTimestamp(JUL_30_2026_SECONDS * 1000), /2026/);
+		assert.match(formatResetTimestamp(JUL_30_2026_SECONDS * 1000), /Jul/);
 	});
 
 	it("parses ISO strings and rejects garbage", () => {

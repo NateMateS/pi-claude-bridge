@@ -11,7 +11,8 @@ import { defaultLoginConfigDir, loginRetryDue, noteClaudeLogin } from "./claude-
 import { type Config } from "./config.ts";
 import { debug, diagDump } from "./debug.ts";
 import { noteAnomaly } from "./agent-notice.ts";
-import { type AccountRefusal } from "./chosen-account.ts";
+import { chosenAccount, type AccountRefusal } from "./chosen-account.ts";
+import { readLoginFile } from "./claude-state-file.ts";
 import { modelDisplayName, unlistedModels } from "./models.ts";
 import { coveredByUsageCredits, reportLimitReached, reportPlanWindows, usageCreditsCharge } from "./plan-usage.ts";
 import { type QueryContext } from "./query-state.ts";
@@ -114,12 +115,17 @@ export interface RefusalFacts {
 function noteUsageCreditsCharge(info: Record<string, unknown> | undefined): void {
 	const charge = usageCreditsCharge(info);
 	if (!charge) return;
+	// A program that keeps a session to one account has several: which one it is.
+	const identity = chosenAccount();
+	const file = identity ? readLoginFile(defaultLoginConfigDir()) : undefined;
+	const email = file?.state === "signed-in" && file.account.identity === identity ? file.account.email : undefined;
+	const plan = email ? `The Claude plan of ${email}` : "Your Claude plan";
 	if (charge.why === "room") {
-		if (claimRateLimitNotice("charged", "room", "once")) safeNotify("Claude charged extra usage although your plan has room. Fast mode does that, and so does a prompt Anthropic takes for a third-party app's (see the bridge's README).", "warning");
+		if (claimRateLimitNotice("charged", `room ${identity ?? ""}`, "once")) safeNotify(`${plan} has room, but Claude charged extra usage. Fast mode does that, and so does a prompt Anthropic takes for a third-party app's (see the bridge's README).`, "warning");
 		return;
 	}
-	const until = charge.resetsAt === undefined ? "" : ` The plan resets ${formatResetTimestamp(charge.resetsAt)}.`;
-	if (claimRateLimitNotice("charged", "used-up", charge.resetsAt)) safeNotify(`Your Claude plan is used up, so requests are now charged to your extra usage.${until}`, "warning");
+	const until = charge.resetsAt === undefined ? "" : ` It resets ${formatResetTimestamp(charge.resetsAt)}.`;
+	if (claimRateLimitNotice("charged", `used-up ${identity ?? ""}`, charge.resetsAt)) safeNotify(`${plan} is used up, so requests are now charged to extra usage.${until}`, "warning");
 }
 
 /** Pi's error for a request an attempt's rejected rate limit stopped, which
