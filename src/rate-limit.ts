@@ -1,7 +1,6 @@
 import { USAGE_LIMIT_ERROR_PREFIXES } from "@anthropic-ai/claude-agent-sdk";
 
 export const RATE_LIMIT_AUTO_RESUME_EVENT = "pi-claude:rate-limit";
-export const RATE_LIMIT_TOKEN = "\x1b[31m[rate-limit]\x1b[39m";
 
 // The SDK export is @alpha — degrade to "no match" (pre-0.3.220 behavior) if a
 // future release drops it, instead of crashing message classification.
@@ -94,11 +93,16 @@ export function limitName(value: unknown): string {
 	return [window === "five_hour" ? "5-hour" : window ? "weekly" : "", ...words, "limit"].filter(Boolean).join(" ");
 }
 
-export function formatAllowedRateLimitWarning(info: { status?: unknown; utilization?: unknown; rateLimitType?: unknown } | null | undefined): string | undefined {
+/** The limit as a notice's subject. `email`: whose it is, where a session is kept to one of several accounts. */
+export function limitOf(type: unknown, email?: string): string {
+	return email ? `The Claude ${limitName(type)} of ${email}` : `Claude's ${limitName(type)}`;
+}
+
+export function formatAllowedRateLimitWarning(info: { status?: unknown; utilization?: unknown; rateLimitType?: unknown } | null | undefined, email?: string): string | undefined {
 	if (info?.status !== "allowed_warning") return undefined;
 	const utilization = normalizeRateLimitUtilization(info.utilization);
 	if (utilization === undefined || utilization < ALLOWED_RATE_LIMIT_WARNING_UTILIZATION_THRESHOLD) return undefined;
-	return `Claude's ${limitName(info.rateLimitType)} is nearly reached. Claude Code's /usage shows how much is left.`;
+	return `${limitOf(info.rateLimitType, email)} is nearly reached. Claude Code's /usage shows how much is left.`;
 }
 
 // The rate-limit states the user has been told about, for the whole process.

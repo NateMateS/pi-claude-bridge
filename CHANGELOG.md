@@ -28,8 +28,8 @@ Notable changes to this bridge, newest first. It has no version numbers yet, so 
 ### Changed
 
 - **A limit is named in plain words.**
-  - **Before:** the notices used Claude's internal names: "Claude seven_day rate limit hit".
-  - **Now:** "Claude's weekly limit is reached. It resets Sat, Jan 2, 2:13 AM." The events for other extensions keep Claude's names.
+  - **Before:** the notices and the error of a request a limit stopped used Claude's internal names, and a notice began with a red tag: "[rate-limit] Claude seven_day rate limit hit".
+  - **Now:** "Claude's weekly limit is reached. It resets Sat, Jan 2, 2:13 AM." In a session kept to one account, the notice says whose limit it is. The events for other extensions keep Claude's names.
 
 - **The bridge names a reset time the short way.**
   - **Before:** its notices and errors gave the time a limit resets with the year, seconds and a time zone: "Jan 2, 2027, 2:13:34 AM GMT+1".

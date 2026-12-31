@@ -17,7 +17,6 @@ import { runAgentLoop } from "@earendil-works/pi-agent-core";
 import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
 import { buildModels, fallbackModelForPrimaryModel } from "../src/models.ts";
 import { buildNativeProvider } from "../src/native-provider.ts";
-import { RATE_LIMIT_TOKEN } from "../src/rate-limit.ts";
 import { setConnectorCallAuditSink } from "../src/connector-audit.ts";
 import { ctx, resetStack } from "../src/query-state.ts";
 import { runInRequestLane } from "../src/request-lane.ts";
@@ -147,7 +146,7 @@ describe("a request that fails, or recovers from a failure signal", () => {
 		assert.deepEqual(textEvents(events), ["recovered"]);
 		assert.equal(events.filter((event) => event.type === "error").length, 0);
 		assert.equal(events.filter((event) => event.type === "done").length, 1);
-		const rateLimitNotifies = notifications.filter((n) => n.message.includes(RATE_LIMIT_TOKEN));
+		const rateLimitNotifies = notifications.filter((n) => /limit is reached/.test(n.message));
 		assert.equal(rateLimitNotifies.length, 1, "exactly one rate-limit toast");
 		assert.equal(emittedRateLimitEvents.length, 1, "exactly one pi-claude:rate-limit event");
 		const { sharedSession } = bridgeStateFor("legacy-recovery");

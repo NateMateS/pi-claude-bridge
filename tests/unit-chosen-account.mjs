@@ -276,6 +276,19 @@ describe("what the bridge says about the plan", () => {
 		assert.match(notices[0], /^The Claude plan of you@example\.com is used up, so requests are now charged to extra usage\. It resets /);
 	});
 
+	it("says whose limit is reached, or nearly", async () => {
+		const notices = [];
+		__testSetBridgeIntegrityState({ ui: { notify: (message) => notices.push(message) } });
+		for (const info of [{ status: "rejected", isUsingOverage: false }, { status: "allowed_warning", utilization: 0.95 }]) {
+			reply = withReport({ ...info, rateLimitType: "seven_day", resetsAt: END + 3600 });
+			await ended(send());
+			resetStack();
+		}
+		assert.equal(notices.length, 2, notices.join("\n"));
+		assert.match(notices[0], /^The Claude weekly limit of you@example\.com is reached\. It resets /);
+		assert.match(notices[1], /^The Claude weekly limit of you@example\.com is nearly reached\./);
+	});
+
 	it("names the limit that refused a request, and none when a fallback model answered", async () => {
 		const info = { status: "rejected", rateLimitType: "seven_day_opus", resetsAt: END, overageStatus: "rejected", isUsingOverage: false };
 		reply = withReport(info, async function* () { yield { type: "result", subtype: "error_during_execution", is_error: true, errors: ["You've hit your Opus limit"] }; });
