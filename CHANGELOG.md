@@ -9,7 +9,7 @@ Notable changes to this bridge, newest first. It has no version numbers yet, so 
 - Claude Opus 5.6 and Claude Sonnet 5.6 are in Pi's model menu.
 - The bridge has a home of its own. Install it from `git:github.com/NateMateS/pi-claude-bridge` to keep getting updates.
 - A program that runs Pi can keep each session to one Claude account, and nothing is ever sent on another.
-- Once your plan is used up, the bridge stops instead of running on usage credits, unless you allow it.
+- If you turned on extra usage in your Claude account, your chats go on with it once your plan is used up. Pi tells you when Claude starts to charge it.
 
 ### Added
 
@@ -31,11 +31,10 @@ Notable changes to this bridge, newest first. It has no version numbers yet, so 
   - **Before:** it was a fork that sent its changes to, and took them from, the repository it was forked from. The README's install line named that one.
   - **Now:** the README installs from this repository, and the development docs say that changes are made here and that one from another bridge is taken only on purpose. What the bridge does is unchanged by this. If your Pi lists the bridge under its old address, remove that address and install this one; settings and sessions stay as they are.
 
-### Fixed
-
-- **A used-up plan could go on, charged to usage credits.**
-  - **Before:** the bridge promises to end a request charged to usage credits unless `provider.allowUsageCredits` is on, but it passed over every report marked `rejected`. That is how Claude Code reports a used-up plan that usage credits cover: Claude answers all the same, and charges it. So with credits on, every request after the limit was charged, and only a limit notice showed.
-  - **Now:** the bridge ends such a request with the same billing error as any other charge. That one request is already paid, since Claude Code tells only afterwards; no further ones are sent. `provider.allowUsageCredits: true` lets them go on.
+- **Extra usage you turned on is used once your plan runs out.**
+  - **Before:** the bridge's rule was to end every request charged to extra usage (usage credits) unless `provider.allowUsageCredits` was on. It missed the way Claude Code reports a used-up plan, so such requests were answered with a notice that the limit was hit. For some hours on this day it did end them (#3), and as Claude tells only afterwards, each was paid for and its answer thrown away. Extra usage is off until you turn it on in your Claude account, so the bridge overruled a choice you had made there.
+  - **Now:** such a request is answered like any other, and Pi shows once that your plan is used up and when it resets. `provider.allowUsageCredits` is gone, and one left in a config does nothing. If you want no charges, turn extra usage off at claude.ai/settings/usage: Claude then refuses requests once the plan is used up.
+  - **Also:** an error that comes after the plan ran out, such as an overloaded server, is no longer shown as a spent limit, so Pi can send the request again. Other extensions are no longer told to wait (`pi-claude:rate-limit`) for a request that is being answered. And if Claude charges extra usage while your plan still has room, as it does for fast mode or for a prompt it takes for a third-party app's, Pi now shows that once.
 
 ## 2026-12-29
 

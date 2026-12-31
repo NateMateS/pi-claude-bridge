@@ -13,7 +13,7 @@ import { debug, diagDump } from "./debug.ts";
 import { noteAnomaly } from "./agent-notice.ts";
 import { type AccountRefusal } from "./chosen-account.ts";
 import { modelDisplayName, unlistedModels } from "./models.ts";
-import { coveredByUsageCredits, reportLimitReached, reportPlanWindows } from "./plan-usage.ts";
+import { coveredByUsageCredits, reportLimitReached, reportPlanWindows, usageCreditsCharge } from "./plan-usage.ts";
 import { type QueryContext } from "./query-state.ts";
 import { RATE_LIMIT_AUTO_RESUME_EVENT, RATE_LIMIT_TOKEN, claimRateLimitNotice, formatAllowedRateLimitWarning, formatResetTimestamp, isUsageLimitMessage, rateLimitResetFromInfo, rateLimitResetMs, rateLimitTypeFromInfo, uniqueNonEmptyLines } from "./rate-limit.ts";
 import { abortSdkQuery, sdkQueryAbandoned } from "./query-teardown.ts";
@@ -108,11 +108,19 @@ export interface RefusalFacts {
 	category?: string | null;
 }
 
-// Fixed text: "billing" makes Pi's retry classifier treat it as final (pi-ai
-// utils/retry.ts), and it matches no retryable or context-overflow pattern.
-const USAGE_CREDITS_STOP_MESSAGE = "Claude bridge billing stop: Claude Code charged this request to your Claude usage credits "
-	+ "instead of your plan, so the bridge ended it before Claude Code could send more. To stay on your plan, turn off usage "
-	+ "credits at claude.ai/settings/usage. To allow them, set provider.allowUsageCredits to true in the user claude-bridge.json.";
+/** Tells the user once that Claude charges usage credits (extra usage), which
+ *  they or their Team's owner turned on: once per window the plan has used up,
+ *  and once per process for a charge while the plan has room. */
+function noteUsageCreditsCharge(info: Record<string, unknown> | undefined): void {
+	const charge = usageCreditsCharge(info);
+	if (!charge) return;
+	if (charge.why === "room") {
+		if (claimRateLimitNotice("charged", "room", "once")) safeNotify("Claude charged extra usage although your plan has room. Fast mode does that, and so does a prompt Anthropic takes for a third-party app's (see the bridge's README).", "warning");
+		return;
+	}
+	const until = charge.resetsAt === undefined ? "" : ` The plan resets ${formatResetTimestamp(charge.resetsAt)}.`;
+	if (claimRateLimitNotice("charged", "used-up", charge.resetsAt)) safeNotify(`Your Claude plan is used up, so requests are now charged to your extra usage.${until}`, "warning");
+}
 
 /** Pi's error for a request an attempt's rejected rate limit stopped, which
  *  then failed some other way. The limit resets in hours, so the wording must
@@ -120,9 +128,9 @@ const USAGE_CREDITS_STOP_MESSAGE = "Claude bridge billing stop: Claude Code char
  *  exceeded" is one of pi-ai's non-retryable patterns, which
  *  isRetryableAssistantError checks before its retryable ones (utils/retry.ts).
  *  Claude Code's own limit copy (isUsageLimitMessage) already says it, and
- *  is kept as it is; so is the bridge's own billing stop. */
+ *  is kept as it is. */
 export function rejectedLimitFailureMessage(info: Record<string, unknown>, original: string): string {
-	if (isUsageLimitMessage(original) || original === USAGE_CREDITS_STOP_MESSAGE) return original;
+	if (isUsageLimitMessage(original)) return original;
 	const type = rateLimitTypeFromInfo(info);
 	const limit = typeof type === "string" && type.trim() ? `the ${type.trim()} limit` : "the usage limit";
 	const resetsAt = formatResetTimestamp(rateLimitResetMs(info) ?? rateLimitResetFromInfo(info));
@@ -216,10 +224,7 @@ const limitPassedOn = new WeakSet<object>();
 function noteUnanswered(sdkQuery: object, queryCtx: QueryContext, model: Model<any>, failureMessage: string): void {
 	if (limitPassedOn.has(sdkQuery)) return;
 	const refused = queryCtx.rateLimitRejection;
-	// Covered by usage credits and not stopped for it: Claude was answering, and
-	// something else went wrong.
-	const byLimit = refused ? !coveredByUsageCredits(refused) || failureMessage === USAGE_CREDITS_STOP_MESSAGE : isUsageLimitMessage(failureMessage);
-	if (!byLimit) return;
+	if (!refused && !isUsageLimitMessage(failureMessage)) return;
 	limitPassedOn.add(sdkQuery);
 	reportLimitReached(refused, model);
 }
@@ -272,7 +277,6 @@ async function consumeMessages(
 	// against the query's abandonment and teardown proceeds regardless.
 	const iterator = sdkQuery[Symbol.asyncIterator]();
 	const abandoned = sdkQueryAbandoned(sdkQuery).then((): typeof ABANDONED => ABANDONED);
-	let usageCreditsStop = false;
 	let refusalStop = false;
 	// Claude Code's model_refusal_no_fallback: a refusal with no model to move to.
 	let refusalWithoutFallback: RefusalFacts | undefined;
@@ -512,24 +516,16 @@ async function consumeMessages(
 				break;
 			case "rate_limit_event": {
 				const info = (message as any).rate_limit_info as Record<string, unknown> | undefined;
-				// This request was charged to usage credits, not the plan. Claude
-				// Code may send more within this query (after each tool result), so
-				// the query ends here, whether or not a Pi stream is live. A rejected
-				// request was never charged; the rate-limit handling below owns it.
-				// No failure kind: a resend would be charged to credits too.
-				if (info?.isUsingOverage === true && info.status !== "rejected" && bridgeConfig.provider?.allowUsageCredits !== true) {
-					debug("consumeQuery: request charged to usage credits; ending the query", JSON.stringify(info).slice(0, 300));
-					holdFailure({ message: USAGE_CREDITS_STOP_MESSAGE });
-					usageCreditsStop = true;
-					break;
-				}
 				reportPlanWindows(info, model);
-				// A used-up plan that usage credits cover comes as a rejection too,
-				// and Claude goes on to answer. It ends here like any other charge,
-				// whether or not a Pi stream is live.
-				const stopCovered = coveredByUsageCredits(info) && bridgeConfig.provider?.allowUsageCredits !== true;
-				if (!streamLive && !stopCovered) break;
+				// Claude answers a rejected request that usage credits cover, so it
+				// is none here: a failure after it is not the limit's, nor is one
+				// after a rejection that came earlier in this query.
+				const covered = coveredByUsageCredits(info);
+				if (covered) queryCtx.rateLimitRejection = undefined;
+				if (!streamLive) break;
 				debug("consumeQuery: rate_limit_event", JSON.stringify(info).slice(0, 300));
+				noteUsageCreditsCharge(info);
+				if (covered) break;
 				if (info?.status === "rejected") {
 					const rateLimitType = rateLimitTypeFromInfo(info);
 					const resetAt = rateLimitResetFromInfo(info);
@@ -553,11 +549,6 @@ async function consumeMessages(
 						status: "rejected",
 					});
 					if (claimRateLimitNotice("rejected", rateLimitType, resetAtMs ?? resetAt)) safeNotify(`${RATE_LIMIT_TOKEN} Claude ${reason} hit — resets ${resetsAt}`, "warning");
-					if (stopCovered) {
-						debug("consumeQuery: the plan is used up and usage credits cover the request; ending the query");
-						holdFailure({ message: USAGE_CREDITS_STOP_MESSAGE });
-						usageCreditsStop = true;
-					}
 				} else if (info?.status === "allowed_warning") {
 					const warning = formatAllowedRateLimitWarning(info);
 					if (!warning) debug("consumeQuery: suppressed low/ambiguous allowed_warning rate_limit_event", JSON.stringify(info).slice(0, 300));
@@ -569,7 +560,7 @@ async function consumeMessages(
 				debug("consumeQuery: unhandled SDK message type", message.type);
 				break;
 		}
-		if (usageCreditsStop || refusalStop) {
+		if (refusalStop) {
 			await Promise.race([iterator.return?.(undefined), abandoned]);
 			break;
 		}
