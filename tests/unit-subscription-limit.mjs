@@ -11,7 +11,7 @@ import { isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi
 
 import { streamClaudeAgentSdk } from "../src/index.ts";
 import { __testSetBridgeIntegrityState, setExtensionApi } from "../src/bridge-state.ts";
-import { RATE_LIMIT_AUTO_RESUME_EVENT, RATE_LIMIT_TOKEN } from "../src/rate-limit.ts";
+import { RATE_LIMIT_AUTO_RESUME_EVENT } from "../src/rate-limit.ts";
 import { __testSetSdkQueryFactory } from "../src/sdk-query.ts";
 import { collect, fakeQuery, useStreamTestEnv } from "./lib/stream-harness.mjs";
 import { model } from "./lib/model.mjs";
@@ -61,7 +61,7 @@ describe("a spent subscription limit", () => {
 			assert.ok(error.errorMessage.includes(copy), error.errorMessage);
 			assert.equal(isRetryableAssistantError(error), false, "Pi's auto-retry leaves it alone");
 			assert.equal(isContextOverflow(error, model.contextWindow), false, "so does Pi's overflow compaction");
-			assert.equal(notifications.filter((message) => message.includes(RATE_LIMIT_TOKEN)).length, 1, "the user is told once");
+			assert.equal(notifications.filter((message) => /limit is reached/.test(message)).length, 1, "the user is told once");
 			assert.deepEqual(emitted.map(({ name, payload }) => [name, payload.status ?? "unanswered", payload.rateLimitType ?? payload.limitReached.type]), [
 				[RATE_LIMIT_AUTO_RESUME_EVENT, "rejected", "five_hour"],
 				["pi-claude:usage", "unanswered", "five_hour"],

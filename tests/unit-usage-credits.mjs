@@ -94,7 +94,7 @@ describe("a used-up plan that usage credits cover", () => {
 
 	it("is refused like any other once the credits are used up too", async () => {
 		const result = await send([COVERED, REFUSED], failing("Overloaded"));
-		assert.match(result.errorMessage, /quota exceeded: the five_hour limit is spent/);
+		assert.match(result.errorMessage, /quota exceeded: the 5-hour limit is spent/);
 		assert.equal(events.filter((e) => e.data?.limitReached?.type === "five_hour").length, 1);
 	});
 

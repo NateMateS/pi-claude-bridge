@@ -16,7 +16,7 @@ import { readLoginFile } from "./claude-state-file.ts";
 import { modelDisplayName, unlistedModels } from "./models.ts";
 import { coveredByUsageCredits, reportLimitReached, reportPlanWindows, usageCreditsCharge } from "./plan-usage.ts";
 import { type QueryContext } from "./query-state.ts";
-import { RATE_LIMIT_AUTO_RESUME_EVENT, RATE_LIMIT_TOKEN, claimRateLimitNotice, formatAllowedRateLimitWarning, formatResetTimestamp, isUsageLimitMessage, limitName, rateLimitResetFromInfo, rateLimitResetMs, rateLimitTypeFromInfo, uniqueNonEmptyLines } from "./rate-limit.ts";
+import { RATE_LIMIT_AUTO_RESUME_EVENT, claimRateLimitNotice, formatAllowedRateLimitWarning, formatResetTimestamp, isUsageLimitMessage, limitName, limitOf, rateLimitResetFromInfo, rateLimitResetMs, rateLimitTypeFromInfo, uniqueNonEmptyLines } from "./rate-limit.ts";
 import { abortSdkQuery, sdkQueryAbandoned } from "./query-teardown.ts";
 import { activeStreamIdleWatchdogs } from "./stream-idle-watchdog.ts";
 import { logClaudeCodeVersion } from "./versions.ts";
@@ -109,23 +109,30 @@ export interface RefusalFacts {
 	category?: string | null;
 }
 
+/** The account this session is kept to, for a notice: a program that keeps
+ *  sessions to one account has several, so the notice says which one it is.
+ *  An empty identity: the session goes by the login Claude Code uses. */
+function keptAccount(): { identity: string; email?: string } {
+	const identity = chosenAccount();
+	if (!identity) return { identity: "" };
+	const file = readLoginFile(defaultLoginConfigDir());
+	return { identity, ...(file.state === "signed-in" && file.account.identity === identity ? { email: file.account.email } : {}) };
+}
+
 /** Tells the user once that Claude charges usage credits (extra usage), which
  *  they or their Team's owner turned on: once per window the plan has used up,
  *  and once per process for a charge while the plan has room. */
 function noteUsageCreditsCharge(info: Record<string, unknown> | undefined): void {
 	const charge = usageCreditsCharge(info);
 	if (!charge) return;
-	// A program that keeps a session to one account has several: which one it is.
-	const identity = chosenAccount();
-	const file = identity ? readLoginFile(defaultLoginConfigDir()) : undefined;
-	const email = file?.state === "signed-in" && file.account.identity === identity ? file.account.email : undefined;
+	const { identity, email } = keptAccount();
 	const plan = email ? `The Claude plan of ${email}` : "Your Claude plan";
 	if (charge.why === "room") {
-		if (claimRateLimitNotice("charged", `room ${identity ?? ""}`, "once")) safeNotify(`${plan} has room, but Claude charged extra usage. Fast mode does that, and so does a prompt Anthropic takes for a third-party app's (see the bridge's README).`, "warning");
+		if (claimRateLimitNotice("charged", `room ${identity}`, "once")) safeNotify(`${plan} has room, but Claude charged extra usage. Fast mode does that, and so does a prompt Anthropic takes for a third-party app's (see the bridge's README).`, "warning");
 		return;
 	}
 	const until = charge.resetsAt === undefined ? "" : ` It resets ${formatResetTimestamp(charge.resetsAt)}.`;
-	if (claimRateLimitNotice("charged", `used-up ${identity ?? ""}`, charge.resetsAt)) safeNotify(`${plan} is used up, so requests are now charged to extra usage.${until}`, "warning");
+	if (claimRateLimitNotice("charged", `used-up ${identity}`, charge.resetsAt)) safeNotify(`${plan} is used up, so requests are now charged to extra usage.${until}`, "warning");
 }
 
 /** Pi's error for a request an attempt's rejected rate limit stopped, which
@@ -138,11 +145,10 @@ function noteUsageCreditsCharge(info: Record<string, unknown> | undefined): void
 export function rejectedLimitFailureMessage(info: Record<string, unknown>, original: string): string {
 	if (isUsageLimitMessage(original)) return original;
 	const type = rateLimitTypeFromInfo(info);
-	const limit = typeof type === "string" && type.trim() ? `the ${type.trim()} limit` : "the usage limit";
 	const resetsAt = formatResetTimestamp(rateLimitResetMs(info) ?? rateLimitResetFromInfo(info));
 	const resets = resetsAt === "unknown" ? "" : `, resets ${resetsAt}`;
 	const detail = original.trim() ? ` (${original.trim()})` : "";
-	return `Claude usage quota exceeded: ${limit} is spent${resets}.${detail}`;
+	return `Claude usage quota exceeded: the ${limitName(type)} is spent${resets}.${detail}`;
 }
 
 export interface ConsumeQueryResult {
@@ -554,11 +560,13 @@ async function consumeMessages(
 						source: "claude-bridge",
 						status: "rejected",
 					});
-					if (claimRateLimitNotice("rejected", rateLimitType, resetAtMs ?? resetAt)) safeNotify(`${RATE_LIMIT_TOKEN} Claude's ${limitName(rateLimitType)} is reached.${resetsAt === "unknown" ? "" : ` It resets ${resetsAt}.`}`, "warning");
+					const { identity, email } = keptAccount();
+					if (claimRateLimitNotice("rejected", `${rateLimitType ?? "unknown"} ${identity}`, resetAtMs ?? resetAt)) safeNotify(`${limitOf(rateLimitType, email)} is reached.${resetsAt === "unknown" ? "" : ` It resets ${resetsAt}.`}`, "warning");
 				} else if (info?.status === "allowed_warning") {
-					const warning = formatAllowedRateLimitWarning(info);
+					const { identity, email } = keptAccount();
+					const warning = formatAllowedRateLimitWarning(info, email);
 					if (!warning) debug("consumeQuery: suppressed low/ambiguous allowed_warning rate_limit_event", JSON.stringify(info).slice(0, 300));
-					else if (claimRateLimitNotice("allowed_warning", rateLimitTypeFromInfo(info), rateLimitResetMs(info) ?? rateLimitResetFromInfo(info))) safeNotify(warning, "warning");
+					else if (claimRateLimitNotice("allowed_warning", `${rateLimitTypeFromInfo(info) ?? "unknown"} ${identity}`, rateLimitResetMs(info) ?? rateLimitResetFromInfo(info))) safeNotify(warning, "warning");
 				}
 				break;
 			}

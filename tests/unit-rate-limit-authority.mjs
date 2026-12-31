@@ -54,7 +54,7 @@ describe("a rejected rate limit followed by another failure", () => {
 			const last = events.at(-1);
 			assert.equal(last.type, "error");
 			assert.match(last.error.errorMessage, /limit/i, `Pi got "${last.error.errorMessage}"`);
-			assert.match(last.error.errorMessage, /^Claude usage quota exceeded: the five_hour limit is spent, resets .+\. \(.+\)$/);
+			assert.match(last.error.errorMessage, /^Claude usage quota exceeded: the 5-hour limit is spent, resets .+\. \(.+\)$/);
 			assert.equal(isRetryableAssistantError(last.error), false, `Pi retries "${last.error.errorMessage}"`);
 			if (globalRetry) assert.equal(globalRetry.isRetryableAssistantError(last.error), false, `the installed Pi retries "${last.error.errorMessage}"`);
 		});
